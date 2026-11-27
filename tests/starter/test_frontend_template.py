@@ -649,6 +649,70 @@ def test_list_screen_without_a_data_source_is_sent_back() -> None:
     assert _ui_data_source(TaskContract.model_validate(stored)) == []
 
 
+def test_ui_public_checks_that_call_material_functions_are_sent_back() -> None:
+    """2026-11-27 운영 ct-2fda b5·b7·b9: 화면 과제 공개 checks 가 'schedule(…) 을 호출하면' — 공개 테스트는 지원자 코드를 import 하지
+    못해 생성기가 화면 장면을 지어냈다. 함수 이름은 명세 자료·fixtures 가 내보내는 것만 본다."""
+    from task_spec.starter.contract import _ui_direct_calls
+
+    material = (
+        "export interface Entry { id: string }\n"
+        "export declare function enqueue(entry: Entry): Promise<void>;\n"
+        "export const flushAll = async () => {};"
+    )
+    spec = _spec(visible_texts=(material,))
+    base = _contract().model_dump()
+
+    def checks(*texts: str) -> TaskContract:
+        tests = [{"test_id": f"pt{i}", "ac_id": "p1", "checks": t} for i, t in enumerate(texts, 1)]
+        return TaskContract.model_validate(base | {"public_tests": tests})
+
+    sent = _ui_direct_calls(
+        checks(
+            "active 없는 상태에서 enqueue({id:'a'}) 를 호출하면 a 가 보인다",
+            "b 를 먼저 enqueue하고 이어서 c 를 넣으면 c 가 보인다",
+            "flushAll 을 호출하면 목록이 빈다",
+        ),
+        spec,
+    )
+    assert len(sent) == 2
+    assert "pt1, pt2" in sent[0] and "enqueue" in sent[0] and "pt3" in sent[1]
+    # 화면 장면·함수 이름을 부르지 않는 말·다른 객체의 같은 이름·ui 가 아닌 계약은 그대로
+    assert (
+        _ui_direct_calls(
+            checks(
+                "검색어를 치면 추천이 보인다",
+                "응답이 오면 enqueue 된 항목이 화면에 보인다",
+                "queue.enqueue(x) 가 아니라 화면 버튼으로 넣는다",
+            ),
+            spec,
+        )
+        == []
+    )
+    assert _ui_direct_calls(checks("enqueue(x) 를 호출하면"), _spec()) == []
+    http = TaskContract.model_validate(
+        base
+        | {
+            "interface_kind": "http",
+            "screens": [],
+            "public_tests": checks("enqueue(x)").model_dump()["public_tests"],
+        }
+    )
+    assert _ui_direct_calls(http, spec) == []
+    # fixtures 의 코드도 출처
+    fx = checks("enqueue(x) 를 호출하면").model_dump() | {
+        "fixtures": [
+            {
+                "fixture_id": "f1",
+                "kind": "browser",
+                "summary": "큐 모듈 초안",
+                "content": "export function enqueue(e) {}",
+                "refs": ["r1"],
+            }
+        ]
+    }
+    assert len(_ui_direct_calls(TaskContract.model_validate(fx), _spec())) == 1
+
+
 def test_existing_test_must_wait_for_list_items_not_just_the_list() -> None:
     """2026-11-10 v3 알파 r2 사실 확인: 시작 코드의 기존 테스트가 목록 틀을 기다린 뒤 항목을 getBy 로 바로 찾아, 템플릿의
     TanStack Query 로 짠 허용 설계(항목이 한 박자 늦게 그려짐)가 기존 테스트에서만 떨어졌다."""

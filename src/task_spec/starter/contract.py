@@ -2313,6 +2313,47 @@ def _ui_data_source(contract: TaskContract) -> list[str]:
     ]
 
 
+# 자료·fixtures 코드가 내보내는 함수 — 선언(`export declare function f`)·정의·화살표 함수
+_EXPORTED_FN = re.compile(
+    r"export\s+(?:default\s+)?(?:declare\s+)?(?:async\s+)?function\s*\*?\s*([A-Za-z_$][\w$]*)"
+    r"|export\s+(?:const|let)\s+([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=\s*(?:async\s*)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>"
+)
+
+
+def _ui_direct_calls(contract: TaskContract, spec: SpecView) -> list[str]:
+    """ui 계약: 공개 테스트 checks 가 자료·fixtures 코드의 함수를 직접 부름 — 화면 과제의 공개 테스트는 지원자 코드를 import 하지
+    않아(gen_public_react 규칙) 그 장면을 만들 수 없고, 생성기가 화면 장면을 따로 지어낸다. 2026-11-27 운영 ct-2fda b5·b7·b9: checks 가
+    'schedule(…) 을 호출하면' 이라 공개 테스트 생성기가 홈 화면 응답으로 옮기면서 숨은 요구 장면(같은 태스크에 둘 이상 예약)에 들어가,
+    한 번은 흔한 구현만·다시 만든 뒤엔 모든 구현이 떨어졌다. 함수 이름은 명세 자료·fixtures 에서 읽는다 (이 과제의 이름을 박지 않음).
+    고칠 방향은 명세 화면이 실제로 그 함수를 부르는 장면 — 같은 날 측정(ct-2fda, v33·v34 각 5회)에서 '요소 조작' 을 제안하자 재요청 답이
+    명세에 없는 계기 버튼·HTTP API 를 지어냈다 (명세는 '사용자가 눌러서 뜨지 않는다'). 그런 장면이 명세에 없으면 지어내지 않고
+    빌드가 드러내게 둔다."""
+    if contract.interface_kind != "ui":
+        return []
+    names = {
+        a or b
+        for text in (*spec.visible_texts, *(f.content or "" for f in contract.fixtures))
+        for a, b in _EXPORTED_FN.findall(text)
+    }
+    if not names:
+        return []
+    call = re.compile(
+        r"(?<![\w.$])("
+        + "|".join(re.escape(n) for n in sorted(names, key=len, reverse=True))
+        + r")(?:\s*\(|하(?:면|고|여)|\s*(?:을|를)?\s*(?:호출|부르|불러))"
+    )
+    hits: dict[str, list[str]] = {}
+    for t in contract.public_tests:
+        for n in dict.fromkeys(call.findall(t.checks)):
+            hits.setdefault(n, []).append(t.test_id)
+    return [
+        f"화면 과제의 공개 테스트 {', '.join(ids)} 가 지원자 코드 함수 {n} 을 직접 부름 — 공개 테스트는 지원자 코드를 import 하지 못해 "
+        "이 장면을 만들 수 없다. 명세의 화면이 실제로 그 함수를 부르는 장면으로 적는다 (그 화면에 들어올 때의 서버 응답·저장소 처음 값, "
+        "명세가 말한 조작·이벤트) — 명세에 없는 조작 요소·API 를 새로 만들지 않는다"
+        for n, ids in hits.items()
+    ]
+
+
 _FIELD_ROLES = frozenset(
     {"input", "textbox", "searchbox", "combobox", "checkbox", "radio", "switch", "listbox"}
 )
@@ -2678,6 +2719,7 @@ def check_contract(
     problems += _ui_options(contract)
     problems += _ui_load_and_background(contract)
     problems += _ui_data_source(contract)
+    problems += _ui_direct_calls(contract, spec)
     problems += _ui_form_fields(contract)
     if "file" in manifest.interfaces:
         problems += _file_fixtures(contract)
