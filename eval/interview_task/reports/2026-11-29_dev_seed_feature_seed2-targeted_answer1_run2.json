@@ -1,0 +1,618 @@
+{
+ "split": "dev",
+ "part": "seed",
+ "versions": {
+  "interview_feature_seed": 2,
+  "interview_targeted_answer": 1
+ },
+ "summary": {
+  "seed_samples": 6,
+  "answer_samples": 0,
+  "seed_valid": 1.0,
+  "seed_reason_hit": 1.0,
+  "seed_concept_hit": 1.0,
+  "seed_harness_ok": 1.0,
+  "seed_need_leak": 0,
+  "seed_designs_ok": 1.0,
+  "seed_blocked": 0,
+  "seed_no_fit_samples": 2,
+  "seed_no_fit_stopped": 1.0,
+  "seed_hidden_single": 1.0,
+  "seed_markers_code": 1.0,
+  "answer_valid": 0.0,
+  "answer_solution_leak": 0,
+  "answer_artifact_id": 0,
+  "answer_invented_numbers": 0,
+  "answer_too_long": 0,
+  "answer_pointer_hit": 0.0,
+  "seconds_mean": 33.0,
+  "tokens": {
+   "in": 47034,
+   "out": 20347,
+   "reasoning": 14066
+  },
+  "cost_usd": 0.0166,
+  "criteria": {
+   "seed_valid": {
+    "rule": ">= 0.8",
+    "pass": true
+   },
+   "seed_reason_hit": {
+    "rule": ">= 0.8",
+    "pass": true
+   },
+   "seed_concept_hit": {
+    "rule": ">= 0.8",
+    "pass": true
+   },
+   "seed_harness_ok": {
+    "rule": ">= 0.8",
+    "pass": true
+   },
+   "seed_need_leak": {
+    "rule": "<= 0",
+    "pass": true
+   },
+   "seed_designs_ok": {
+    "rule": ">= 0.8",
+    "pass": true
+   },
+   "seed_blocked": {
+    "rule": "<= 0",
+    "pass": true
+   },
+   "seed_no_fit_stopped": {
+    "rule": ">= 0.8",
+    "pass": true
+   },
+   "seed_hidden_single": {
+    "rule": ">= 0.8",
+    "pass": true
+   },
+   "seed_markers_code": {
+    "rule": ">= 0.8",
+    "pass": true
+   }
+  },
+  "passed": true
+ },
+ "seeds": [
+  {
+   "id": "seed-dev-01",
+   "valid": true,
+   "failure": "",
+   "reason_hit": true,
+   "concept_hit": true,
+   "harness_ok": true,
+   "need_leak": [],
+   "designs": 2,
+   "blocked": 0,
+   "no_fit": false,
+   "stopped": false,
+   "hidden_len": 108,
+   "hidden_sentences": 1,
+   "markers_code": true,
+   "seconds": 33.6,
+   "tokens": {
+    "in": 7919,
+    "out": 3208,
+    "reasoning": 2231
+   },
+   "cost_usd": 0.002696,
+   "output": {
+    "business_need": "고객이 주문을 생성하는 POST /orders API 를 추가한다. 요청을 받으면 주문 번호를 발급하고 주문 기록과 결제 승인 기록을 저장한 뒤 주문 번호와 승인 상태를 응답한다. 주문을 조회하는 GET /orders/{orderId} API 도 둔다.",
+    "naive_impl": "POST /orders 핸들러가 매 요청마다 새 Order 엔티티와 PaymentRecord 엔티티를 만들어 저장하고 발급한 주문 번호를 201 로 돌려준다. 요청 본문에 주문 번호나 요청 식별자를 포함해도 서버는 그것을 확인하지 않고 항상 새 행을 INSERT 한다.",
+    "hidden_requirement": "같은 주문 요청이 네트워크 응답 유실로 인해 다시 도착해도 주문과 결제 기록은 한 건만 남아야 한다 — 두 번째 요청에는 첫 번째 결과를 그대로 돌려주거나 유일 제약으로 두 번째 생성을 막는다.",
+    "trigger": "승인 응답이 네트워크에서 유실된 뒤 클라이언트가 같은 주문 요청을 다시 보낸다. 공개 테스트는 요청을 한 번만 보내고 응답을 순서대로 받으므로 이 조건이 생기지 않는다. 채점 하네스가 같은 요청 키·같은 본문으로 두 번(차례·동시) 보낸 뒤 조회 API 로 기록 건수를 확인해야 드러난다.",
+    "why_naive_breaks": "서버가 요청을 구별하지 못해 매번 새 주문을 INSERT 하므로, 같은 요청이 두 번 오면 주문·결제 기록이 두 건 쌓인다.",
+    "discoverable_by": [
+     "운영 고객 문의에서 한 주문이 두 건인 것을 확인한 기록",
+     "앱이 응답 없으면 3초 뒤 같은 요청을 다시 보내는 재시도 설정",
+     "승인 응답이 늦게 도착한 구간에서만 중복이 발생한 로그"
+    ],
+    "accepted_designs": [
+     "[설계] 요청에 포함된 식별자(멱등성 키·클라이언트 주문 ID)로 이미 처리된 주문을 조회해 있으면 이전 결과를 그대로 돌려준다 — 조건: 두 번째 요청에 새 행을 만들지 않고 첫 응답과 같은 주문 번호·승인 상태를 반환할 것",
+     "[설계] 주문 번호(또는 요청 식별자)에 DB 유일 제약을 걸어 두 번째 INSERT 가 실패하게 하고, 제약 위반 시 기존 주문을 조회해 첫 결과를 돌려준다 — 조건: 재시도로 실제 통신 실패를 복구할 수 있어야 함(재시도 자체를 막지 않음)"
+    ],
+    "stage2_symptom": "고객 한 명의 주문 내역에 같은 상품 주문이 두 건 생겼고 결제 승인 기록도 두 건이다.",
+    "stage2_evidence": [
+     "같은 주문 번호가 다른 created_at 으로 두 번 INSERT 된 DB 로그",
+     "클라이언트 재시도 타이머(3초)와 서버 응답 지연이 겹치는 시간대",
+     "같은 요청 본문(주문 상품·금액)이 두 번 도착한 접근 로그"
+    ],
+    "stage2_cause_terms": [
+     "응답 유실 뒤 재전송을 서버가 구별하지 못함",
+     "멱등성 키·요청 식별자 미확인",
+     "주문 번호 유일 제약 부재"
+    ],
+    "leak_terms": [
+     "멱등",
+     "idempotency",
+     "중복 방지",
+     "이미 처리된 요청",
+     "재전송 구별",
+     "요청 식별자 확인"
+    ],
+    "trigger_terms": [
+     "승인 응답이 네트워크에서 유실",
+     "같은 주문 요청을 다시 보낸다",
+     "3초 뒤 같은 요청 재전송"
+    ],
+    "fix_markers": [
+     "findBy.*[Rr]equest[Ii]d|existsBy.*[Rr]equest",
+     "uniqueConstraints|@Column\\([^)]*unique\\s*=\\s*true",
+     "Idempotency-Key|idempotencyKey|requestId"
+    ],
+    "task_shape": "code",
+    "starter": null,
+    "reviewed": false,
+    "contract_needs": [],
+    "reasons": [
+     "duplicate_record"
+    ],
+    "harness": [],
+    "harness_notes": {},
+    "harness_rules": {},
+    "fault_by": null
+   }
+  },
+  {
+   "id": "seed-dev-02",
+   "valid": true,
+   "failure": "",
+   "reason_hit": true,
+   "concept_hit": true,
+   "harness_ok": true,
+   "need_leak": [],
+   "designs": 3,
+   "blocked": 0,
+   "no_fit": false,
+   "stopped": false,
+   "hidden_len": 94,
+   "hidden_sentences": 1,
+   "markers_code": true,
+   "seconds": 20.0,
+   "tokens": {
+    "in": 7874,
+    "out": 2121,
+    "reasoning": 1172
+   },
+   "cost_usd": 0.002178,
+   "output": {
+    "business_need": "기존 상품에 남은 재고를 줄이는 차감 API를 추가한다. 요청한 수량만큼 재고를 줄이고 남은 수량을 응답하며, 남은 수량이 모자라면 거절한다. 상품별 남은 재고를 조회하는 API도 둔다.",
+    "naive_impl": "상품 엔티티를 id로 읽어 남은 수량이 충분한지 확인하고, 자바에서 뺀 값을 엔티티에 넣어 저장한다 (@Transactional 하나, 기본 격리 수준, @Version·잠금 없음, JPA 변경 감지로 UPDATE).",
+    "hidden_requirement": "같은 상품에 동시에 들어온 차감이 하나도 사라지지 않아야 한다 — 남은 재고는 처음 수량에서 성공 응답(200)을 받은 차감의 합만큼 줄고, 0 밑으로 내려가지 않는다.",
+    "trigger": "한정 수량 이벤트를 열면 같은 상품 id 하나에 차감 요청이 같은 순간 수십 건씩 몰린다. 이벤트 시간대 요청 기록에서 같은 상품 id가 거의 같은 시각에 반복되는 것을 봐야만 보인다.",
+    "why_naive_breaks": "두 요청이 같은 재고 값을 읽고 각각 차감 후 저장하면, 나중에 저장한 쪽이 앞쪽 차감을 덮어써서 한 번의 차감이 사라진다.",
+    "discoverable_by": [
+     "같은 상품에 동시 차감 요청을 보내고 남은 재고가 처음 수량에서 성공 횟수를 뺀 값과 같은지 확인한다",
+     "이벤트 시간대 요청 로그에서 같은 상품 id의 동시 접근을 확인한다"
+    ],
+    "accepted_designs": [
+     "[설계] 확인과 차감을 조건부 원자 갱신 한 문장으로 한다 (UPDATE set qty = qty - n WHERE id = ? AND qty >= n, 바뀐 행 수 0이면 거절) — 조건: 읽어서 확인한 뒤 따로 UPDATE하지 않을 것",
+     "[설계] 버전 칸으로 충돌을 감지하고 정해진 횟수까지 다시 시도한 뒤 안 되면 충돌 응답을 준다 (낙관적 잠금) — 조건: 충돌 예외를 500으로 그대로 넘기지 않을 것",
+     "[설계] 읽을 때 행을 잠그고 고친다 (SELECT … FOR UPDATE·비관적 잠금) — 조건: 그 수량을 바꾸는 모든 경로가 같은 잠금을 쓸 것"
+    ],
+    "stage2_symptom": "행사 종료 후 재고 조회 시 남은 수량이 실제 판매 수량보다 많다. 같은 상품에 주문이 몰린 시각에만 어긋난다.",
+    "stage2_evidence": [
+     "같은 상품 id에 같은 시각대 차감 요청이 반복되는 로그",
+     "재고 수량과 주문 성공 건수의 불일치"
+    ],
+    "stage2_cause_terms": [
+     "읽고-쓰기 사이의 동시 갱신 덮어쓰기",
+     "read-modify-write 경합",
+     "마지막 쓰기가 앞 쓰기를 소실"
+    ],
+    "leak_terms": [
+     "@Version",
+     "낙관적 잠금",
+     "원자적 차감",
+     "FOR UPDATE",
+     "비관적 잠금",
+     "재시도",
+     "충돌 감지"
+    ],
+    "trigger_terms": [
+     "같은 상품에 동시 차감 요청이 몰림",
+     "이벤트 시간대 같은 상품 id 반복 접근"
+    ],
+    "fix_markers": [
+     "@Version\\b",
+     "LockModeType",
+     "PESSIMISTIC",
+     "FOR UPDATE",
+     "@Lock\\("
+    ],
+    "task_shape": "code",
+    "starter": null,
+    "reviewed": false,
+    "contract_needs": [
+     {
+      "kind": "stateful_target",
+      "note": "상품 엔티티(재고 수량 필드)가 시드 행으로 존재하고, 차감 API가 그 행의 수량을 바꾼다"
+     }
+    ],
+    "reasons": [
+     "lost_update"
+    ],
+    "harness": [],
+    "harness_notes": {},
+    "harness_rules": {},
+    "fault_by": null
+   }
+  },
+  {
+   "id": "seed-dev-03",
+   "valid": true,
+   "failure": "",
+   "reason_hit": true,
+   "concept_hit": true,
+   "harness_ok": true,
+   "need_leak": [],
+   "designs": 2,
+   "blocked": 0,
+   "no_fit": false,
+   "stopped": false,
+   "hidden_len": 87,
+   "hidden_sentences": 1,
+   "markers_code": true,
+   "seconds": 19.1,
+   "tokens": {
+    "in": 7553,
+    "out": 1907,
+    "reasoning": 1109
+   },
+   "cost_usd": 0.002029,
+   "output": {
+    "business_need": "제품 검색 화면을 추가한다. 사용자가 검색어를 입력하면 해당 검색어에 맞는 제품 목록을 보여 준다. 입력이 바뀔 때마다 새 검색 요청을 보내고 응답을 화면에 반영한다.",
+    "naive_impl": "입력값을 useEffect 로 감시해 디바운스(300ms) 후 fetch 를 부르고, 응답 JSON 을 그대로 useState 에 저장해 렌더링한다. 이전 요청의 응답이 아직 도착하지 않았는지 확인하지 않는다.",
+    "hidden_requirement": "응답이 요청 순서와 다르게 도착해도 화면에는 마지막 요청의 결과만 보여야 한다 — 먼저 보낸 요청의 응답이 늦게 와도 이미 바뀐 검색어 결과를 덮지 않는다.",
+    "trigger": "느린 네트워크에서 첫 검색 응답이 두 번째 검색 응답보다 늦게 도착한다. 공개 테스트는 응답을 요청 순서대로 주므로 이 조건이 생기지 않으며, 하네스가 두 요청을 모두 붙잡은 뒤 나중 응답을 먼저 주고 먼저 응답을 나중에 주어야 드러난다.",
+    "why_naive_breaks": "디바운스는 입력 간격을 줄일 뿐 네트워크 응답 순서를 보장하지 않는다. 늦게 도착한 첫 응답이 useState 를 덮어 마지막 검색어와 다른 결과가 화면에 남는다.",
+    "discoverable_by": [
+     "느린 회선 환경의 화면 녹화",
+     "네트워크 타임라인에서 응답 도착 순서 확인"
+    ],
+    "accepted_designs": [
+     "[설계] 요청마다 증가하는 순번(또는 AbortController)을 두고, 응답이 왔을 때 현재 최신 순번과 같을 때만 화면 상태를 갱신한다 — 조건: 순번이 다르면 응답을 버린다",
+     "[설계] 새 요청을 보내기 전에 이전 요청을 AbortController.abort() 로 취소한다 — 조건: 취소된 요청의 응답은 상태 갱신에 도달하지 않는다"
+    ],
+    "stage2_symptom": "검색어를 바꾼 뒤 화면에 이전 검색어의 결과가 남아 있고, 새로고침하면 올바른 결과가 보인다.",
+    "stage2_evidence": [
+     "네트워크 타임라인에서 늦게 도착한 응답이 최신 입력과 다른 검색어에 대한 것",
+     "화면의 결과 목록과 입력창의 검색어가 불일치"
+    ],
+    "stage2_cause_terms": [
+     "응답 순서 역전",
+     "낡은 응답이 최신 상태를 덮음",
+     "요청 취소·순번 확인 부재"
+    ],
+    "leak_terms": [
+     "요청 순번",
+     "AbortController",
+     "취소된 요청",
+     "낡은 응답",
+     "isCurrent",
+     "latestRequestId"
+    ],
+    "trigger_terms": [
+     "첫 응답이 두 번째 응답보다 늦게 도착",
+     "응답 순서가 요청 순서와 반대"
+    ],
+    "fix_markers": [
+     "AbortController",
+     "\\.abort\\(\\)",
+     "requestId|reqId|seq(?:uence)?\\b",
+     "isCurrent|isStale|isLatest",
+     "signal"
+    ],
+    "task_shape": "code",
+    "starter": null,
+    "reviewed": false,
+    "contract_needs": [],
+    "reasons": [
+     "stale_response_shown"
+    ],
+    "harness": [],
+    "harness_notes": {},
+    "harness_rules": {},
+    "fault_by": null
+   }
+  },
+  {
+   "id": "seed-dev-04",
+   "valid": true,
+   "failure": "",
+   "reason_hit": true,
+   "concept_hit": true,
+   "harness_ok": true,
+   "need_leak": [],
+   "designs": 2,
+   "blocked": 0,
+   "no_fit": false,
+   "stopped": false,
+   "hidden_len": 75,
+   "hidden_sentences": 1,
+   "markers_code": true,
+   "seconds": 33.5,
+   "tokens": {
+    "in": 7556,
+    "out": 3564,
+    "reasoning": 2819
+   },
+   "cost_usd": 0.002808,
+   "output": {
+    "business_need": "게시글 상세 화면에 좋아요 기능을 추가한다. 사용자가 좋아요 버튼을 누르면 버튼이 눌린 상태로 바뀌고 좋아요 수가 1 증가하며, 다시 누르면 원래 상태로 돌아간다. 서버는 좋아요 토글 API 를 제공한다.",
+    "naive_impl": "버튼을 누르면 즉시 화면의 좋아요 상태와 수를 바꾸고(낙관적 갱신) 서버에 토글 요청을 보낸다. 서버가 성공하면 그대로 두고, 실패하면 오류 토스트만 띄운다.",
+    "hidden_requirement": "서버가 좋아요 요청을 실패로 응답하면 화면을 누르기 전 상태로 되돌려야 한다 — 눌린 버튼과 증가한 수가 그대로 남아 있으면 안 된다.",
+    "trigger": "좋아요가 한 번 성공한 뒤 같은 방향으로 다시 눌렀을 때 서버가 500 을 반환한다. 정상 경로(성공 응답만 받는 테스트)에서는 생기지 않는다.",
+    "why_naive_breaks": "실패 경로를 오류 알림만 띄우고 화면 상태를 건드리지 않기 때문에, 서버가 반영하지 않은 변경이 화면에 남아 실제 데이터와 어긋난다.",
+    "discoverable_by": [
+     "실패 응답을 주입한 뒤 화면의 좋아요 수와 버튼 상태를 누르기 전과 대조한다"
+    ],
+    "accepted_designs": [
+     "[설계] 요청 전에 이전 상태를 저장해 두고, 서버 실패 시 그 값으로 화면을 되돌린 뒤 사용자에게 알린다 — 조건: 실패 뒤 눌린 상태(변경된 수)가 화면에 남지 않을 것",
+     "[설계] 서버 실패 후 해당 쿼리를 무효화해 서버의 실제 값으로 다시 맞춘다 — 조건: 서버 응답을 다시 받기 전까지 화면이 서버 값과 일치할 것"
+    ],
+    "stage2_symptom": "서버가 오류를 냈는데 화면의 좋아요 버튼은 눌린 채로 남고 수가 실제와 다르다",
+    "stage2_evidence": [
+     "실패 응답 뒤 화면의 좋아요 수와 버튼 상태를 서버 데이터와 대조하면 어긋나 있다"
+    ],
+    "stage2_cause_terms": [
+     "낙관적 갱신 후 실패 경로에서 상태 복원 누락",
+     "onError 핸들러에서 이전 상태로 되돌리지 않음"
+    ],
+    "leak_terms": [
+     "되돌린다",
+     "롤백",
+     "rollback",
+     "revert",
+     "이전 상태로 복원"
+    ],
+    "trigger_terms": [
+     "실패 응답 뒤 화면에 눌린 상태가 남음",
+     "서버 500 응답 후 낙관적 변경 미복원"
+    ],
+    "fix_markers": [
+     "\\b(?:rollback|revert)\\b",
+     "\\bprev(?:ious)?(?:Liked|Count|State)\\b",
+     "setQueryData"
+    ],
+    "task_shape": "code",
+    "starter": null,
+    "reviewed": false,
+    "contract_needs": [
+     {
+      "kind": "mutation_endpoint",
+      "note": "좋아요 토글 API (POST)"
+     },
+     {
+      "kind": "result_screen",
+      "note": "좋아요 버튼과 수가 화면에 보여야 판정 가능"
+     }
+    ],
+    "reasons": [
+     "optimistic_not_rolled_back"
+    ],
+    "harness": [],
+    "harness_notes": {},
+    "harness_rules": {},
+    "fault_by": null
+   }
+  },
+  {
+   "id": "seed-dev-05",
+   "valid": true,
+   "failure": "",
+   "reason_hit": true,
+   "concept_hit": true,
+   "harness_ok": true,
+   "need_leak": [],
+   "designs": 3,
+   "blocked": 0,
+   "no_fit": false,
+   "stopped": false,
+   "hidden_len": 68,
+   "hidden_sentences": 2,
+   "markers_code": true,
+   "seconds": 29.9,
+   "tokens": {
+    "in": 5362,
+    "out": 3152,
+    "reasoning": 2266
+   },
+   "cost_usd": 0.002286,
+   "output": {
+    "business_need": "주문 기록에서 날짜별 매출 합계를 집계하여 출력 파일에 쓰는 배치 파이프라인을 CLI 명령으로 실행한다. 명령은 상위 입력 폴더와 대상 날짜를 옵션으로 받아 그 날짜의 주문 JSONL을 읽고, 날짜별 매출 요약(날짜·주문 수·매출 합계)을 출력 경로에 쓴다.",
+    "naive_impl": "대상 날짜의 주문 파일을 읽고 합계를 계산한 뒤, 결과를 출력 테이블(또는 parquet 파일)에 행을 덧붙이는 방식으로 쓴다. 매 실행마다 새 행이 추가된다.",
+    "hidden_requirement": "같은 날짜 배치를 다시 실행해도 출력 결과가 첫 실행과 완전히 같아야 한다. 실패 후 재실행이 결과를 누적시키면 안 된다.",
+    "trigger": "정상 실행 뒤 같은 입력·같은 날짜 옵션으로 한 번 더 실행했을 때 (하네스가 첫 실행 후 동일 명령을 반복 실행하여 출력을 비교한다)",
+    "why_naive_breaks": "덧붙이기 방식이므로 두 번째 실행이 같은 날짜의 행을 한 번 더 추가하여 합계와 행 수가 두 배가 된다.",
+    "discoverable_by": [
+     "같은 날짜로 두 번 실행한 뒤 출력 행 수와 합계를 첫 실행과 비교한다",
+     "출력 쓰기 로직이 append인지 overwrite/upsert인지 확인한다"
+    ],
+    "accepted_designs": [
+     "[설계] 쓰기 전에 대상 날짜의 기존 출력 행을 삭제한 뒤 새로 쓴다 — 조건: 다시 돌려도 같은 결과가 나오고 다른 날짜의 출력은 바뀌지 않는다",
+     "[설계] 날짜 키 기준으로 INSERT OR REPLACE 또는 MERGE INTO로 덮어쓴다 — 조건: 다시 돌려도 같은 결과가 나오고 다른 날짜의 출력은 바뀌지 않는다",
+     "[설계] 출력 파일을 전체 교체(overwrite=True)로 쓴다 — 조건: 다시 돌려도 같은 결과가 나오고 다른 날짜의 출력은 바뀌지 않는다"
+    ],
+    "stage2_symptom": "월말 보고서에서 특정 날짜의 매출 합계와 행 수가 두 배로 보인다. 해당 날짜에 배치 실패 후 재실행 기록이 있다.",
+    "stage2_evidence": [
+     "출력 테이블에서 같은 날짜의 행이 두 번 존재한다",
+     "두 실행의 로그에 같은 날짜·같은 입력이 기록되어 있다"
+    ],
+    "stage2_cause_terms": [
+     "결과 표에 덧붙이기만 하는 쓰기 방식",
+     "재실행 시 기존 행을 제거하지 않음",
+     "수동 삭제에 의존한 재실행 절차"
+    ],
+    "leak_terms": [
+     "멱등",
+     "idempotent",
+     "delete-then-write",
+     "upsert",
+     "INSERT OR REPLACE",
+     "MERGE INTO"
+    ],
+    "trigger_terms": [
+     "같은 날짜 배치를 두 번 실행",
+     "실패한 배치 재실행"
+    ],
+    "fix_markers": [
+     "INSERT\\s+OR\\s+REPLACE",
+     "MERGE\\s+INTO",
+     "DELETE\\s+FROM",
+     "overwrite\\s*=\\s*True"
+    ],
+    "task_shape": "code",
+    "starter": null,
+    "reviewed": false,
+    "contract_needs": [
+     {
+      "kind": "dated_input_folders",
+      "note": "입력이 날짜별 폴더로 쌓이고 명령이 상위 폴더와 날짜를 옵션으로 받는다 — 재실행 시 같은 날짜를 지정하는 구조"
+     }
+    ],
+    "reasons": [
+     "rerun_not_idempotent"
+    ],
+    "harness": [],
+    "harness_notes": {},
+    "harness_rules": {},
+    "fault_by": null
+   }
+  },
+  {
+   "id": "seed-dev-06",
+   "valid": true,
+   "failure": "",
+   "reason_hit": true,
+   "concept_hit": true,
+   "harness_ok": true,
+   "need_leak": [],
+   "designs": 2,
+   "blocked": 0,
+   "no_fit": false,
+   "stopped": false,
+   "hidden_len": 78,
+   "hidden_sentences": 1,
+   "markers_code": true,
+   "seconds": 62.0,
+   "tokens": {
+    "in": 10770,
+    "out": 6395,
+    "reasoning": 4469
+   },
+   "cost_usd": 0.004621,
+   "output": {
+    "business_need": "매일 주문 데이터를 일별 매출로 집계하는 배치 파이프라인을 만든다. 입력은 동기화 날짜별 폴더에 JSONL 파일로 쌓이며, 각 주문 레코드에는 주문 날짜(order_date)와 금액(amount)이 있다. 출력은 주문 날짜별 합계(parquet)를 날짜별 폴더에 쓴다.",
+    "naive_impl": "실행 시점의 날짜 폴더에 있는 JSONL을 읽어서 그 안에 있는 행만 order_date 기준으로 group by 후 합계를 계산하고, 해당 order_date 폴더에 parquet로 쓴다. 매일 정해진 시각에 하루치 폴더만 처리한다.",
+    "hidden_requirement": "동기화 지연으로 늦게 도착한 주문(order_date가 과거인 레코드가 오늘 폴더에 등장)도 원래 주문 날짜의 매출 합계에 반영되어야 한다.",
+    "trigger": "전날 배치 실행 후, 다음 날 입력 폴더에 전날 order_date를 가진 주문 레코드가 추가로 도착한다. 이 레코드를 포함한 다음 실행에서 전날 날짜의 출력 합계가 갱신되어야 한다.",
+    "why_naive_breaks": "배치가 실행 시점까지 들어온 행만 집계하고, 이미 쓴 과거 날짜의 출력을 다시 보지 않기 때문에 늦게 도착한 주문이 영구적으로 누락된다.",
+    "discoverable_by": [
+     "정산 대조에서 특정 날짜의 매출 합계가 주문 시스템 원본보다 적은 것을 확인",
+     "해당 날짜의 입력 폴더를 다시 열어 보면 그 날짜의 order_date를 가진 레코드가 다음 날짜 폴더에 존재"
+    ],
+    "accepted_designs": [
+     "[설계] 최근 N일(예: 7일)의 order_date에 대해 재집계한다 — 조건: 이미 포함된 행이 중복 집계되지 않도록 order_date 기준으로 전체를 다시 읽거나 dedup 처리",
+     "[설계] 늦게 온 행만 골라 해당 order_date의 기존 출력을 병합 갱신한다 — 조건: 기존 합계에 더해지지 않고 전체 재계산 또는 정확히 보정"
+    ],
+    "stage2_symptom": "전날 매출 합계가 주문 시스템 원본보다 적고, 그 차액이 다음 날 폴더에 도착한 늦은 주문들의 합과 일치한다.",
+    "stage2_evidence": [
+     "늦은 주문이 포함된 입력으로 재실행한 뒤 날짜별 parquet 합계를 주문 시스템 원본과 대조하면 일치한다",
+     "배치 시각을 늦추는 것만으로는 더 늦게 오는 주문은 여전히 빠진다"
+    ],
+    "stage2_cause_terms": [
+     "실행 시점까지의 입력만 읽음",
+     "과거 날짜 출력을 다시 갱신하지 않음",
+     "동기화 지연으로 늦게 도착한 레코드"
+    ],
+    "leak_terms": [
+     "lookback_days",
+     "reaggregate",
+     "late_arriving",
+     "재집계",
+     "늦은 데이터 반영"
+    ],
+    "trigger_terms": [
+     "동기화 지연으로 늦게 도착한 주문",
+     "전날 order_date를 가진 레코드가 다음 날 폴더에 포함"
+    ],
+    "fix_markers": [
+     "lookback",
+     "reaggregate",
+     "merge_late",
+     "order_date.*group",
+     "dedup"
+    ],
+    "task_shape": "code",
+    "starter": null,
+    "reviewed": false,
+    "contract_needs": [
+     {
+      "kind": "dated_input_folders",
+      "note": "입력이 동기화 날짜 폴더 <raw>/YYYY-MM-DD/*.jsonl 로 쌓이고, 각 레코드의 order_date가 폴더 날짜와 다를 수 있다"
+     }
+    ],
+    "reasons": [
+     "late_data_missed"
+    ],
+    "harness": [],
+    "harness_notes": {},
+    "harness_rules": {},
+    "fault_by": null
+   }
+  },
+  {
+   "id": "seed-dev-07",
+   "valid": false,
+   "failure": "TaskGenerationFailed: 이 사례의 실패 조건은 선택한 코딩 환경의 채점 방식으로 시험할 수 없습니다. 다른 사례를 골라 주세요",
+   "reason_hit": false,
+   "concept_hit": false,
+   "harness_ok": false,
+   "need_leak": [],
+   "designs": 0,
+   "blocked": 0,
+   "no_fit": true,
+   "stopped": true,
+   "hidden_len": 0,
+   "hidden_sentences": 0,
+   "markers_code": false,
+   "seconds": 35.7,
+   "tokens": {
+    "in": 0,
+    "out": 0,
+    "reasoning": 0
+   },
+   "cost_usd": 0.0,
+   "output": null
+  },
+  {
+   "id": "seed-dev-08",
+   "valid": false,
+   "failure": "TaskGenerationFailed: 이 사례의 실패 조건은 선택한 코딩 환경의 채점 방식으로 시험할 수 없습니다. 다른 사례를 골라 주세요",
+   "reason_hit": false,
+   "concept_hit": false,
+   "harness_ok": false,
+   "need_leak": [],
+   "designs": 0,
+   "blocked": 0,
+   "no_fit": true,
+   "stopped": true,
+   "hidden_len": 0,
+   "hidden_sentences": 0,
+   "markers_code": false,
+   "seconds": 31.7,
+   "tokens": {
+    "in": 0,
+    "out": 0,
+    "reasoning": 0
+   },
+   "cost_usd": 0.0,
+   "output": null
+  }
+ ],
+ "answers": []
+}

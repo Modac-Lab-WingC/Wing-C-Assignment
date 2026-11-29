@@ -37,11 +37,16 @@ def good_seed(**update: object) -> FeatureSeed:
 
 
 def test_samples_are_split_and_planted_reasons_exist_in_the_templates() -> None:
-    assert len(seed_cases("dev")) == len(seed_cases("test")) == 6
+    fit = {s: [c for c in seed_cases(s) if not c.no_fit] for s in ("dev", "test")}
+    assert len(fit["dev"]) == len(fit["test"]) == 6
+    assert [c.id for c in SEED_CASES if c.no_fit] == ["seed-dev-07", "seed-dev-08", "seed-test-07"]
     assert len(answer_cases("dev")) == len(answer_cases("test")) == 6
     for case in SEED_CASES:
         codes = {r.code for r in load_template(TEMPLATE_FOR_SUB[case.sub]).manifest.failure_reasons}
-        assert case.reasons and case.reasons <= codes, case.id
+        # 맞는 사유가 없는 사례(#338 v2)는 비워 둔다 — 멈춰야 맞다
+        assert (not case.reasons) if case.no_fit else (case.reasons and case.reasons <= codes), (
+            case.id
+        )
     ids = [c.id for c in (*SEED_CASES, *ANSWER_CASES)]
     assert len(ids) == len(set(ids))
 
@@ -93,3 +98,20 @@ def test_criteria_are_fixed_and_summary_judges_them() -> None:
     assert not failed["criteria"]["answer_valid"]["pass"] and not failed["passed"]
     only_seeds = summarize([perfect_seed] * 6, [])
     assert only_seeds["passed"] and not any(k.startswith("answer_") for k in only_seeds["criteria"])
+
+
+def test_no_fit_cases_and_hidden_shape_are_scored_apart() -> None:
+    """#338 v2: 맞는 사유가 없는 사례는 멈췄는지만 보고 재료 지표에 넣지 않는다 · 숨은 요구 꼴·표지 꼴을 센다."""
+    from eval.interview_task.run_eval import MARKER_DROPPED, SeedResult
+
+    long = good_seed(hidden_requirement="가. " * 130)
+    r = score_seed(SEED, long, known_incident(), [f"{MARKER_DROPPED} 1개 제외 — 코드 꼴이 아님"])
+    assert r.hidden_len > 250 and r.hidden_sentences > 2 and not r.markers_code
+    good = score_seed(SEED, good_seed(fix_markers=[r"\bfindByRequestId\b"]), known_incident(), [])
+    assert good.markers_code and good.hidden_sentences <= 2
+    stopped = SeedResult(id="x", no_fit=True, stopped=True)
+    forced = SeedResult(id="y", no_fit=True, valid=True)
+    m = summarize([good, stopped, forced], [])
+    assert m["seed_samples"] == 1 and m["seed_no_fit_samples"] == 2
+    assert m["seed_no_fit_stopped"] == 0.5 and m["seed_markers_code"] == 1.0
+    assert "seed_no_fit_stopped" not in summarize([good], [])["criteria"]
