@@ -44,7 +44,9 @@ from tests.interview.test_task import (
 )
 
 JAVA = load_template("backend/java-spring-boot3-jpa")
-SEED = FeatureSeed.model_validate_json(feature_seed_output())
+SEED = FeatureSeed.model_validate_json(
+    feature_seed_output(reasons=["lost_update"])
+)  # 틀 사유(pool_acquire_timeout)와 다른 재료 사유 — 틀이 사유를 바꾸는 경우를 본다
 # design 틀의 숨은 요구 = 재료 숨은 요구 그대로 + 설계 조건 한 문장 (trap_frame v2)
 HIDDEN = SEED.hidden_requirement + " 세션 확인 경로는 요청마다 DB 연결을 쥐지 않는다."
 

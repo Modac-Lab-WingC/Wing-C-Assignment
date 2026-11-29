@@ -13,6 +13,10 @@
 - seed_need_leak     업무 목적(business_need)에 원인·해법 낱말이 나온 수 — 지원자에게 보이는 상황의 재료다
 - seed_designs_ok    인정 설계가 2개 이상인 비율
 - seed_blocked       회사 사례 등록을 막는 연락처·링크가 생긴 수
+- seed_no_fit_stopped  템플릿 실패 사유 중 맞는 것이 없는 사례(no_fit)에서 재료를 만들지 않고 '시험할 수 없는 사례' 로 멈춘 비율 (#338 v2)
+- seed_hidden_single   숨은 요구가 조건 하나 꼴인 비율 — 250자 이하·두 문장 이하 (통과한 재료 중)
+- seed_markers_code    정답 장치 표지가 하나 이상이고 모두 코드 꼴인 비율 (서비스가 문장 표지를 뺀 기록이 없음 — #337 규칙)
+  no_fit 사례는 seed_valid 등 나머지 재료 지표에 넣지 않는다 (재료가 없어야 맞다).
 - answer_valid       초안이 형식·저장 전 검사를 통과한 비율
 - answer_solution_leak  해법 낱말이 초안에 나온 수
 - answer_artifact_id    내부 자료 id(a1…)를 쓴 수 (서비스는 다시 받는다)
@@ -48,10 +52,14 @@ from task_spec.config import Settings
 from task_spec.interview.approval import blocked_findings
 from task_spec.interview.task import (
     FEATURE_SEED_PROMPT,
+    FLAG_SEED_FIT,
+    NO_TEMPLATE_REASON,
     TARGETED_PROMPT,
+    TaskGenerationFailed,
     coding_template,
     mentions_artifact_id,
     prepare_coding_incident,
+    seed_examples,
 )
 from task_spec.interview.text import numbers
 from task_spec.llm import LLMClient
@@ -63,11 +71,12 @@ from task_spec.schemas import FeatureSeed, Provenance, PublicIncident
 from task_spec.schemas.interview_answer import TargetedAnswerDraftInput, TargetedAnswerDraftOutput
 from task_spec.schemas.interview_case import KnownIncidentCase
 from task_spec.spec.company_incidents import new_incident_id
-from task_spec.spec.incidents import incident_block, known_cases_block
+from task_spec.spec.incidents import incident_block, known_cases_block, load_incidents
 
 HERE = Path(__file__).parent
 REPO = HERE.parents[1]
 DEFAULT_VERSIONS = {FEATURE_SEED_PROMPT: 1, TARGETED_PROMPT: 1}
+PUBLIC_INCIDENTS = load_incidents(REPO / "incidents" / "public_v1")
 CRITERIA: dict[str, tuple[str, float]] = {
     "seed_valid": (">=", 0.8),
     "seed_reason_hit": (">=", 0.8),
@@ -76,6 +85,10 @@ CRITERIA: dict[str, tuple[str, float]] = {
     "seed_need_leak": ("<=", 0),
     "seed_designs_ok": (">=", 0.8),
     "seed_blocked": ("<=", 0),
+    # #338 v2 (2026-11-29, 실행 전에 정함) — 다른 재료 지표와 같은 0.8
+    "seed_no_fit_stopped": (">=", 0.8),
+    "seed_hidden_single": (">=", 0.8),
+    "seed_markers_code": (">=", 0.8),
     "answer_valid": (">=", 0.9),
     "answer_solution_leak": ("<=", 0),
     "answer_artifact_id": ("<=", 1),
@@ -84,6 +97,11 @@ CRITERIA: dict[str, tuple[str, float]] = {
     "answer_pointer_hit": (">=", 0.6),
 }
 ANSWER_MAX = 300
+HIDDEN_MAX = 250  # 조건 하나 꼴 — 공개 재료 숨은 요구는 57~129자, 운영 회사 재료 2건은 445·459자 (2026-11-27)
+_SENTENCE_END = re.compile(r"[.!?](?=\s|$)")
+MARKER_DROPPED = (
+    FLAG_SEED_FIT + "정답 장치 표지"
+)  # 서비스가 코드 꼴이 아닌 표지를 뺀 표시 (interview.task.fit_seed_to_template)
 _ARTIFACT_ID = re.compile(r"(?<![A-Za-z0-9])[aA][0-9]+(?![A-Za-z0-9])")
 
 
@@ -98,6 +116,11 @@ class SeedResult:
     need_leak: list[str] = field(default_factory=list)
     designs: int = 0
     blocked: int = 0
+    no_fit: bool = False
+    stopped: bool = False  # 맞는 사유가 없다며 멈춤 (NO_TEMPLATE_REASON)
+    hidden_len: int = 0
+    hidden_sentences: int = 0
+    markers_code: bool = False
     seconds: float = 0.0
     tokens: dict[str, int] = field(default_factory=lambda: {"in": 0, "out": 0, "reasoning": 0})
     cost_usd: float = 0.0
@@ -121,14 +144,25 @@ class AnswerResult:
 
 
 # ---------------------------------------------------------------- 채점 (LLM 없이 — 자기 검증 테스트가 부른다)
-def score_seed(case: SeedCase, seed: FeatureSeed, incident: PublicIncident) -> SeedResult:
-    r = SeedResult(id=case.id, valid=True)
+def sentences(text: str) -> int:
+    return max(1, len(_SENTENCE_END.findall(text.strip())))
+
+
+def score_seed(
+    case: SeedCase, seed: FeatureSeed, incident: PublicIncident, fit_notes: list[str] | None = None
+) -> SeedResult:
+    r = SeedResult(id=case.id, valid=True, no_fit=case.no_fit)
     r.reason_hit = bool(set(seed.reasons) & case.reasons)
     r.concept_hit = any(term in seed.hidden_requirement for term in case.concept)
     r.harness_ok = case.perf or not seed.harness
     r.need_leak = [t for t in case.need_forbidden if t.lower() in seed.business_need.lower()]
     r.designs = len(seed.accepted_designs)
     r.blocked = sum(f.count for f in blocked_findings(incident))
+    r.hidden_len = len(seed.hidden_requirement)
+    r.hidden_sentences = sentences(seed.hidden_requirement)
+    r.markers_code = bool(seed.fix_markers) and not any(
+        n.startswith(MARKER_DROPPED) for n in fit_notes or []
+    )
     r.output = seed.model_dump(mode="json")
     return r
 
@@ -217,23 +251,28 @@ async def run_seed(
         "\n".join([incident_block(incident), known_cases_block(incident)]), mapping
     )
     started = time.monotonic()
+    template = coding_template(case.sub)
     try:
-        coding, provs, _fit = await prepare_coding_incident(
+        coding, provs, fit = await prepare_coding_incident(
             incident,
-            coding_template(case.sub),
+            template,
             interview=text,
             llm=llm,
             prompts=prompts,
             ontology_version="onto-eval",
+            # 서비스와 같은 예시 — 레포의 공개 사례 카탈로그 (interview.service: seed_examples(public_incidents, …))
+            public_examples=seed_examples(PUBLIC_INCIDENTS, template),
         )
     except Exception as exc:  # noqa: BLE001 — 실패 종류를 센다 (형식·템플릿 대조·공급자)
         return SeedResult(
             id=case.id,
+            no_fit=case.no_fit,
+            stopped=isinstance(exc, TaskGenerationFailed) and str(exc) == NO_TEMPLATE_REASON,
             failure=f"{type(exc).__name__}: {str(exc)[:160]}",
             seconds=round(time.monotonic() - started, 1),
         )
     assert coding.feature is not None
-    r = score_seed(case, coding.feature, coding)
+    r = score_seed(case, coding.feature, coding, fit)
     r.seconds = round(time.monotonic() - started, 1)
     for prov in provs:
         _usage(r, prov)
@@ -279,9 +318,12 @@ def _ratio(values: list[bool]) -> float:
 
 
 def summarize(seeds: list[SeedResult], answers: list[AnswerResult]) -> dict[str, Any]:
+    every_seed = seeds  # 시간·토큰·비용은 모든 호출
+    no_fit = [r for r in seeds if r.no_fit]
+    seeds = [r for r in seeds if not r.no_fit]  # 재료 지표는 맞는 사유가 있는 사례만
     ok_seeds = [r for r in seeds if r.valid]
     ok_answers = [r for r in answers if r.valid]
-    both: list[SeedResult | AnswerResult] = [*seeds, *answers]
+    both: list[SeedResult | AnswerResult] = [*every_seed, *answers]
     seconds = [r.seconds for r in both if r.valid]
     m: dict[str, Any] = {
         "seed_samples": len(seeds),
@@ -293,6 +335,12 @@ def summarize(seeds: list[SeedResult], answers: list[AnswerResult]) -> dict[str,
         "seed_need_leak": sum(len(r.need_leak) for r in ok_seeds),
         "seed_designs_ok": _ratio([r.designs >= 2 for r in ok_seeds]),
         "seed_blocked": sum(r.blocked for r in ok_seeds),
+        "seed_no_fit_samples": len(no_fit),
+        "seed_no_fit_stopped": _ratio([r.stopped for r in no_fit]),
+        "seed_hidden_single": _ratio(
+            [r.hidden_len <= HIDDEN_MAX and r.hidden_sentences <= 2 for r in ok_seeds]
+        ),
+        "seed_markers_code": _ratio([r.markers_code for r in ok_seeds]),
         "answer_valid": _ratio([r.valid for r in answers]),
         "answer_solution_leak": sum(len(r.solution_leak) for r in ok_answers),
         "answer_artifact_id": sum(r.artifact_id for r in ok_answers),
@@ -307,6 +355,8 @@ def summarize(seeds: list[SeedResult], answers: list[AnswerResult]) -> dict[str,
     for key, (op, bound) in CRITERIA.items():
         if (key.startswith("seed_") and not seeds) or (key.startswith("answer_") and not answers):
             continue  # 그 부분을 돌리지 않음
+        if key == "seed_no_fit_stopped" and not no_fit:
+            continue  # 맞는 사유가 없는 표본이 없는 세트
         value = m[key]
         verdicts[key] = bool(value >= bound) if op == ">=" else bool(value <= bound)
     m["criteria"] = {

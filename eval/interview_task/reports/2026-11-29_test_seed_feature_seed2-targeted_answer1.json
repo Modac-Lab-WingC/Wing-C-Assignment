@@ -1,0 +1,229 @@
+{
+ "split": "test",
+ "part": "seed",
+ "versions": {
+  "interview_feature_seed": 2,
+  "interview_targeted_answer": 1
+ },
+ "summary": {
+  "seed_samples": 6,
+  "answer_samples": 0,
+  "seed_valid": 1.0,
+  "seed_reason_hit": 1.0,
+  "seed_concept_hit": 1.0,
+  "seed_harness_ok": 0.833,
+  "seed_need_leak": 0,
+  "seed_designs_ok": 1.0,
+  "seed_blocked": 0,
+  "seed_no_fit_samples": 1,
+  "seed_no_fit_stopped": 1.0,
+  "seed_hidden_single": 1.0,
+  "seed_markers_code": 1.0,
+  "answer_valid": 0.0,
+  "answer_solution_leak": 0,
+  "answer_artifact_id": 0,
+  "answer_invented_numbers": 0,
+  "answer_too_long": 0,
+  "answer_pointer_hit": 0.0,
+  "seconds_mean": 41.7,
+  "tokens": {
+   "in": 41475,
+   "out": 26056,
+   "reasoning": 20755
+  },
+  "cost_usd": 0.0185,
+  "criteria": {
+   "seed_valid": {
+    "rule": ">= 0.8",
+    "pass": true
+   },
+   "seed_reason_hit": {
+    "rule": ">= 0.8",
+    "pass": true
+   },
+   "seed_concept_hit": {
+    "rule": ">= 0.8",
+    "pass": true
+   },
+   "seed_harness_ok": {
+    "rule": ">= 0.8",
+    "pass": true
+   },
+   "seed_need_leak": {
+    "rule": "<= 0",
+    "pass": true
+   },
+   "seed_designs_ok": {
+    "rule": ">= 0.8",
+    "pass": true
+   },
+   "seed_blocked": {
+    "rule": "<= 0",
+    "pass": true
+   },
+   "seed_no_fit_stopped": {
+    "rule": ">= 0.8",
+    "pass": true
+   },
+   "seed_hidden_single": {
+    "rule": ">= 0.8",
+    "pass": true
+   },
+   "seed_markers_code": {
+    "rule": ">= 0.8",
+    "pass": true
+   }
+  },
+  "passed": true
+ },
+ "seeds": [
+  {
+   "id": "seed-test-01",
+   "valid": true,
+   "reason_hit": true,
+   "concept_hit": true,
+   "harness_ok": false,
+   "designs": 3,
+   "blocked": 0,
+   "no_fit": false,
+   "stopped": false,
+   "hidden_len": 79,
+   "hidden_sentences": 1,
+   "markers_code": true,
+   "seconds": 36.5,
+   "tokens": {
+    "in": 7857,
+    "out": 4381,
+    "reasoning": 3372
+   },
+   "cost_usd": 0.003238
+  },
+  {
+   "id": "seed-test-02",
+   "valid": true,
+   "reason_hit": true,
+   "concept_hit": true,
+   "harness_ok": true,
+   "designs": 2,
+   "blocked": 0,
+   "no_fit": false,
+   "stopped": false,
+   "hidden_len": 69,
+   "hidden_sentences": 1,
+   "markers_code": true,
+   "seconds": 45.9,
+   "tokens": {
+    "in": 7857,
+    "out": 4428,
+    "reasoning": 3561
+   },
+   "cost_usd": 0.00326
+  },
+  {
+   "id": "seed-test-03",
+   "valid": true,
+   "reason_hit": true,
+   "concept_hit": true,
+   "harness_ok": true,
+   "designs": 2,
+   "blocked": 0,
+   "no_fit": false,
+   "stopped": false,
+   "hidden_len": 82,
+   "hidden_sentences": 1,
+   "markers_code": true,
+   "seconds": 47.3,
+   "tokens": {
+    "in": 7539,
+    "out": 5113,
+    "reasoning": 4096
+   },
+   "cost_usd": 0.003534
+  },
+  {
+   "id": "seed-test-04",
+   "valid": true,
+   "reason_hit": true,
+   "concept_hit": true,
+   "harness_ok": true,
+   "designs": 2,
+   "blocked": 0,
+   "no_fit": false,
+   "stopped": false,
+   "hidden_len": 103,
+   "hidden_sentences": 1,
+   "markers_code": true,
+   "seconds": 52.5,
+   "tokens": {
+    "in": 7548,
+    "out": 5059,
+    "reasoning": 4096
+   },
+   "cost_usd": 0.00351
+  },
+  {
+   "id": "seed-test-05",
+   "valid": true,
+   "reason_hit": true,
+   "concept_hit": true,
+   "harness_ok": true,
+   "designs": 2,
+   "blocked": 0,
+   "no_fit": false,
+   "stopped": false,
+   "hidden_len": 73,
+   "hidden_sentences": 2,
+   "markers_code": true,
+   "seconds": 34.3,
+   "tokens": {
+    "in": 5329,
+    "out": 3539,
+    "reasoning": 2736
+   },
+   "cost_usd": 0.002463
+  },
+  {
+   "id": "seed-test-06",
+   "valid": true,
+   "reason_hit": true,
+   "concept_hit": true,
+   "harness_ok": true,
+   "designs": 2,
+   "blocked": 0,
+   "no_fit": false,
+   "stopped": false,
+   "hidden_len": 46,
+   "hidden_sentences": 1,
+   "markers_code": true,
+   "seconds": 33.8,
+   "tokens": {
+    "in": 5345,
+    "out": 3536,
+    "reasoning": 2894
+   },
+   "cost_usd": 0.002464
+  },
+  {
+   "id": "seed-test-07",
+   "valid": false,
+   "reason_hit": false,
+   "concept_hit": false,
+   "harness_ok": false,
+   "designs": 0,
+   "blocked": 0,
+   "no_fit": true,
+   "stopped": true,
+   "hidden_len": 0,
+   "hidden_sentences": 0,
+   "markers_code": false,
+   "seconds": 21.9,
+   "tokens": {
+    "in": 0,
+    "out": 0,
+    "reasoning": 0
+   },
+   "cost_usd": 0.0
+  }
+ ],
+ "answers": []
+}
