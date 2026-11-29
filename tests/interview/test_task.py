@@ -237,9 +237,11 @@ class FakeTaskMaker:
 
 
 def feature_seed_output(**updates: Any) -> str:
+    # 인터뷰 재료는 템플릿 사유를 하나 이상 골라야 한다 (빈 목록 = 맞는 사유 없음) — 공개 재료(reasons 없음 = 템플릿 사유 전체)와 다르다
     seed = load_incidents(REPO / "incidents" / "public_v1")["sw.backend"].feature
     assert seed is not None
-    return seed.model_copy(update={"harness": [], "reviewed": True, **updates}).model_dump_json()
+    base = {"harness": [], "reviewed": True, "reasons": ["pool_acquire_timeout"]}
+    return seed.model_copy(update=base | updates).model_dump_json()
 
 
 def draft(text: str) -> Completion:
@@ -393,6 +395,58 @@ async def test_generate_separates_a_bad_selection_from_retryable_failures(
     assert body["generation"]["status"] == "failed" and body["generation"]["reason"] == reason
     assert body["stage"] == "competencies" and body["spec"] is None
     assert common.rows == []  # 실패하면 초안을 저장하지 않는다
+
+
+def test_seed_examples_are_public_materials_of_the_same_template() -> None:
+    """#338 v2: 재료 생성 입력의 예시는 같은 템플릿을 시험하고 실패 사유·정답 장치 표지를 모두 적은 공개 재료 — id 순 앞에서 둘."""
+    import json
+
+    from task_spec.interview.task import seed_examples
+
+    incidents = load_incidents(REPO / "incidents" / "public_v1")
+    template = coding_template("sw.frontend")
+    picked = json.loads(seed_examples(incidents, template))
+    pool = [*incidents.values(), *(i for v in incidents.alternates.values() for i in v)]
+    expected = sorted(
+        i.incident_id
+        for i in pool
+        if i.incident_id.startswith("pub:")
+        and i.feature is not None
+        and template.manifest.template_id in i.templates
+        and i.feature.reasons
+        and i.feature.fix_markers
+    )[:2]
+    assert [e["incident_id"] for e in picked] == expected and len(expected) == 2
+    assert all(e["reasons"] and e["fix_markers"] and e["hidden_requirement"] for e in picked)
+    assert seed_examples({}, template) == "(없음)"
+
+
+async def test_v2_feature_seed_prompt_carries_public_examples(task_session) -> None:
+    """v2 (#338) 만 예시 칸을 받는다 — 서비스가 공개 사례 카탈로그에서 고른 예시가 재료 생성 입력에 실린다."""
+    session, _, _ = task_session
+    session.service.public_incidents = load_incidents(REPO / "incidents" / "public_v1")
+    await confirmed(session)
+    assert (await session.post("competencies", competency_ids=SELECTED)).status_code == 200
+    session.backend.prompts.clear()
+    session.backend.push(Completion(feature_seed_output()))
+    await session.generate(competency_ids=SELECTED)
+    seed_prompt = next(p for p in session.backend.prompts if "같은 코딩 환경의 공개 재료 예시" in p)
+    assert "pub:sw.backend:" in seed_prompt and '"fix_markers"' in seed_prompt
+
+
+async def test_feature_seed_without_a_template_reason_asks_for_another_case(task_session) -> None:
+    """2026-11-27 운영 회사 재료 2건: 빈 실패 사유(= 템플릿 사유 전체)가 시험할 수 있는 재료로 지나가 빌드가 모두 실패했다 —
+    다시 불러도 맞는 사유는 생기지 않으므로 다른 사례를 고르게 하고 저장하지 않는다."""
+    from task_spec.interview.task import NO_TEMPLATE_REASON
+
+    session, _, common = task_session
+    await confirmed(session)
+    assert (await session.post("competencies", competency_ids=SELECTED)).status_code == 200
+    session.backend.push(Completion(feature_seed_output(reasons=[])))
+    response = await session.generate(competency_ids=SELECTED)
+    generation = response.json()["generation"]
+    assert generation["status"] == "failed" and generation["reason"] == NO_TEMPLATE_REASON
+    assert common.rows == [] and session.store.rows[session.interview_id].state.spec is None
 
 
 async def test_feature_seed_outside_the_template_is_retried_not_saved(task_session) -> None:

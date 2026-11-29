@@ -109,6 +109,7 @@ from task_spec.interview.task import (
     pseudonymize_changes,
     questions_for,
     ready_coding_incident,
+    seed_examples,
     targeted_draft_texts,
     task_frame,
     task_kind_for,
@@ -1700,6 +1701,9 @@ class InterviewService:
                         llm=inp.llm,
                         prompts=inp.prompts,
                         ontology_version=inp.profile.ontology_version,
+                        public_examples=seed_examples(
+                            self.public_incidents or {}, inp.coding_template
+                        ),
                     )
                 )
                 self._registrable(coding)

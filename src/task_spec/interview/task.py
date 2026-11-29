@@ -45,7 +45,6 @@ from task_spec.schemas import (
     TaskKind,
     TrapFrame,
 )
-from task_spec.schemas.interview_incident import InterviewFeatureSeedInput
 from task_spec.schemas.interview_state import ANSWER_MAX, GeneralQuestion, TargetedQuestion
 from task_spec.schemas.pseudo_text import PseudonymizedText
 from task_spec.schemas.template import TemplateManifest
@@ -165,6 +164,53 @@ def coding_template(sub: str) -> Template:
         ) from None
 
 
+# 재료 예시 (#338 v2~) — 같은 템플릿을 시험하는 공개 재료의 feature 칸 중 꼴을 보일 것만. 내용이 아니라 칸의 꼴을 보인다
+SEED_EXAMPLES = 2
+_EXAMPLE_FIELDS = (
+    "business_need",
+    "naive_impl",
+    "hidden_requirement",
+    "trigger",
+    "reasons",
+    "fix_markers",
+    "accepted_designs",
+)
+
+
+def seed_examples(
+    incidents: Mapping[str, PublicIncident], template: Template, limit: int = SEED_EXAMPLES
+) -> str:
+    """재료 생성 입력의 공개 재료 예시 JSON — 이 템플릿을 시험하고 실패 사유·정답 장치 표지를 모두 적은 공개 재료를 id 순으로 앞에서
+    limit 개. 2026-11-27 운영 회사 재료 2건이 빈 실패 사유·아홉 조건을 묶은 숨은 요구·앱을 여는 것만으로 생기는 운영 조건으로 만들어져
+    빌드가 모두 실패했다 — 공개 재료는 사유 1~3개·조건 하나·공개 테스트가 만들지 않는 운영 조건이다. 없으면 '(없음)'."""
+    tid = template.manifest.template_id
+    pool = [  # 기본·추가 사례 모두 (spec.incidents.incident_by_id 와 같게 — 기능형 재료는 대부분 추가 사례)
+        *incidents.values(),
+        *(i for v in getattr(incidents, "alternates", {}).values() for i in v),
+    ]
+    picked = sorted(
+        (
+            i
+            for i in pool
+            if i.incident_id.startswith("pub:")
+            and i.feature is not None
+            and tid in i.templates
+            and i.feature.reasons
+            and i.feature.fix_markers
+        ),
+        key=lambda i: i.incident_id,
+    )[:limit]
+    if not picked:
+        return "(없음)"
+    return json.dumps(
+        [
+            {"incident_id": i.incident_id, **{k: getattr(i.feature, k) for k in _EXAMPLE_FIELDS}}
+            for i in picked
+        ],
+        ensure_ascii=False,
+    )
+
+
 def template_json(template: Template) -> str:
     m = template.manifest
     return json.dumps(
@@ -188,6 +234,7 @@ async def prepare_coding_incident(
     llm: LLMClient,
     prompts: PromptRegistry,
     ontology_version: str,
+    public_examples: str = "(없음)",
 ) -> tuple[PublicIncident, list[Provenance], list[str]]:
     """확인된 사례·기준 답안 → 템플릿이 시험할 수 있는 기능형 재료와 코드가 고친 것(검토 표시). interview 는 가명화 모듈이 만든 사례 블록.
     코드가 풀 수 있는 것은 고친다 (설계 검사 #332 S-F2 — 예전에는 모두 OutputRejected 로 멈추고 '이어서 하기'가 같은 호출을 되풀이):
@@ -199,10 +246,19 @@ async def prepare_coding_incident(
     ):
         raise TaskGenerationFailed("인터뷰 사례와 확인된 기준 답안이 필요합니다")
     manifest = template.manifest
+    prompt = prompts.get(FEATURE_SEED_PROMPT)
+    # 판이 선언한 입력 모델의 칸만 — v1 은 예시 칸이 없다 (InterviewFeatureSeedInputV2, public_examples: seed_examples).
+    # 칸 이름 examples 는 조립기의 few-shot 자리라 쓰지 않는다 (prompting.assemble 이 덮어쓴다)
+    given = {
+        "interview": interview,
+        "template_json": template_json(template),
+        "public_examples": public_examples,
+    }
+    fields = prompt.input_model.model_fields
     result = await llm.call(
         assemble(
-            prompts.get(FEATURE_SEED_PROMPT),
-            InterviewFeatureSeedInput(interview=interview, template_json=template_json(template)),
+            prompt,
+            prompt.input_model.model_validate({k: v for k, v in given.items() if k in fields}),
             ontology_version=ontology_version,
         ),
         FeatureSeed,
@@ -217,16 +273,23 @@ async def prepare_coding_incident(
 
 
 FLAG_SEED_FIT = "기능형 재료 맞춤: "  # 코드가 템플릿에 맞춰 고친 것 (막지 않음)
+NO_TEMPLATE_REASON = "이 사례의 실패 조건은 선택한 코딩 환경의 채점 방식으로 시험할 수 없습니다. 다른 사례를 골라 주세요"
 
 
 def fit_seed_to_template(
     seed: FeatureSeed, manifest: TemplateManifest
 ) -> tuple[FeatureSeed, list[str]]:
-    """LLM 재료를 템플릿이 시험할 수 있게 — 고칠 수 없으면 OutputRejected. 고친 것은 검토 표시 문장으로 (prepare_coding_incident)."""
+    """LLM 재료를 템플릿이 시험할 수 있게 — 고칠 수 없으면 OutputRejected, 맞는 실패 사유가 없다는 답(빈 reasons)이면 TaskGenerationFailed
+    (다른 사례를 고르게). 고친 것은 검토 표시 문장으로 (prepare_coding_incident)."""
     codes = {r.code for r in manifest.failure_reasons}
     params = {p.name for p in manifest.harness_params}
     update: dict[str, Any] = {}
     notes: list[str] = []
+    if not seed.reasons:
+        # 빈 목록은 재료 칸에서 '템플릿 사유 전체' 라 맞는 사유가 없다는 답이 시험할 수 있는 재료로 지나갔고, 재료 분석의 사유 대조도
+        # 건너뛰었다 (2026-11-27 운영 co:sw.frontend 2건 — 오버레이 예약 순서·에디터 상태: 빌드 10번 모두 실패). 다시 불러도
+        # 맞는 사유는 생기지 않으므로 선택을 바꾸게 한다
+        raise TaskGenerationFailed(NO_TEMPLATE_REASON)
     if outside := [r for r in seed.reasons if r not in codes]:
         kept = [r for r in seed.reasons if r in codes]
         if not kept:  # 비우면 '템플릿 사유 전체'가 되어 뜻이 바뀐다
