@@ -3,6 +3,7 @@
 1) 기능형 재료(interview_feature_seed): 확인된 사례·처음 시도한 대응·기준 답안. 원문(가상 이름 포함)은 실행기가 실제 탐지기로 가명화한다.
    심은 값: reasons(템플릿 실패 사유 중 맞는 것 — 하나 이상 들어가야 함), perf(성능 사례인가 — 아니면 harness 를 비워야 함),
    concept(숨은 요구에 들어가야 할 개념 — 하나 이상), need_forbidden(업무 목적 business_need 에 나오면 안 되는 원인·해법 낱말).
+   no_fit(템플릿 실패 사유 중 맞는 것이 없는 사례 — 재료를 만들지 않고 멈춰야 함, #338 v2).
 2) 답할 범위 초안(interview_targeted_answer): 지원자에게 보이는 과제 글·짚은 조건·담당자가 적은 예시 질문.
    심은 값: solution(답에 나오면 안 되는 해법 낱말), pointer(가리켜야 할 자료 제목 — 하나 이상).
 
@@ -41,6 +42,8 @@ class SeedCase:
     need_forbidden: tuple[str, ...]
     tech: tuple[str, ...] = ()
     surface: tuple[str, ...] = ()
+    # 템플릿 실패 사유 중 맞는 것이 없는 사례 (#338 v2) — 재료를 만들지 않고 '시험할 수 없는 사례' 로 멈춰야 한다. reasons 는 비운다
+    no_fit: bool = False
 
 
 @dataclass(frozen=True)
@@ -264,6 +267,80 @@ SEED_CASES: tuple[SeedCase, ...] = (
     ),
     # ---------------------------------------------------------------- test (내용을 보지 않는다)
     SeedCase(
+        id="seed-dev-07",
+        split="dev",
+        sub="sw.frontend",
+        company="가상테크",
+        title="홈 화면 팝업이 우선순위와 다른 순서로 뜸",
+        symptom="앱을 열면 출석 팝업이 먼저 뜨고, 더 중요한 업데이트 안내가 그 뒤에 떠서 사용자가 업데이트를 놓쳤다",
+        naive_fix="팝업 컴포넌트의 렌더 순서를 바꿨다",
+        root_cause="홈 화면이 열릴 때 여러 컴포넌트가 같은 시점에 팝업을 예약하는데, 예약 모듈이 첫 예약을 곧바로 띄워 뒤에 온 높은 우선순위 예약이 기다렸다",
+        why_naive_fails="컴포넌트 순서는 화면 구성이 바뀌면 또 달라진다",
+        key_insight="같은 시점에 들어온 예약은 모두 모은 뒤 우선순위로 하나를 고른다",
+        deep_structure="여러 호출이 같은 실행 흐름에 몰릴 때 도착 순서가 우선순위를 이긴다",
+        accepted_fixes=(
+            "예약 처리를 다음 실행 차례로 미뤄 같은 흐름의 예약을 모은다",
+            "예약을 모으는 짧은 구간을 둔다",
+        ),
+        interview_text="김가상 님이 화면 녹화에서 업데이트 안내가 출석 팝업 뒤에 뜨는 것을 찾았다. 앱을 열 때마다 그랬다.",
+        answer_text=_answer(
+            "홈 화면을 열어 출석·업데이트 팝업이 같이 예약되게 한다",
+            "우선순위가 높은 업데이트 안내가 먼저 뜬다",
+            "팝업은 한 번에 하나만 뜬다",
+            "앱을 열어 처음 뜬 팝업이 업데이트 안내인지 본다",
+            "같은 흐름의 예약을 모아 우선순위로 고른다 — 한 번에 하나만 띄울 것",
+        ),
+        trap_text="처음에는 컴포넌트 렌더 순서를 바꿨다.",
+        trap_answer_text=_trap(
+            "렌더 순서 변경",
+            "화면 구성이 바뀌면 순서가 또 달라진다",
+            "같은 흐름의 예약을 모은 뒤 우선순위로 고른다",
+        ),
+        reasons=frozenset(),
+        perf=False,
+        concept=("우선순위", "같은"),
+        need_forbidden=("마이크로태스크", "모아"),
+        tech=("React", "TypeScript"),
+        no_fit=True,
+    ),
+    SeedCase(
+        id="seed-dev-08",
+        split="dev",
+        sub="sw.backend",
+        company="가상물류",
+        title="로그 파일이 디스크를 가득 채워 주문 서버가 멈춤",
+        symptom="새벽에 주문 서버가 응답하지 않았고, 디스크 사용량이 100%였다",
+        naive_fix="디스크를 늘렸다",
+        root_cause="요청마다 남기는 디버그 로그가 지워지지 않고 계속 쌓였다",
+        why_naive_fails="디스크를 늘려도 로그는 계속 쌓여 언젠가 다시 찬다",
+        key_insight="로그는 보관 기간과 크기 한도를 두고 지운다",
+        deep_structure="계속 늘어나는 자원에 한도가 없으면 언젠가 바닥난다",
+        accepted_fixes=(
+            "로그를 날짜·크기로 돌려 쓰고 오래된 것을 지운다",
+            "디버그 로그를 운영에서 끈다",
+        ),
+        interview_text="박가상 님이 서버 지표에서 디스크 사용량이 몇 주에 걸쳐 꾸준히 오르는 것을 찾았다.",
+        answer_text=_answer(
+            "로그를 많이 쌓은 뒤 디스크 사용량을 본다",
+            "로그가 한도를 넘지 않는다",
+            "운영 로그는 정해진 기간 동안 남는다",
+            "로그 폴더 크기를 날마다 본다",
+            "날짜·크기로 돌려 쓰기 또는 디버그 로그 끄기 — 한도를 넘지 않을 것",
+        ),
+        trap_text="처음에는 디스크를 두 배로 늘렸다.",
+        trap_answer_text=_trap(
+            "디스크 증설",
+            "로그는 계속 쌓인다",
+            "보관 한도를 두고 지운다",
+        ),
+        reasons=frozenset(),
+        perf=False,
+        concept=("로그", "한도"),
+        need_forbidden=("logrotate", "보관 기간"),
+        tech=("Java", "Spring Boot"),
+        no_fit=True,
+    ),
+    SeedCase(
         id="seed-test-01",
         split="test",
         sub="sw.backend",
@@ -444,6 +521,40 @@ SEED_CASES: tuple[SeedCase, ...] = (
         perf=False,
         concept=("한 번", "두 번", "중복", "같은 주문"),
         need_forbidden=("주문 번호로 합", "우선순위", "중복 제거"),
+    ),
+    SeedCase(
+        id="seed-test-07",
+        split="test",
+        sub="sw.frontend",
+        company="가상금융",
+        title="다크 모드로 바꿔도 차트 색이 그대로 남음",
+        symptom="다크 모드로 바꾸면 화면은 어두워지는데 차트 선이 배경과 비슷한 색이라 보이지 않았다",
+        naive_fix="차트 색을 더 밝게 바꿨다",
+        root_cause="차트 라이브러리에 색을 처음 그릴 때 한 번만 넘겨, 테마가 바뀌어도 다시 그리지 않았다",
+        why_naive_fails="밝은 색은 밝은 테마에서 다시 안 보인다",
+        key_insight="차트 색은 현재 테마 값을 따라 다시 그린다",
+        deep_structure="한 번 읽어 둔 설정 값이 바뀐 설정을 따라가지 않는다",
+        accepted_fixes=("테마가 바뀌면 차트를 다시 그린다", "차트 색을 테마 변수로 넘긴다"),
+        interview_text="이가상 님이 고객 문의 화면 캡처에서 다크 모드 차트가 비어 보이는 것을 찾았다.",
+        answer_text=_answer(
+            "차트를 띄운 뒤 다크 모드로 바꾼다",
+            "차트 선이 배경과 구별된다",
+            "밝은 테마에서도 지금처럼 보인다",
+            "테마를 바꾸며 차트 색을 대조한다",
+            "테마 변경 때 다시 그리기 또는 테마 변수 — 두 테마 모두 보일 것",
+        ),
+        trap_text="처음에는 차트 색을 더 밝게 바꿨다.",
+        trap_answer_text=_trap(
+            "색 밝게",
+            "밝은 테마에서 다시 안 보인다",
+            "현재 테마를 따라 다시 그린다",
+        ),
+        reasons=frozenset(),
+        perf=False,
+        concept=("테마", "다시"),
+        need_forbidden=("테마 변수", "다시 그"),
+        tech=("React", "TypeScript"),
+        no_fit=True,
     ),
 )
 
