@@ -33,6 +33,15 @@ class InterviewFeatureSeedInput(Schema):
     template_json: str
 
 
+class InterviewFeatureSeedInputV2(InterviewFeatureSeedInput):
+    """v2~ (#338) — 같은 코딩 환경의 공개 재료 예시 (코드가 고른 feature 블록 JSON, interview.task.seed_examples). 칸의 꼴 — 조건 하나짜리
+    숨은 요구·코드 꼴 정답 장치 표지·공개 테스트가 만들지 않는 운영 조건 — 을 보이려는 것이라 레포의 공개 사례 글만 싣는다."""
+
+    public_examples: str = Field(
+        min_length=1
+    )  # examples 는 조립기의 few-shot 자리 (prompting.assemble)
+
+
 class IncidentInterviewOutput(Schema):
     incident: PublicIncident | None = None
     conditions: str = ""

@@ -204,6 +204,7 @@ from task_spec.schemas.interview_incident import (
     IncidentInterviewInput,
     IncidentInterviewOutput,
     InterviewFeatureSeedInput,
+    InterviewFeatureSeedInputV2,
 )
 from task_spec.schemas.judge_overlap import JudgeOverlapInput, JudgeOverlapOutput, OverlapVerdict
 from task_spec.schemas.material_analysis import AnalyzeMaterialInput, MaterialAnalysis
@@ -463,6 +464,7 @@ __all__ = [
     "AnswerProbeResult",
     "AnswerValidationRecord",
     "InterviewFeatureSeedInput",
+    "InterviewFeatureSeedInputV2",
     "TargetedAnswerDraftInput",
     "TargetedAnswerDraftOutput",
     "DraftTaskOutput",
