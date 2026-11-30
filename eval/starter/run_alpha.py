@@ -20,6 +20,8 @@
   # 사람이 '뺀다'고 한 것처럼 빼고 템플릿 v5 로 — 리포트 frame 칸에 틀·검사 1~4 결과
   uv run python -m eval.starter.run_alpha --posting 'autoever_1_both#001' --virtual-incident session --trap-frame \\
       --remove-design '[설계] 서명된 토큰(JWT)' --template-version 5 --budget-usd 0.6 --tag frame-1
+  # 인터뷰가 만든 회사 재료(co:…)로 — 재료 평가 리포트(eval/interview_task/run_eval.py --save)의 표본 하나 또는 PublicIncident JSON 하나
+  uv run python -m eval.starter.run_alpha --posting 'autoever_1_both#001' --incident-file eval/interview_task/reports/<리포트>.json#seed-dev-01 --tag co-1
 """
 
 from __future__ import annotations
@@ -34,6 +36,7 @@ from typing import Any
 
 from eval.spec.run_feature import ModelOverride, make_client, run_one, sample_md
 from eval.spec.run_feature_frame import SIGNED_WITH_MEMORY, frame_run, session_material
+from eval.starter.materials import load_material, resolve_material
 from eval.starter.run_generate import PinnedVersions, _run_row, usage_by_prompt, write_rejected
 from eval.starter.run_plan_contract import JAVA
 from task_spec.config import Settings
@@ -51,7 +54,6 @@ from task_spec.schemas import PublicIncident, TaskItem, TrapFrame
 from task_spec.spec.build import build_common
 from task_spec.spec.incidents import (
     feature_incident,
-    incident_by_id,
     load_incidents,
     load_interfaces,
     pin_feature_incident,
@@ -131,6 +133,13 @@ async def main() -> None:
         help="가상 재료 (평가 코드 안 — 공개 재료 목록 밖): session = 세션 유지 (#318, 허용 설계 셋)",
     )
     ap.add_argument(
+        "--incident-file",
+        default=None,
+        metavar="PATH[#ID]",
+        help="인터뷰가 만든 회사 재료(co:…) — PublicIncident JSON 하나 또는 재료 평가 리포트(eval/interview_task/run_eval.py "
+        "--save)#표본 id. 공고 직군의 기능형 재료로 고정한다 (--incident·--virtual-incident 와 함께 쓰지 않는다)",
+    )
+    ap.add_argument(
         "--trap-frame",
         action="store_true",
         help="함정 틀 (#318): 재료 분석 → 틀(CURRENT) → 틀 적용 재료로 명세·계약·빌드 (인터뷰 서비스·빌더와 같은 길)",
@@ -143,6 +152,10 @@ async def main() -> None:
     )
     ap.add_argument("--tag", default="")
     a = ap.parse_args()
+    if a.incident_file and (a.incident or a.virtual_incident):
+        ap.error(
+            "--incident-file 은 --incident·--virtual-incident 와 함께 쓰지 않는다 (재료는 하나)"
+        )
     pins = {k: int(v) for k, _, v in (x.partition("=") for x in a.pin)}
     reuse = Path(a.task_json).resolve() if a.task_json else None
 
@@ -187,6 +200,11 @@ async def main() -> None:
         incidents = pin_feature_incident(incidents, p.sub, a.incident)
         report["incident_pinned"] = a.incident
     base: PublicIncident | None = None
+    if a.incident_file:
+        # 인터뷰가 만든 회사 재료(co:…) — 공개 재료 목록 밖. 이 공고의 기능형 재료로 고정해 명세를 그것으로 만든다 (함정 틀이면 틀의 재료).
+        # 재료 인터페이스·숨은 안내·손 구현은 공개 재료 id 에만 있어 이 재료에는 없다 — 운영 빌더와 같다
+        base, report["incident_file"] = load_material(a.incident_file, p.sub)
+        incidents = pin_feature_incident(with_incident(incidents, base), p.sub, base.incident_id)
     if a.virtual_incident == "session":
         # 템플릿이 요청당 DB 사용 세기 사유를 가지면(v7, #339) 그 사유로 — 아니면 예전 대기 시간 사유
         count = "db_per_request" in template.manifest.reason_codes
@@ -287,10 +305,9 @@ async def main() -> None:
         report["frame"]["public_leaks"] = frame_leak_flags(task, frame, base.feature)
 
     # ② 명세 → 공개 계약 + 숨은 테스트 계획
-    # 명세가 쓴 재료 그대로 (없으면 직군 템플릿이 시험할 수 있는 사례 — 공고 id 로 고정 배정)
-    inc = incident_by_id(incidents, task.source_incident) or feature_incident(
-        incidents, p.sub, a.posting
-    )
+    # 명세가 쓴 재료 그대로 — 카탈로그에 없으면 멈춘다 (운영 builder/steps.incident_for 와 같게 — 예전에는 직군의 다른 공개 재료로
+    # 말없이 바꿔 다른 과제를 빌드했다). 재료 id 가 없는 명세만 직군 템플릿이 시험할 수 있는 사례 (공고 id 로 고정 배정)
+    inc = resolve_material(incidents, task.source_incident, p.sub, a.posting)
     if inc is None or inc.feature is None:
         raise SystemExit(f"기능형 재료가 없는 직군: {p.sub}")
     interface = load_interfaces(s.incidents_dir).get(inc.incident_id)  # #256 재료 인터페이스
