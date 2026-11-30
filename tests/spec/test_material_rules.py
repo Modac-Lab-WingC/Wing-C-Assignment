@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from task_spec.schemas import PublicIncident
+from task_spec.schemas import FeatureSeed, PublicIncident
 from task_spec.spec.incidents import load_incidents
 from task_spec.spec.material_rules import (
     FLAG_INCIDENT_CHECK,
@@ -25,11 +25,12 @@ INCIDENTS = load_incidents(ROOT / "incidents" / "public_v1")
 ALL = [*INCIDENTS.values(), *(i for v in INCIDENTS.alternates.values() for i in v)]
 FEATURED = [i for i in ALL if i.feature is not None]
 BASE = next(i for i in FEATURED if i.incident_id == "pub:sw.backend:read-modify-write-lost-update")
-SEED = BASE.feature
-assert SEED is not None
+# 전역 assert 는 mypy 가 함수 안까지 좁히지 않는다 — 타입을 적어 함수 안에서도 None 이 아니게
+assert BASE.feature is not None
+SEED: FeatureSeed = BASE.feature
 
 
-def _seed(**update: object):  # type: ignore[no-untyped-def]
+def _seed(**update: object) -> FeatureSeed:
     return SEED.model_copy(update=update)
 
 
@@ -147,3 +148,45 @@ def test_rule_noise_cases_are_not_flagged() -> None:
     unused = _inc(feature=SEED.model_copy(update={"discoverable_by": ["삭제发生时 기록"]}))
     assert content_flags(unused, material=False) == []  # 사례 대화 출력의 쓰지 않는 재료 칸
     assert content_flags(unused) != []
+
+
+def test_test_procedures_are_checked_only_in_evidence_fields() -> None:
+    """#351 리뷰: 테스트 절차 꼴('보낸 뒤'·'두 번 실행')은 자료 칸에서 잰 것 — 운영 조건·증상의 정상 문장은 표시하지 않는다."""
+    normal = _seed(
+        trigger="앱은 결제 요청을 보낸 뒤 응답을 받지 못하면 같은 요청을 다시 보낸다. 같은 날짜로 배치를 두 번 실행한다",
+        stage2_symptom="같은 날짜로 두 번 실행한 뒤 합계가 두 배가 됨",
+        discoverable_by=["장애 주입 훈련 기록", "같은 날짜로 두 번 실행된 기록"],
+    )
+    assert harness_talk_fields(normal) == []
+    procedure = _seed(
+        discoverable_by=["요청을 보낸 뒤 응답을 늦게 돌려주는 기록"],
+        stage2_evidence=["같은 날짜로 두 번 실행하고 비교한 출력", *SEED.stage2_evidence],
+    )
+    assert harness_talk_fields(procedure) == ["discoverable_by", "stage2_evidence"]
+    injected = _seed(
+        trigger="채점 쪽이 장애를 주입한다", stage2_symptom="실패 응답을 주입한 뒤 버튼이 멈춤"
+    )
+    assert harness_talk_fields(injected) == ["trigger", "stage2_symptom"]
+
+
+def test_similarity_checks_every_example_not_only_the_closest_text() -> None:
+    """#351 리뷰: 글은 예시 A 와 더 닮고 표지는 예시 B 에서 전부 옮긴 재료 — 예시 순서와 상관없이 B 와 닮음으로 표시한다."""
+    markers_b = [r"idempotency_key", r"ON CONFLICT"]
+    seed = _seed(naive_impl="a" * 10, accepted_designs=["b" * 10], fix_markers=markers_b)
+    ex_a = _inc(
+        incident_id="pub:sw.backend:a",
+        feature=_seed(
+            naive_impl="a" * 6 + "x" * 4,
+            accepted_designs=["b" * 6 + "y" * 4],
+            fix_markers=[r"FOR UPDATE"],
+        ),
+    )
+    ex_b = _inc(
+        incident_id="pub:sw.backend:b",
+        feature=_seed(naive_impl="z" * 10, accepted_designs=["w" * 10], fix_markers=markers_b),
+    )
+    for examples in ([ex_a, ex_b], [ex_b, ex_a]):
+        sim = example_similarity(seed, examples)
+        assert sim is not None and sim.similar and sim.example_id == "pub:sw.backend:b"
+    only_a = example_similarity(seed, [ex_a])
+    assert only_a is not None and only_a.naive == 0.6 and not only_a.similar

@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from pydantic import ValidationError
 
 from task_spec.schemas import FeatureSeed, PublicIncident
 from task_spec.spec.fix_markers import code_shaped, marker_note, split_markers, usable_markers
@@ -73,3 +74,28 @@ def test_build_markers_come_without_sentences_and_with_a_note() -> None:
         [],
         "정답 장치 표지 없음 — 무력화 판정 꺼짐 (코드 꼴이 아닌 표지 2개 제외)",
     )
+
+
+@pytest.mark.parametrize(
+    "marker",
+    [
+        "clearTimeout(",  # re.error
+        r"\d{4294967296}",  # OverflowError — re.error 가 아니다
+        "(" * 1200 + ")" * 1200,  # RecursionError
+    ],
+)
+def test_uncompilable_markers_are_validation_errors(marker: str) -> None:
+    """#351 리뷰: 컴파일이 안 되는 표지는 어떤 예외든 검증 오류로 — 그래야 LLM 클라이언트가 형식 재시도를 한다. 값은 싣지 않는다."""
+    feature = next(
+        inc.feature
+        for f in sorted(PUBLIC.glob("*.json"))
+        if (inc := PublicIncident.model_validate_json(f.read_text("utf-8"))).feature is not None
+    )
+    data = feature.model_dump(mode="json") | {"fix_markers": [r"ok\(", marker]}
+    with pytest.raises(ValidationError) as caught:
+        FeatureSeed.model_validate(data)
+    msg = caught.value.errors()[0][
+        "msg"
+    ]  # 클라이언트가 로그·재요청에 싣는 것은 msg — 입력 값은 싣지 않는다
+    assert "fix_markers[1] 정규식이 아님" in msg
+    assert marker[:20] not in msg

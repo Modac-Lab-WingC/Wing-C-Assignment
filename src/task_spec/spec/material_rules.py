@@ -28,13 +28,20 @@ MAX_TRIGGER_TERM_CHARS = 12
 MAX_HIDDEN_TERM_WORDS = 2  # 원인 용어는 개념어 — 공개 사례 최장 두 낱말('partial failure'), 인터뷰 '마지막 요청의 응답만 반영' 같은 구절은 바꿔 쓰면 못 잡는다
 FIX_TAGS = ("[복구]", "[재발 방지]", "[진단]")  # README accepted_fixes 형식 — 공개 사례 90/90
 # 운영 상황·자료 칸에 쓰지 않는 시험 설계 말 — 인터뷰 v2 10/12, 공개 0/24. 생성 모델이 자료 종류 이름을 자료 제목으로 쓴다.
-# '테스트'·'주입' 낱말 하나로는 걸지 않는다 — '배포 후 부하 테스트 결과'·'의존성 주입 설정' 은 정당한 자료 이름이다 (반박 검토 8)
+# '테스트'·'주입' 낱말 하나로는 걸지 않는다 — '배포 후 부하 테스트 결과'·'의존성 주입 설정'·'장애 주입 훈련 기록' 은 정당한 자료 이름이다
+# (반박 검토 8). 주입은 동사 꼴('오류를 주입'·'주입한')만 건다
 _TEST_TALK = re.compile(
-    r"하네스|공개\s*테스트|숨은\s*테스트|(오류|실패|장애|지연)\s*(를|을)?\s*주입"
+    r"하네스|공개\s*테스트|숨은\s*테스트|(오류|실패|장애|지연)\s*(를|을)\s*주입"
     r"|주입(해|하여|하고|한다|한\s)|테스트(는|가|에서|를)\s"
-    r"|두\s*번\s*실행|실행한\s*뒤|보낸\s*뒤|넣은\s*뒤"  # 숨은 테스트 절차 (자료 종류 8/12 — 반박 검토 FC2 규칙)
 )
 _TEST_FIELDS = ("trigger", "discoverable_by", "stage2_evidence", "stage2_symptom")
+# 숨은 테스트 절차 — 자료 종류 칸에서 잰 꼴 (8/12 — 반박 검토 FC2 규칙). 운영 조건·증상에는 걸지 않는다: '요청을 보낸 뒤 응답이 없으면
+# 다시 보낸다'·'같은 날짜로 두 번 실행한다' 는 정상 운영 조건이다 (#351 리뷰 — v2 dev-03-batch-rerun trigger 가 걸렸다).
+# '두 번 실행' 도 동사 꼴만 — '두 번 실행된 기록' 은 자료 이름이다
+_TEST_PROCEDURE = re.compile(
+    r"두\s*번\s*실행(하고|하여|해|하면|한\s)|실행한\s*뒤|보낸\s*뒤|넣은\s*뒤"
+)
+_PROCEDURE_FIELDS = ("discoverable_by", "stage2_evidence")
 _CJK = re.compile(
     r"[㐀-䶿一-鿿豈-﫿]"
 )  # 한자 — 한국어 출력에 섞인 중국어 낱말 (운영 인터뷰 사례 2/4)
@@ -68,12 +75,13 @@ def long_trigger_terms(seed: FeatureSeed) -> list[str]:
 
 
 def harness_talk_fields(seed: FeatureSeed) -> list[str]:
-    """시험 설계 말(하네스·공개/숨은 테스트·주입)이 든 운영 상황·자료 칸 이름."""
+    """시험 설계 말(하네스·공개/숨은 테스트·주입, 자료 칸은 테스트 절차까지)이 든 운영 상황·자료 칸 이름."""
     hit: list[str] = []
     for name in _TEST_FIELDS:
         value = getattr(seed, name)
         texts = value if isinstance(value, list) else [value]
-        if any(_TEST_TALK.search(t) for t in texts):
+        procedure = name in _PROCEDURE_FIELDS
+        if any(_TEST_TALK.search(t) or (procedure and _TEST_PROCEDURE.search(t)) for t in texts):
             hit.append(name)
     return hit
 
@@ -249,8 +257,14 @@ def _ratio(a: str, b: str) -> float:
 def example_similarity(
     seed: FeatureSeed, examples: Sequence[PublicIncident]
 ) -> ExampleSimilarity | None:
-    """재료가 가장 닮은 예시 (흔한 구현·허용 설계 글 닮음, 표지 일치). 예시가 없으면 None."""
+    """재료가 가장 닮은 예시 (흔한 구현·허용 설계 글 닮음, 표지 일치). 예시가 없으면 None.
+    닮음 판정(similar)이 선 예시를 먼저 고른다 — 글이 가장 닮은 예시 하나만 보면 표지를 다른 예시에서 전부 옮긴 재료를 놓친다
+    (#351 리뷰: 갱신 손실과 글 0.65·표지 0/6, 재시도 중복과 표지 6/6 → 닮지 않음으로 나왔다)."""
     best: ExampleSimilarity | None = None
+
+    def rank(s: ExampleSimilarity) -> tuple[bool, float, int]:
+        return (s.similar, max(s.naive, s.designs), s.markers_same)
+
     for ex in examples:
         f = ex.feature
         if f is None:
@@ -263,7 +277,7 @@ def example_similarity(
             markers_same=same,
             markers=len(seed.fix_markers),
         )
-        if best is None or max(sim.naive, sim.designs) > max(best.naive, best.designs):
+        if best is None or rank(sim) > rank(best):
             best = sim
     return best
 

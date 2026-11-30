@@ -108,6 +108,10 @@ class FeatureSeed(Schema):
                 # 부르지 못했습니다'로 끝났다 (#351). 값은 싣지 않는다 (모델 출력 — 로그·오류 요약으로 간다)
                 # re.error.msg 에도 패턴 조각(그룹 이름·이스케이프)이 실린다 — 위치만 (반박 검토 9)
                 raise ValueError(f"fix_markers[{i}] 정규식이 아님 (위치 {exc.pos})") from None
+            except (OverflowError, RecursionError):
+                # 반복 횟수가 너무 큰 꼴('\d{4294967296}')·괄호가 너무 깊은 꼴 — re.error 도 ValueError 도 아니라 위와 같은 길로 샜다
+                # (#351 리뷰)
+                raise ValueError(f"fix_markers[{i}] 정규식이 아님 (컴파일 한도 넘음)") from None
         return v
 
     starter: str | None = None  # 검증된 시작 코드 예제 (data/feature_starters/<id>) — 없으면 명세만
