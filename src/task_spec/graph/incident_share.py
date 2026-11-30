@@ -29,6 +29,7 @@ from task_spec.spec.company_incidents import (
     Detect,
     scan_incident,
 )
+from task_spec.spec.material_rules import content_flags
 
 Route = Literal["finalize_share", "reject_share", "__end__"]
 _END: Literal["__end__"] = "__end__"  # langgraph END (str 로만 알려져 있어 타입을 좁힌다)
@@ -63,7 +64,9 @@ def incident_share_graph(
             "sub": rec.sub,
             "source": str(rec.source.get("kind", "manual")),
             "content_sha256": rec.content_sha256,
-            "flags": [f.text() for f in found],
+            # 개인정보 개수 + 칸 내용 점검 (#351) — 공유하면 같은 회사 다른 공고가 이 사례·재료로 과제를 만든다. 막지 않는다.
+            # 점검 문장도 개수·칸 이름만 (quote=False) — 대기 내용은 체크포인트에 남고 손 등록 사례는 가명화 전이다
+            "flags": [*(f.text() for f in found), *content_flags(rec.incident, quote=False)],
             "error": state.error,
         }
         while True:

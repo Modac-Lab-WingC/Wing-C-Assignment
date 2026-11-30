@@ -447,9 +447,16 @@ async def test_feature_seed_without_a_template_reason_asks_for_another_case(task
     generation = response.json()["generation"]
     assert generation["status"] == "failed" and generation["reason"] == NO_TEMPLATE_REASON
     assert common.rows == [] and session.store.rows[session.interview_id].state.spec is None
+    # #351 H7: '이어서 하기'는 같은 재료 호출을 되풀이하지 않는다 — 같은 사례로는 맞는 사유가 생기지 않는다
+    prompts_before = len(session.backend.prompts)
+    resumed = await session.post("generation/resume")
+    assert resumed.status_code == 409, resumed.text
+    assert "다른 사례" in resumed.text
+    assert len(session.backend.prompts) == prompts_before
 
 
 async def test_feature_seed_outside_the_template_is_retried_not_saved(task_session) -> None:
+    """템플릿 밖 사유 코드는 모델이 출력 계약을 어긴 것 — 다시 시도 (맞는 사유가 없다는 답은 빈 목록, #351 반박 검토 1)."""
     session, _, common = task_session
     await confirmed(session)
     assert (await session.post("competencies", competency_ids=SELECTED)).status_code == 200
@@ -1368,6 +1375,64 @@ def test_seed_words_already_in_the_business_need_are_dropped_with_a_flag() -> No
     assert any(n.startswith(FLAG_SEED_FIT) and "감사 기록" in n for n in notes)
 
 
+def test_fitted_seed_stays_valid_when_params_are_dropped() -> None:
+    """#351 H8: 맞춤이 템플릿 밖 조절값을 harness 에서만 빼고 harness_rules 를 남기면 스키마를 어긴 재료가 저장돼 Postgres 저장소가
+    그 인터뷰를 다시 읽지 못했다 — 규칙·메모도 함께 뺀다."""
+    from task_spec.interview.task import fit_seed_to_template
+    from task_spec.schemas import FeatureSeed, HarnessRule
+
+    manifest = coding_template("sw.backend").manifest
+    param = manifest.harness_params[0].name
+    seed = FeatureSeed.model_validate_json(
+        feature_seed_output(
+            harness=[param, "가상_조절값"],
+            harness_rules={param: HarnessRule(), "가상_조절값": HarnessRule()},
+            harness_notes={param: "근거", "가상_조절값": "근거"},
+        )
+    )
+    fitted, _ = fit_seed_to_template(seed, manifest)
+    assert fitted.harness == [param]
+    assert set(fitted.harness_rules) == {param} and set(fitted.harness_notes) == {param}
+    FeatureSeed.model_validate(fitted.model_dump())  # 저장 뒤 다시 읽을 때와 같은 검증
+
+
+def test_a_business_need_that_shows_every_cause_term_is_asked_again() -> None:
+    """#351 H8·반박 검토 11: 2단계 원인 개념이 모두 업무 요구(지원자에게 보이는 상황)에 나오면 업무 요구가 원인을 드러낸 재료다 — 빼서
+    비우면 스키마를 어기고, 남겨도 명세 검사가 S-F6 예외로 보지 않는다. 다시 받는다."""
+    from task_spec.interview.task import fit_seed_to_template
+    from task_spec.schemas import FeatureSeed
+
+    manifest = coding_template("sw.backend").manifest
+    seed = FeatureSeed.model_validate_json(
+        feature_seed_output(
+            business_need="중복 결제를 막는 결제 API 를 만든다", stage2_cause_terms=["중복 결제"]
+        )
+    )
+    with pytest.raises(OutputRejected):
+        fit_seed_to_template(seed, manifest)
+
+
+def test_reason_codes_spelled_differently_are_matched() -> None:
+    """#351 반박 검토 1: 표기만 다른 사유 코드(lost-update·대문자·복수형)는 템플릿 코드로 맞춘다 — 시험할 수 있는 사례를 '맞는 사유
+    없음'으로 버리지 않는다. 템플릿 밖 코드만 남으면 다시 받는다."""
+    from task_spec.interview.task import FLAG_SEED_FIT, fit_seed_to_template
+    from task_spec.schemas import FeatureSeed
+
+    manifest = coding_template("sw.backend").manifest
+    seed = FeatureSeed.model_validate_json(
+        feature_seed_output(reasons=["lost-update", "DUPLICATE_RECORDS", "가상_없는_사유"])
+    )
+    fitted, notes = fit_seed_to_template(seed, manifest)
+    assert fitted.reasons == ["lost_update", "duplicate_record"]
+    assert any(n.startswith(FLAG_SEED_FIT) and "lost-update → lost_update" in n for n in notes)
+    assert any("가상_없는_사유" in n for n in notes)
+    with pytest.raises(OutputRejected):
+        fit_seed_to_template(
+            FeatureSeed.model_validate_json(feature_seed_output(reasons=["가상_없는_사유"])),
+            manifest,
+        )
+
+
 def test_sentence_fix_markers_are_dropped_with_a_flag() -> None:
     """#337 1절: 인터뷰 재료(v1)는 정답 장치 표지를 문장으로 썼다 — 코드에 걸리지 않아 ③ 의 무력화 판정이 꺼진다. 빼고 알린다
     (생성은 막지 않는다 — 출력 모델 검증으로 막으면 형식 재시도 한 번 뒤 재료 생성 전체가 실패한다)."""
@@ -1392,3 +1457,56 @@ async def test_interview_slots_see_the_whole_posting(task_session) -> None:
     await generated(session)
     assert maker.slot_profiles and set(maker.slot_profiles[-1]) == {c for c, _ in COMPETENCIES}
     assert set(SELECTED) < set(maker.slot_profiles[-1])
+
+
+async def test_project_can_be_revised_from_task_review(task_session) -> None:
+    """L5: ⑧(task_review)에서 프로젝트로 돌아가기가 409 였다 — 화면 명세대로 받고, 만든 과제는 버린다."""
+    session, _, _ = task_session
+    await confirmed(session)
+    assert (await session.post("competencies", competency_ids=SELECTED)).status_code == 200
+    session.backend.push(Completion(feature_seed_output()))
+    generated = await session.generate(competency_ids=SELECTED)
+    assert generated.json()["stage"] == "task_review", generated.text
+    session.push(complete_output())
+    response = await session.post(
+        "revise", target="project", note="프로젝트 설명을 보완함", text=PROJECT
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["stage"] == "trap_interview" and body["spec"] is None
+
+
+async def test_material_content_checks_reach_the_review_flags(task_session) -> None:
+    """#351 (반박 검토 7a): 인터뷰 재료의 칸 내용 점검(README 규칙·함정 관문)이 과제 검토 표시까지 간다 — 막지 않는다."""
+    from task_spec.spec.material_rules import FLAG_MATERIAL_CHECK, TRAPLESS_NOTE
+
+    session, _, _ = task_session
+    await confirmed(session)
+    assert (await session.post("competencies", competency_ids=SELECTED)).status_code == 200
+    thin = feature_seed_output(
+        trigger_terms=["같은 요청이 응답 유실 뒤 다시 들어오는 상황"],
+        accepted_designs=["[설계] 요청 식별자 확인 — 조건: 가", "[설계] 저장 뒤 대조 — 조건: 나"],
+    )
+    session.backend.push(Completion(thin))
+    response = await session.generate(competency_ids=SELECTED)
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["stage"] == "task_review", body
+    flags = body["spec"]["review_flags"]
+    assert any(f.startswith(FLAG_MATERIAL_CHECK + "단서어(trigger_terms) 1개") for f in flags), (
+        flags
+    )
+    assert any(f.startswith(FLAG_MATERIAL_CHECK + "단서어가 긴 구절") for f in flags), flags
+    assert FLAG_MATERIAL_CHECK + TRAPLESS_NOTE in flags
+
+
+def test_reason_text_that_is_not_a_code_is_not_matched() -> None:
+    """두 번째 반박 검토 5: 'lost_update(해당 없음)'·'lost_update 아님' 같은 글은 코드 표기 차이가 아니다 — 맞추지 않는다."""
+    from task_spec.interview.task import fit_seed_to_template
+    from task_spec.schemas import FeatureSeed
+
+    manifest = coding_template("sw.backend").manifest
+    for text in ("lost_update(해당 없음)", "lost_update 아님"):
+        seed = FeatureSeed.model_validate_json(feature_seed_output(reasons=[text]))
+        with pytest.raises(OutputRejected):
+            fit_seed_to_template(seed, manifest)

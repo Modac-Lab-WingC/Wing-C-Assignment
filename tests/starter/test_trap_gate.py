@@ -277,6 +277,32 @@ async def test_designs_without_a_trap_skip_the_gate() -> None:
     assert out.status == "review" and "gen_trap" not in backend.calls and not out.traps
 
 
+async def test_a_build_whose_designs_have_no_trap_says_the_gate_was_skipped() -> None:
+    """#351 H5: 함정이 적힌 허용 설계가 하나도 없으면 ⑪ 이 돌 것이 없다 — 말없이 끝나지 않고 승인자에게 생략을 알린다
+    (인터뷰 재료 허용 설계는 함정 0/27)."""
+    from task_spec.nodes.starter.build import TRAPLESS_FLAG
+
+    llm, backend = _llm()
+    bare = _task().model_copy(
+        update={
+            "accepted_designs": [
+                d.model_copy(update={"conditions": d.conditions.split("함정")[0].rstrip(" —")})
+                for d in _task().accepted_designs
+            ]
+        }
+    )
+    out = await build_and_repair(
+        _inputs(task=bare),
+        tuple(bare.accepted_designs),
+        llm=llm,
+        prompts=PROMPTS,
+        ontology_version="t",
+        verifier=TrapVerifier("ASSERT"),
+    )
+    assert "gen_trap" not in backend.calls and not out.traps
+    assert TRAPLESS_FLAG in out.review_flags
+
+
 async def test_a_race_trap_caught_on_the_second_run_needs_no_repair() -> None:
     """경합형 함정(조회 뒤 저장)은 한 번에 안 드러날 수 있다 — 한 번 더 돌려 잡히면 숨은 테스트를 고치지 않는다 (리뷰 2026-11-13)."""
     llm, backend = _llm()
@@ -399,3 +425,27 @@ async def test_a_trap_surviving_a_calibrated_time_limit_is_flagged_not_regenerat
     assert backend.calls.count("gen_hidden") == 1  # 첫 생성만 — 함정 관문 재생성 없음
     assert not [r for r in out.repairs if r.gate == "⑪"]
     assert any("보정한 시간 한도로 판정하는 케이스" in f for f in out.review_flags)
+
+
+async def test_an_unreadable_trap_is_not_also_reported_as_missing() -> None:
+    """#351 반박 검토 4: 조건에 '함정'이 있지만 읽지 못하면 '해석하지 못함'만 — '함정 문장 없음'을 함께 붙이지 않는다."""
+    from task_spec.nodes.starter.build import TRAPLESS_FLAG
+
+    llm, backend = _llm()
+    odd = _task().model_copy(
+        update={
+            "accepted_designs": [
+                d.model_copy(update={"conditions": "함정 있음"}) for d in _task().accepted_designs
+            ]
+        }
+    )
+    out = await build_and_repair(
+        _inputs(task=odd),
+        tuple(odd.accepted_designs),
+        llm=llm,
+        prompts=PROMPTS,
+        ontology_version="t",
+        verifier=TrapVerifier("ASSERT"),
+    )
+    assert any("해석하지 못함" in f for f in out.review_flags)
+    assert TRAPLESS_FLAG not in out.review_flags

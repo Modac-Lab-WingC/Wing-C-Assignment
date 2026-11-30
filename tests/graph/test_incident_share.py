@@ -94,3 +94,28 @@ async def test_retired_while_waiting_is_stale(
     out = await graph.ainvoke(Command(resume=_decision("approved")), cfg)
     assert out["result"] == "stale"
     assert (await store.get(rec.incident_id)).status == "retired"  # type: ignore[union-attr]
+
+
+async def test_pending_content_checks_carry_counts_not_case_text(
+    setup: tuple[CompiledStateGraph, InMemoryCompanyIncidents],
+) -> None:
+    """#351: 공유 대기 내용에 칸 내용 점검(README 규칙)을 싣는다 — 공유하면 같은 회사 다른 공고가 이 사례로 과제를 만든다.
+    대기 내용은 체크포인트에 남으므로 걸린 낱말은 싣지 않고 개수·칸 이름만."""
+    from task_spec.spec.material_rules import FLAG_INCIDENT_CHECK
+
+    graph, store = setup
+    base = _company_incident("aaaa00000002")
+    leaky = base.model_copy(
+        update={
+            "hidden_terms": ["가상원인용어"],
+            "symptom": f"{base.symptom} 가상원인용어",
+            "accepted_fixes": ["태그 없이 적은 조치"],
+        }
+    )
+    rec = await store.submit("가상회사", leaky, source={"kind": "interview"}, created_by="x")
+    _, payload = await _start(graph, rec)
+    checks = [f for f in payload["flags"] if f.startswith(FLAG_INCIDENT_CHECK)]
+    assert any("증상에 원인 용어(hidden_terms) 포함 — 1개" in f for f in checks), checks
+    assert not any("태그 없음" in f for f in checks)  # 사례 프롬프트 새 판 전까지 끔 (반박 검토 8)
+    text = json.dumps(payload, ensure_ascii=False)
+    assert "가상원인용어" not in text and "태그 없이 적은 조치" not in text
