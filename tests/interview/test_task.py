@@ -486,6 +486,21 @@ async def test_feature_seed_outside_the_template_is_retried_not_saved(task_sessi
     assert common.rows == [] and session.store.rows[session.interview_id].state.spec is None
 
 
+async def test_feature_seed_with_new_hanja_is_asked_again_then_fails(task_session) -> None:
+    """2026-11-30 사용자 '한자는 막는다' (llm/hanja): ⑧ 재료에 입력에 없던 한자가 섞이면 칸 위치를 알려 한 번 더 받고, 또 섞이면 그
+    단계가 실패한다 — 저장하지 않고 '이어서 하기'로."""
+    session, _, common = task_session
+    await confirmed(session)
+    assert (await session.post("competencies", competency_ids=SELECTED)).status_code == 200
+    mixed = feature_seed_output(hidden_requirement="같은 요청이 다시 와도 한 번만 处理한다")
+    session.backend.push(Completion(mixed), Completion(mixed))
+    response = await session.generate(competency_ids=SELECTED)
+    generation = response.json()["generation"]
+    assert generation["status"] == "failed", generation
+    assert common.rows == [] and session.store.rows[session.interview_id].state.spec is None
+    assert "한자가 섞인 칸 hidden_requirement" in session.backend.prompts[-1]
+
+
 async def test_posting_without_a_coding_template_makes_a_document_task(task_session) -> None:
     """코딩 템플릿이 없는 직군은 사례형 — 명세가 곧 과제다 (2026-11-26 사용자). 시작할 때 종류를 정해 알리고 (예전에는 인터뷰를 다 한 뒤
     ⑦ 역량 고르기에서 '템플릿 없음'으로 막혔다), 기능형 재료 정리(LLM)·재현 분석·함정 틀 없이 확인한 사례 그대로 초안을 만든다."""
@@ -907,7 +922,7 @@ async def test_targeted_answer_draft_retries_on_artifact_ids_and_copied_answers(
     )
     second = await session.post("answers/q1/draft", question=question)
     assert second.json()["answer"] == "요청 기록으로 확인합니다"
-    # #352 M12: 한자가 섞인 초안은 한 번 더 받는다
+    # 한자가 섞인 초안은 형식 재요청으로 한 번 더 받는다 (llm/hanja — 2026-11-30 사용자 '한자는 막는다')
     session.backend.push(draft("저장 结果 자료로 확인합니다"), draft("저장 결과 자료로 확인합니다"))
     third = await session.post("answers/q1/draft", question=question)
     assert third.json()["answer"] == "저장 결과 자료로 확인합니다"
@@ -917,10 +932,10 @@ async def test_targeted_answer_draft_retries_on_artifact_ids_and_copied_answers(
         "answers/q1/draft", question="갱신(更新) 결과를 꼭 확인해야 하나요?"
     )
     assert echoed.json()["answer"] == "갱신(更新) 결과 자료로 확인합니다"
-    # 두 번째에도 섞이면 막지 않고 돌려준다 — 표시만 (저장하면 ⑧ 의 한자 표시, 브랜치 리뷰 1)
+    # 두 번째에도 섞이면 막는다 — 초안을 주지 않고 다시 시도 안내 (503)
     session.backend.push(draft("저장 结果 자료"), draft("저장 结果 자료로 확인"))
-    kept = await session.post("answers/q1/draft", question=question)
-    assert kept.status_code == 200 and kept.json()["answer"] == "저장 结果 자료로 확인"
+    blocked = await session.post("answers/q1/draft", question=question)
+    assert blocked.status_code == 503 and blocked.json()["error"]["code"] == "service_unavailable"
     session.backend.push(draft(ANSWER_LINE), draft(f"다시 말해 {ANSWER_LINE}"))
     failed = await session.post("answers/q1/draft", question=question)
     assert failed.status_code == 503 and failed.json()["error"]["code"] == "service_unavailable"

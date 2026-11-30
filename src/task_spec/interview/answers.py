@@ -15,6 +15,7 @@ from typing import Any, Protocol, get_args
 from task_spec.interview.errors import OutputRejected
 from task_spec.interview.text import numbers
 from task_spec.llm import LLMClient
+from task_spec.llm.hanja import call_korean
 from task_spec.llm.quotes import compact_for_quote, quote_in
 from task_spec.prompting import PromptRegistry, assemble
 from task_spec.schemas import Provenance, PublicIncident
@@ -155,7 +156,8 @@ async def draft_answer(
             "deep_structure",
         )
     }
-    result = await llm.call(
+    result = await call_korean(
+        llm,
         assemble(
             prompts.get(ANSWER_PROMPT),
             InterviewAnswerGroundedInput(
@@ -194,7 +196,8 @@ async def check_answer(
         quote_in(q, source) for q in state.incident_evidence.get("accepted_fixes", [])
     ):
         raise OutputRejected("확인된 성공·실패의 근거가 없습니다. 사례 인터뷰를 보완해 주세요")
-    result = await llm.call(
+    result = await call_korean(
+        llm,
         assemble(
             prompts.get(CHECK_PROMPT),
             InterviewAnswerCheckInput(
