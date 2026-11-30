@@ -112,6 +112,7 @@ from task_spec.interview.task import (
     copies_answer,
     evaluation_criteria,
     hidden_requirements,
+    interface_flags,
     interview_template,
     kept_competencies,
     mentions_artifact_id,
@@ -226,6 +227,7 @@ from task_spec.spec.material_rules import (
     task_side_flags,
 )
 from task_spec.spec.store import CommonKey, CommonTaskRepo, InterviewTaskConflict, StoredCommon
+from task_spec.starter.material_fit import FLAG_MATERIAL_FIT, fit_capability
 from task_spec.starter.store import BuildRepo, BuildRuleError
 from task_spec.starter.templates import Template
 
@@ -1785,7 +1787,13 @@ class InterviewService:
                 return {
                     "coding_incident": coding,
                     "seed_provenance": [*seed_provenance, *checked.provenance, *framed.provenance],
-                    "seed_flags": [*seed_fit, *checks, *checked.flags, *framed.flags],
+                    "seed_flags": [
+                        *seed_fit,
+                        *checks,
+                        *interface_flags(inp.coding_template),
+                        *checked.flags,
+                        *framed.flags,
+                    ],
                     # 보강 질문 후보 빈칸 — 재현 근거(검사 1) → 틀 → 재료 분석 순 (설계 질문은 마무리 때 틀에서 만든다)
                     "seed_gaps": list(dict.fromkeys([*framed.gaps, *checked.gaps])),
                     "trap_frame": framed.frame,
@@ -1797,6 +1805,11 @@ class InterviewService:
                 return {"coding_incident": coding, "seed_provenance": [], "seed_flags": []}
             # 회사 사례도 재료 입구 분석 — 재료는 고치지 않고 표시만 (물을 담당자가 없다). 2026-11-25 #308 4차: 이 분기는 분석을
             # 부르지 않아 #311 전에 등록한 회사 재료를 다시 쓰면 재현 의문이 보이지 않았다. 재현 여부는 템플릿 판에 따라 달라 쓸 때마다 본다
+            # 맞춤 전에 등록한 회사 재료도 채점 장치가 다룰 수 없는 칸을 뺀다 (#352 S-F14) — 분석·틀·명세가 거른 재료를 쓴다.
+            # 공용 재료(회사 사례 행)는 바꾸지 않는다 — 이 공고의 생성 산출물에만
+            assert coding.feature is not None  # ready_coding_incident 가 확인
+            fitted, dropped = fit_capability(coding.feature, inp.coding_template.manifest)
+            coding = coding.model_copy(update={"feature": fitted})
             checked = await self._material_check(coding, inp, shared=True)
             # 함정 틀도 공고마다 — 공용 재료는 바꾸지 않고 틀 적용 재료는 이 공고의 공통 과제 행에 둔다 (#318 D1)
             framed = await self._trap_frame(coding, inp, checked.analysis, shared=True)
@@ -1809,6 +1822,8 @@ class InterviewService:
                     *content_flags(coding, examples=examples),
                     # 구조 점검 (#352 M13) — 빌드할 재료로: 틀은 다른 사유를 틀 사유로 바꾼다
                     *structure_flags(framed.framed or coding.feature, inp.coding_template.manifest),
+                    *(FLAG_MATERIAL_FIT + n for n in dropped),
+                    *interface_flags(inp.coding_template),
                     *checked.flags,
                     *framed.flags,
                 ],  # 물을 담당자가 없어 빠진 정보는 표시로만 (보강 질문 없음)

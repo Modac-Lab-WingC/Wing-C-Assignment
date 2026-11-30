@@ -63,6 +63,7 @@ from task_spec.spec.fix_markers import marker_note, split_markers
 from task_spec.spec.incidents import IncidentCatalog
 from task_spec.spec.material_rules import has_cjk
 from task_spec.spec.slots import build_slots
+from task_spec.starter.material_fit import FLAG_MATERIAL_FIT, fit_capability, no_interface_flags
 from task_spec.starter.templates import TEMPLATE_FOR_SUB, Template, load_template
 
 FEATURE_SEED_PROMPT = "interview_feature_seed"
@@ -312,10 +313,19 @@ def example_ids(public_examples: str) -> list[str]:
 
 
 FLAG_SEED_FIT = "기능형 재료 맞춤: "  # 코드가 템플릿에 맞춰 고친 것 (막지 않음)
+
+
+def interface_flags(template: Template) -> list[str]:
+    """인터뷰·회사 재료로 파일을 다루는 과제(데이터)를 만들 때 — 재료 인터페이스(명령·입출력 파일·엔티티)는 공개 재료 파일에만 있어 계약이
+    LLM 으로 정한다. 예전에는 계약을 통과한 빌드의 승인 화면에만 보였다 — ⑧ 에서 미리 알린다 (#352 S-F14, 결정 6 전). 조건은 빌드의
+    표시와 같다 (starter.material_fit.no_interface_flags)."""
+    return no_interface_flags(template.manifest)
+
+
 NO_TEMPLATE_REASON = "이 사례의 실패 조건은 선택한 코딩 환경의 채점 방식으로 시험할 수 없습니다. 다른 사례를 골라 주세요"
 
 
-def fit_seed_to_template(
+def _fit_template_fields(
     seed: FeatureSeed, manifest: TemplateManifest
 ) -> tuple[FeatureSeed, list[str]]:
     """LLM 재료를 템플릿이 시험할 수 있게 — 고칠 수 없으면 OutputRejected, 맞는 실패 사유가 없다는 답(빈 reasons)이면 TaskGenerationFailed
@@ -394,6 +404,17 @@ def fit_seed_to_template(
         return FeatureSeed.model_validate(seed.model_copy(update=update).model_dump()), notes
     except ValidationError:
         raise OutputRejected("재료를 코딩 환경에 맞추지 못했습니다. 다시 시도해 주세요") from None
+
+
+def fit_seed_to_template(
+    seed: FeatureSeed, manifest: TemplateManifest
+) -> tuple[FeatureSeed, list[str]]:
+    """LLM 재료를 템플릿이 시험할 수 있게 (_fit_template_fields) — 끝으로 이 템플릿의 채점 장치가 다룰 수 없는 칸(숨은 장치 나열·항목별
+    실패 지정)을 뺀다 (starter.material_fit, #352 S-F14). 고친 것은 검토 표시 문장으로."""
+    fitted, notes = _fit_template_fields(seed, manifest)
+    fitted, dropped = fit_capability(fitted, manifest)
+    # 머리말은 계약 입력(plan_contract)과 같게 — 같은 문장이면 빌드 승인 표시가 하나로 합쳐진다 (반박 검토 L4)
+    return fitted, [*notes, *(FLAG_MATERIAL_FIT + n for n in dropped)]
 
 
 # 표기만 다른 코드로 볼 꼴 — 영문·숫자·구분 기호만. 'lost_update(해당 없음)'·'lost_update 아님' 같은 글은 맞추지 않는다 (두 번째 반박 검토 5)

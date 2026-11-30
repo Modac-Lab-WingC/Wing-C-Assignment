@@ -372,6 +372,7 @@ async def main() -> None:
         "spec_gaps": res.spec_gaps,
         "fail_reasons": res.fail_reasons,
         "adjustments": res.adjustments,
+        "flags": res.flags,  # 계약 단계 승인자 표시 (재료 거름·운영 값 확인 등) — 운영 빌더는 빌드 승인 표시에 합친다
         "forbidden_storage_asks": [
             x for x in res.first_problems if "공개 계약에 두지 않는다" in x
         ],  # 검사 4 가 재요청한 것
@@ -411,7 +412,9 @@ async def main() -> None:
         contract=res.contract,
         plan=res.hidden_plan,
         template=template,
-        seed=inc.feature,
+        seed=res.seed
+        if res.seed is not None
+        else inc.feature,  # 운영 빌더처럼 재료 거름을 거친 재료
         avoid_terms=tuple(inc.avoid_terms),
         references=hand.checked_against(interface) if hand is not None else None,
         guide=guide,
@@ -459,7 +462,7 @@ async def main() -> None:
         report["readme_flags"] = readme_flags(
             readme,
             spec=SpecView.from_task(task),
-            seed=inc.feature,
+            seed=b.seed,
             avoid_terms=tuple(inc.avoid_terms),
             forbidden_storage=b.forbidden_storage,
             check_terms=b.check_terms,
