@@ -1574,6 +1574,35 @@ async def test_material_content_checks_reach_the_review_flags(task_session) -> N
     assert len(flags) == len(set(flags))  # 승인 화면 표시는 겹치지 않는다
 
 
+def test_fit_drops_what_the_template_cannot_grade() -> None:
+    """#352 S-F14: 새 인터뷰 재료도 채점 장치가 다룰 수 없는 칸을 뺀다 — 숨은 장치 나열(Java bursts)·항목별 실패 지정(TypeScript 밖)."""
+    from task_spec.interview.task import fit_seed_to_template
+    from task_spec.schemas import FeatureSeed
+    from task_spec.starter.material_fit import FLAG_MATERIAL_FIT
+
+    manifest = coding_template("sw.backend").manifest
+    seed = FeatureSeed.model_validate_json(
+        feature_seed_output(harness=["concurrency", "bursts"], fault_by="item")
+    )
+    fitted, notes = fit_seed_to_template(seed, manifest)
+    assert fitted.harness == ["concurrency"] and fitted.fault_by is None
+    # 머리말은 빌드 계약 입력과 같게 — 같은 문장이면 빌드 승인 표시가 하나로 합쳐진다
+    assert (
+        sum(n.startswith(FLAG_MATERIAL_FIT) and ("bursts" in n or "fault_by" in n) for n in notes)
+        == 2
+    )
+
+
+def test_data_coding_tasks_say_the_material_has_no_interface() -> None:
+    """#352 S-F14: 인터뷰·회사 재료의 데이터 과제는 재료 인터페이스가 없어 계약이 명령·입출력을 정한다 — ⑧ 에서 미리 알린다."""
+    from task_spec.interview.task import interface_flags
+    from task_spec.starter.interface import FLAG_NO_INTERFACE
+
+    assert interface_flags(coding_template("data.eng")) == [FLAG_NO_INTERFACE]
+    assert interface_flags(coding_template("sw.backend")) == []
+    assert interface_flags(coding_template("sw.frontend")) == []
+
+
 def test_reason_text_that_is_not_a_code_is_not_matched() -> None:
     """두 번째 반박 검토 5: 'lost_update(해당 없음)'·'lost_update 아님' 같은 글은 코드 표기 차이가 아니다 — 맞추지 않는다."""
     from task_spec.interview.task import fit_seed_to_template

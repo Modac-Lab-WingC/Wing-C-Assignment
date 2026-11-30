@@ -318,6 +318,8 @@ def make_draft_spec(
                     common=store,
                 )
                 if pick.incident is not None:
+                    # 재료 거름(#352 S-F14)은 여기서 하지 않는다 — 고친 재료면 공통 과제 저장 키(재료 지문)가 바뀌어 그 공고의 승인된 과제를
+                    # 다시 쓰지 못한다 (같은 공고 지원자 간 비교, 반박 검토 H1). 빌드 계약 입력(plan_contract)이 거른다
                     catalog = with_incident(incidents, pick.incident)
                     company_case = pick.incident
                 kind_flags = [*kind_flags, *pick.flags]

@@ -49,6 +49,7 @@ from task_spec.starter.images import (
 )
 from task_spec.starter.layers import Podman
 from task_spec.starter.loader import ImageRef, PackageInputs, register_packages
+from task_spec.starter.material_fit import no_interface_flags
 from task_spec.starter.material_guide import guide_problems, load_guides
 from task_spec.starter.render import render_readme, thin_readme
 from task_spec.starter.repair import CONTRACT_SUSPECT, MATERIAL_VERDICT, REBUILD_HINT, STARTER
@@ -228,8 +229,12 @@ class RealSteps:
             ),  # 계약 글(시드·fixture·공개 테스트 값)의 고유어 — 설계 검사 #332 T-F6
         )
         if not res.ok or res.contract is None or res.hidden_plan is None:
+            why = contract_failure(res)
+            if interface is None and (missing := no_interface_flags(template.manifest)):
+                # 재료 인터페이스 없음 — 계약이 명령·입출력 파일을 지어냈다 (#352 S-F14). 예전에는 계약을 통과한 빌드에만 보였다
+                why = f"{why} · {missing[0]}"
             raise StepFailed(
-                f"contract: 계약 생성 실패 — {contract_failure(res)}",
+                f"contract: 계약 생성 실패 — {why}",
                 cost_usd=_cost(list(res.provenance)),
                 provenance=res.provenance,
             )
@@ -238,7 +243,7 @@ class RealSteps:
             contract=res.contract,
             plan=res.hidden_plan,
             cost_usd=_cost(list(res.provenance)),
-            seed=inc.feature,
+            seed=res.seed if res.seed is not None else inc.feature,  # 재료 거름을 거친 재료
             interface=interface,
             guide=guide,
             avoid_terms=tuple(inc.avoid_terms),
