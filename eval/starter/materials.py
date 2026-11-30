@@ -22,7 +22,7 @@ from typing import Any
 from pydantic import ValidationError
 
 from task_spec.interview.approval import blocked_findings
-from task_spec.schemas import PublicIncident
+from task_spec.schemas import PublicIncident, TrapFrame
 from task_spec.spec.company_incidents import is_company_incident
 from task_spec.spec.incidents import feature_incident, incident_by_id
 
@@ -53,6 +53,19 @@ def resolve_material(
     if by_posting:
         return feature_incident(incidents, sub, posting)
     return (incidents or {}).get(sub)
+
+
+def load_frame(ref: str) -> TrapFrame | None:
+    """`--incident-file PATH#ID` 가 평가 리포트 표본이고 그 표본에 틀(frame)이 있으면 그 틀 — 인터뷰 과제 만들기 평가
+    (eval/interview_task/run_generation.py)가 틀 적용 재료와 함께 남긴다. 운영 빌더는 공통 과제 행의 틀 적용 재료와 틀(금지 저장
+    엔티티 등)로 계약·빌드한다 (builder/steps). 재료 파일 하나거나 틀이 없으면 None — 읽기·형식 오류는 load_material 이 먼저 멈춘다."""
+    path, sample = split_ref(ref)
+    data = json.loads(path.read_bytes())
+    if sample is None or not (isinstance(data, dict) and isinstance(data.get("seeds"), list)):
+        return None
+    entry = next((s for s in data["seeds"] if isinstance(s, dict) and s.get("id") == sample), None)
+    raw = entry.get("frame") if entry is not None else None
+    return TrapFrame.model_validate(raw) if raw else None
 
 
 def split_ref(ref: str) -> tuple[Path, str | None]:

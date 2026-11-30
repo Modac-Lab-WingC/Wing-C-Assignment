@@ -36,7 +36,7 @@ from typing import Any
 
 from eval.spec.run_feature import ModelOverride, make_client, run_one, sample_md
 from eval.spec.run_feature_frame import SIGNED_WITH_MEMORY, frame_run, session_material
-from eval.starter.materials import load_material, resolve_material
+from eval.starter.materials import load_frame, load_material, resolve_material
 from eval.starter.run_generate import PinnedVersions, _run_row, usage_by_prompt, write_rejected
 from eval.starter.run_plan_contract import JAVA
 from task_spec.config import Settings
@@ -226,6 +226,13 @@ async def main() -> None:
         report["incident_virtual"] = base.incident_id
     frame: TrapFrame | None = None
     frame_cost = 0.0
+    if a.incident_file and not a.trap_frame and (frame := load_frame(a.incident_file)) is not None:
+        # 인터뷰 과제 만들기 평가가 남긴 틀 — 재료는 이미 틀 적용본이다. 운영 빌더처럼 틀의 금지 저장 엔티티를 계약·정적 검사에 넣는다
+        report["frame_from_file"] = {
+            "kind": frame.kind,
+            "reason": frame.reason,
+            "forbidden_storage": [f"{x.entity} ({x.why})" for x in frame.forbidden_storage],
+        }
     if a.trap_frame:
         base = base or feature_incident(incidents, p.sub, a.posting)
         if base is None or base.feature is None:
@@ -313,7 +320,10 @@ async def main() -> None:
     )  # ② 부터 다시 돌릴 때 쓴다
     spent += frame_cost
     if frame is not None and base is not None:  # 검사 3 공개 중립성 — 명세 1단계 글에 틀이 막은 것
-        report["frame"]["public_leaks"] = frame_leak_flags(task, frame, base.feature)
+        # 틀은 --trap-frame(report frame) 이나 리포트 표본의 틀(report frame_from_file)에서 온다
+        report["frame" if "frame" in report else "frame_from_file"]["public_leaks"] = (
+            frame_leak_flags(task, frame, base.feature)
+        )
 
     # ② 명세 → 공개 계약 + 숨은 테스트 계획
     # 명세가 쓴 재료 그대로 — 카탈로그에 없으면 멈춘다 (운영 builder/steps.incident_for 와 같게 — 예전에는 직군의 다른 공개 재료로

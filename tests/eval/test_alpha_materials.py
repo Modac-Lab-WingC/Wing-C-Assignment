@@ -196,3 +196,30 @@ def test_plain_material_file_needs_the_explicit_option(
     # 평가 리포트 표본은 옵션 없이 받고 경고도 없다
     load_material(f"{report(tmp_path)}#seed-dev-02", SUB)
     assert capsys.readouterr().err == ""
+
+
+def test_frame_is_read_from_a_generation_report_sample(tmp_path: Path) -> None:
+    """#352 묶음 B: 인터뷰 과제 만들기 평가가 남긴 표본의 틀 — 운영 빌더처럼 틀 적용 재료와 틀로 빌드한다. 재료 파일 하나·틀 없는 표본은 None."""
+    from eval.starter.materials import load_frame
+    from task_spec.schemas import TrapFrame
+
+    frame = TrapFrame.model_validate(
+        {"kind": "design", "hidden_requirement": "가상 틀 숨은 요구", "reason": "lost_update"}
+    )
+    f = write(
+        tmp_path / "materials.json",
+        {
+            "seeds": [
+                {
+                    "id": "gen-1",
+                    "incident": company().model_dump(mode="json"),
+                    "frame": frame.model_dump(mode="json"),
+                },
+                {"id": "gen-2", "incident": company().model_dump(mode="json"), "frame": None},
+            ]
+        },
+    )
+    assert load_frame(f"{f}#gen-1") == frame
+    assert load_frame(f"{f}#gen-2") is None
+    one = write(tmp_path / "one.json", company().model_dump(mode="json"))
+    assert load_frame(str(one)) is None
