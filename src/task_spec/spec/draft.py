@@ -43,7 +43,7 @@ from task_spec.schemas import (
 from task_spec.schemas.domain import ARTIFACT_TRIMMED, Anchor, BehavioralAnchors
 from task_spec.schemas.incident import FeatureSeed, PublicIncident
 from task_spec.spec.common import FLAG_NO_INCIDENT, incident_flag
-from task_spec.spec.incidents import incident_block
+from task_spec.spec.incidents import incident_block, match_terms
 
 logger = logging.getLogger(__name__)
 TASK = "draft_task"
@@ -496,7 +496,7 @@ def check(
     if ctx.incident is not None and ctx.incident.hidden_terms:
         # 문장 속 표현만 잡는다 — 띄어쓰기를 지운 비교는 카운터·옵션 이름(도구 출력 = 단서)까지 잡는다
         raw = "\n".join([out.title, out.scenario, *out.deliverables])
-        shown = [w for w in ctx.incident.hidden_terms if _phrase(w).search(raw)]
+        shown = [w for w in match_terms(ctx.incident.hidden_terms) if _phrase(w).search(raw)]
         if shown:
             problems.append(
                 f"원 사례의 원인 용어가 제목·상황·제출물에 드러남 (증상만 써야 함): {', '.join(shown)}"

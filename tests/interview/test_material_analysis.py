@@ -415,3 +415,36 @@ async def test_a_company_case_shows_gaps_but_asks_nothing(source_env: Env) -> No
     )
     assert len(sent) == 1 and spec["reinforce_questions"] == []
     assert any(f.startswith(GAPS) for f in spec["review_flags"])
+
+
+async def test_a_reused_company_material_without_reasons_is_flagged(source_env: Env) -> None:
+    """#352 M13: 맞춤(fit_seed_to_template) 전에 등록한 회사 재료(사유 0개)를 다시 쓰면 구조 점검 표시 — 틀이 없으면 템플릿 사유
+    전체로 빌드된다. 막지 않고, 저장하는 공통 과제에도 싣는다 (M11)."""
+    from task_spec.spec.company_incidents import content_sha256
+    from task_spec.spec.material_rules import FLAG_MATERIAL_CHECK
+    from tests.interview.test_sources import AT
+    from tests.interview.test_task import known_incident
+
+    base = known_incident()
+    assert base.feature is not None
+    inc = base.model_copy(
+        update={
+            "incident_id": "co:sw.backend:noreason",
+            "title": "가상 회사 사례 noreason",
+            "feature": base.feature.model_copy(update={"reasons": []}),
+        }
+    )
+    await source_env.incidents.submit("가상테크", inc, source={"kind": "manual"}, created_by="가상")
+    await source_env.incidents.decide(
+        inc.incident_id, content_sha256(inc), "shared", "가상 승인자", AT, None
+    )
+    spec, _ = await _source_spec(
+        source_env, "company", inc.incident_id, Completion(_analysis().model_dump_json())
+    )
+    flag = (
+        FLAG_MATERIAL_CHECK
+        + "실패 사유 없음 — 함정 틀이 사유를 정하지 않으면 템플릿 사유 전체로 빌드"
+    )
+    assert flag in spec["review_flags"]
+    [row] = source_env.common.rows
+    assert flag in row["task"].review_flags

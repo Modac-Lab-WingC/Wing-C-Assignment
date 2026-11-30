@@ -17,8 +17,10 @@ from dataclasses import dataclass
 from typing import Any
 
 from task_spec.schemas import FeatureSeed, PublicIncident
+from task_spec.schemas.template import TemplateManifest
 from task_spec.spec.draft import _phrase
 from task_spec.spec.feature import _in_text, _term_rx
+from task_spec.spec.incidents import match_terms, surface_dropped
 from task_spec.starter.traps import design_trap
 
 MIN_TRIGGER_TERMS = 3  # README feature 블록 — 운영 조건 표현과 흔한 바꿔 쓰기 (공개 재료 4~14개)
@@ -135,6 +137,37 @@ def material_problems(seed: FeatureSeed, *, quote: bool = True) -> list[str]:
     return problems
 
 
+def structure_problems(
+    seed: FeatureSeed, manifest: TemplateManifest, *, quote: bool = True
+) -> list[str]:
+    """다시 쓰는 회사 재료의 구조 점검 (#352 M13) — 새 인터뷰 재료는 맞춤(interview.task.fit_seed_to_template)이 막지만, 그 전에
+    등록한 재료(운영 공유 대기 2건은 사유 0개)는 다시 쓸 때 아무도 보지 않았다. 사유 대조는 빌드(starter.templates.restrict_reasons)와
+    같이 글자 그대로 — 표기가 다른 코드는 빌드에서 빠진다. 표시만 한다 (fit_seed_to_template 은 LLM 출력 계약이라 harness=None 인
+    공개 재료를 거절한다 — 공개 재료에는 쓰지 않는다)."""
+    codes = {r.code for r in manifest.failure_reasons}
+    params = {p.name for p in manifest.harness_params}
+    problems: list[str] = []
+    if not seed.reasons:
+        problems.append("실패 사유 없음 — 함정 틀이 사유를 정하지 않으면 템플릿 사유 전체로 빌드")
+    elif outside := [r for r in seed.reasons if r not in codes]:
+        left = "빌드에서 제외" if set(seed.reasons) & codes else "남는 사유 없음"
+        problems.append(f"템플릿에 없는 실패 사유 — {_clip(outside, quote=quote)} ({left})")
+    named = [*(seed.harness or ()), *seed.harness_rules]
+    if unknown := [h for h in named if h not in params]:
+        problems.append(f"템플릿에 없는 조절값 — {_clip(unknown, quote=quote)}")
+    return problems
+
+
+def structure_flags(
+    seed: FeatureSeed | None, manifest: TemplateManifest | None, *, quote: bool = True
+) -> list[str]:
+    """structure_problems 의 검토 표시. 부르는 쪽이 실제로 빌드할 재료(함정 틀 적용본, 없으면 원 재료)를 준다 — 틀은 재료 사유와 다른
+    틀 사유를 [틀 사유] 로 바꾼다 (interview.trap_frame.apply_frame)."""
+    if seed is None or manifest is None:
+        return []
+    return [FLAG_MATERIAL_CHECK + p for p in structure_problems(seed, manifest, quote=quote)]
+
+
 def trapless(seed: FeatureSeed) -> bool:
     """허용 설계 어디에도 함정 문장이 없다 — 빌드의 숨은 테스트 함정 관문(⑪)이 돌지 않는다 (nodes/starter/build._trap_gate).
     README 는 함정을 '해당할 때만' 적게 해 규칙 위반은 아니다 (공개 재료 4건도 없음) — 표시·지표로만 쓴다."""
@@ -148,7 +181,7 @@ def untagged_fixes(incident: PublicIncident) -> list[str]:
 
 def symptom_hidden_terms(incident: PublicIncident) -> list[str]:
     """증상('겉 증상'으로 생성 입력에 감)에 나온 원인 용어 — 명세 검사와 같은 대조(spec/draft._phrase)."""
-    return [t for t in incident.hidden_terms if t and _phrase(t).search(incident.symptom)]
+    return [t for t in match_terms(incident.hidden_terms) if _phrase(t).search(incident.symptom)]
 
 
 def truncated_english_terms(incident: PublicIncident) -> list[str]:
@@ -183,11 +216,17 @@ def _strings(value: Any) -> list[str]:
 
 
 def incident_problems(
-    incident: PublicIncident, *, quote: bool = True, fix_tags: bool = True
+    incident: PublicIncident,
+    *,
+    quote: bool = True,
+    fix_tags: bool = True,
+    surface_of: PublicIncident | None = None,
 ) -> list[str]:
     """사례 칸이 README 규칙을 어긴 곳 (문장). 공개 사례는 모두 [] 여야 한다. 기능형 재료 규칙은 material_problems.
     fix_tags=False: 정답 조치 태그 형식은 보지 않는다 — 사례 프롬프트(v4)가 형식을 묻지 않아 모든 인터뷰 사례에 붙는 표시라, 사례
-    프롬프트 새 판(#351 순서 3) 전까지 실행 중 표시에서는 끈다 (반박 검토 8). 평가·공개 사례 테스트는 본다."""
+    프롬프트 새 판(#351 순서 3) 전까지 실행 중 표시에서는 끈다 (반박 검토 8). 평가·공개 사례 테스트는 본다.
+    surface_of: 표면 판정에 쓸 사례 — 생성 입력('바꿀 수 있는 표면' 줄)은 재료 금지어까지 보고 뺀다. 재료 칸을 보지 않으려고 feature 를
+    지운 사본을 받았으면 원 사례를 준다 (content_flags)."""
     problems: list[str] = []
     if fix_tags and (untagged := untagged_fixes(incident)):
         problems.append(
@@ -200,11 +239,24 @@ def incident_problems(
         )
     if hidden := symptom_hidden_terms(incident):
         problems.append(f"증상에 원인 용어(hidden_terms) 포함 — {_clip(hidden, quote=quote)}")
-    if bracket := [t for t in incident.hidden_terms if "(" in t or ")" in t]:
+    if dropped := surface_dropped(surface_of or incident):
+        problems.append(
+            f"생성 입력에서 제외한 표면 — {_clip(dropped, quote=quote)}. "
+            "'원래 → 바꿀 것' 꼴만 사용, 원인 용어·조치는 표면에 기재하지 않음"
+        )
+    # 한글·영문 풀이 꼴은 대조가 나눠 본다 (spec/incidents.match_terms) — 나누지 못하는 꼴만 표시
+    if bracket := [
+        t
+        for t in incident.hidden_terms
+        if ("(" in t or ")" in t) and match_terms([t]) == [t.strip()]
+    ]:
         problems.append(
             f"원인 용어에 괄호 꼴 — {_clip(bracket, quote=quote)}. 괄호째로만 대조함 — 낱말을 나눠 기재"
         )
-    if phrase := [t for t in incident.hidden_terms if len(t.split()) > MAX_HIDDEN_TERM_WORDS]:
+    # 대조에 쓰는 조각으로 센다 — '낙관적 잠금(optimistic lock)' 은 두 낱말짜리 조각 둘이다 (반박 검토 A2-F5)
+    if phrase := [
+        t for t in match_terms(incident.hidden_terms) if len(t.split()) > MAX_HIDDEN_TERM_WORDS
+    ]:
         problems.append(
             f"원인 용어가 긴 구절 — {_clip(phrase, quote=quote)}. 바꿔 쓴 표현을 검출하지 못함 — 개념어로 기재"
         )
@@ -213,6 +265,16 @@ def incident_problems(
             f"잘린 영문 낱말 — {_clip(stems, quote=quote)}. 온전한 낱말(활용형 포함)로 기재"
         )
     return problems
+
+
+def has_cjk(text: str) -> bool:
+    """한자가 섞였는지 — 지원자에게 보이는 과제 글·답 초안도 같은 기준 (#352 M12)."""
+    return bool(_CJK.search(text))
+
+
+def cjk_chars(text: str) -> set[str]:
+    """글에 든 한자 낱자 — 입력에 있던 한자를 옮긴 것과 모델이 새로 섞은 것을 가른다 (답할 범위 초안 재요청)."""
+    return set(_CJK.findall(text))
 
 
 def cjk_fields(incident: PublicIncident) -> list[str]:
@@ -307,12 +369,14 @@ def content_flags(
     """회사 사례(인터뷰·재사용·공유 대기)의 검토 표시 — 사례 칸 규칙·기능형 재료 규칙·함정 관문·한자·예시 닮음. 막지 않는다.
     material=False: 기능형 재료 칸(사례 대화 출력에 섞인 쓰지 않는 칸 포함)은 보지 않는다.
     quote=False: 걸린 낱말 대신 개수만 (공유 대기 — 대기 내용에 사례 본문을 싣지 않는다).
-    fix_tags: 정답 조치 태그 형식 — 기본은 끔 (incident_problems 설명)."""
-    f = incident.feature
+    fix_tags: 정답 조치 태그 형식 — 기본은 끔 (incident_problems 설명).
+    다시 쓰는 회사 재료의 구조 점검은 structure_flags 로 따로 (빌드할 재료 기준)."""
+    f, original = incident.feature, incident
     if not material:
         incident = incident.model_copy(update={"feature": None})
     flags = [
-        FLAG_INCIDENT_CHECK + p for p in incident_problems(incident, quote=quote, fix_tags=fix_tags)
+        FLAG_INCIDENT_CHECK + p
+        for p in incident_problems(incident, quote=quote, fix_tags=fix_tags, surface_of=original)
     ]
     if material and f is not None:
         flags += [FLAG_MATERIAL_CHECK + p for p in material_problems(f, quote=quote)]

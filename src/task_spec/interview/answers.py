@@ -69,6 +69,13 @@ def answer_sources(state: InterviewState) -> list[dict[str, str]]:
     ]
 
 
+def number_source(state: InterviewState, source: str) -> str:
+    """수치 대조 원문 — 담당자 진술(source) + 모델이 본 공고 줄·팀 맥락 값. ③ 사례 칸·⑤ 기준 답안·⑤ 검증이 같은 원문을 쓴다
+    (#351 M16 — ③·⑤ 초안만 고쳐 검증이 팀 맥락의 수를 '확인하지 않은 수치'로 막았다, #352 M16)."""
+    team = state.team_context.model_dump(exclude_none=True)
+    return "\n".join([source, state.jd_text, *team.values()])
+
+
 def answer_probes(state: InterviewState) -> list[dict[str, str]]:
     # 기대 판정은 인터뷰에서 확인한 성공 조치·실패 시도에서 고정한다. 검증 모델에는 숨긴다.
     fixes = state.incident_evidence.get("accepted_fixes", [])
@@ -226,7 +233,7 @@ async def check_answer(
         raise OutputRejected("올바른 해법과 실패한 대응의 판별 결과가 부족합니다")
     answers = {c.is_trap: c.answer_text for c in incident.known_incident_cases}
     issues: list[str] = []
-    if numbers("\n".join(answers.values())) - numbers(source):
+    if numbers("\n".join(answers.values())) - numbers(number_source(state, source)):
         issues.append("인터뷰에서 확인하지 않은 수치가 기준 답안에 있습니다")
     if any(not q.strip() for q in output.questions):
         raise OutputRejected("추가 질문이 비어 있습니다")

@@ -67,7 +67,7 @@ from task_spec.spec.draft import (
     incident_copied,
     repair,
 )
-from task_spec.spec.incidents import known_cases_block
+from task_spec.spec.incidents import known_cases_block, match_terms, surface_line
 from task_spec.spec.interface_terms import (
     interface_brief,
     spec_interface_flags,
@@ -187,7 +187,7 @@ def seed_block(
         "2단계 자료 종류: " + ", ".join(f.stage2_evidence),
         "2단계에서 먼저 말할 원인 개념 (지원자 화면 금지): " + ", ".join(f.stage2_cause_terms),
         "지원자 화면에 쓰면 안 되는 말: " + ", ".join([*f.leak_terms, *f.stage2_cause_terms]),
-        "바꿀 수 있는 표면: " + ", ".join(inc.surface),
+        "바꿀 수 있는 표면: " + surface_line(inc),
     ]
     if f.task_shape == "analysis":
         lines.append("과제 형태: analysis (구현 대신 재실행 가능한 분석 코드와 결과)")
@@ -617,7 +617,7 @@ def check_hints(out: DraftFeatureOutput, ctx: DraftContext) -> list[str]:
     if seed is not None:
         terms += [*seed.leak_terms, *seed.stage2_cause_terms]
     if inc is not None:
-        terms += inc.hidden_terms
+        terms += match_terms(inc.hidden_terms)
     arts = {a.title: a for a in out.artifacts}
     for c in hints:
         hint = c.answer_hint or ""
@@ -961,10 +961,24 @@ def check_feature(out: DraftFeatureOutput, ctx: DraftContext) -> list[str]:
     inc = ctx.incident
     if inc is not None:
         raw = "\n".join([extra_visible, dbg.scenario, *dbg.deliverables])
-        hidden = [w for w in inc.hidden_terms if _phrase(w).search(raw)]
+        hidden = [w for w in match_terms(inc.hidden_terms) if _phrase(w).search(raw)]
         if hidden:
             problems.append(
                 f"원 사례의 원인 용어가 공개 요구·추가 요구 답·2단계 상황에 나옴: {', '.join(hidden)}"
+            )
+        # 1·2단계 자료 제목 (#352 M7) — 위 대조와 check() 는 자료 제목을 보지 않았다 (재료 새는 말만 봤다). 생성 입력에는 넣지 않는다
+        # (회사 사례에서 LLM 에 보내지 않는 칸 — company_incidents.OTHER_FIELDS). 자료 제목에 써도 되는 말(업무 요구·재료의 자료 종류 이름 —
+        # title_allowed_text)에 나온 원인 용어는 뺀다 — 생성기는 그 이름을 제목으로 쓰라고 받아 고칠 수 없는 재요청이 된다 (반박 검토 A2-F6)
+        titles = "\n".join([*(a.title for a in out.artifacts), *(a.title for a in dbg.artifacts)])
+        named = match_terms(inc.hidden_terms)
+        if seed is not None:
+            named = without_public(named, title_allowed_text(seed))
+        if titled := [w for w in named if _phrase(w).search(titles)]:
+            problems.append(
+                "원 사례의 원인 용어가 1·2단계 자료 제목에 나옴: "
+                + ", ".join(titled)
+                + " — 제목은 '<구성 요소> <자료 종류>'만, 원인은 본문의 원시 값으로"
+                + _quote(titled, titles)
             )
         dbg_all = "\n".join([dbg.scenario, *(a.content for a in dbg.artifacts), extra_visible])
         copied = incident_copied(dbg_all, inc)

@@ -8,6 +8,7 @@ import stat
 from pathlib import Path
 
 import httpx
+import pytest
 
 from task_spec.api.app import create_app
 from task_spec.interview.incident import incident_digest
@@ -210,6 +211,50 @@ async def test_trap_that_completes_the_case_adds_no_lead_and_keeps_the_answer(
     body = trapped.json()
     assert body["stage"] == "success_interview" and body["incident_messages"] == []
     assert body["incident_draft"]["naive_fix"] == REAL_TRAP["attempted_fix"]
+
+
+@pytest.mark.parametrize("outside", [False, True])
+async def test_trap_fields_written_from_the_trap_answers_keep_the_model_text(
+    session: Session, outside: bool
+) -> None:
+    """#352 M3: ③ 모델이 ④ 답을 보고 두 칸을 썼고 두 칸의 근거를 모두 ④ 답에서 인용했으면 모델 글을 둔다 — 덮어쓰면 관찰 결과가
+    빠지고 ④ 답의 1인칭 서술이 그대로 남았다. 한 칸이라도 ④ 답 밖(프로젝트 글)만 인용했으면 지금처럼 답 그대로 (outside)."""
+    await _trap_without_draft(session)
+    written = case().model_copy(
+        update={
+            "naive_fix": "재시도 횟수만 줄이는 대응 — 복구가 막힘",
+            "why_naive_fails": "응답 유실 뒤 복구할 길이 없어짐",
+        }
+    )
+    evidence = {k: [v] for k, v in FACTS.items()} | {
+        "naive_fix": [REAL_TRAP["attempted_fix"], REAL_TRAP["observed_result"]],
+        # outside: 프로젝트 글 인용 + ④ 답과 겹치는 한 낱말뿐 — ④ 근거로 치지 않는다 (반박 검토 A1-1)
+        "why_naive_fails": [FACTS["why_naive_fails"], "복구할"]
+        if outside
+        else [REAL_TRAP["why_failed"]],
+    }
+    session.push(complete_output(incident=written, evidence=evidence))
+    trapped = await session.post("trap", **REAL_TRAP)
+    assert trapped.status_code == 200, trapped.text
+    draft = trapped.json()["incident_draft"]
+    expected = (
+        REAL_TRAP
+        if outside
+        else {"attempted_fix": written.naive_fix, "why_failed": written.why_naive_fails}
+    )
+    assert (draft["naive_fix"], draft["why_naive_fails"]) == (
+        expected["attempted_fix"],
+        expected["why_failed"],
+    )
+    # 같은 답을 다시 내면 초안을 그대로 둔다 — 모델 글을 원문으로 되돌리지 않는다 (반박 검토 A1-2)
+    same = await session.post("trap", **REAL_TRAP)
+    assert same.status_code == 200, same.text
+    assert same.json()["incident_draft"]["naive_fix"] == draft["naive_fix"]
+    # 답을 바꿔 다시 내면(초안이 있다) 모델은 새 답을 보지 못했다 — 새 답 그대로
+    changed = REAL_TRAP | {"attempted_fix": "요청을 큐에 넣고 재시도를 막았다"}
+    again = await session.post("trap", **changed)
+    assert again.status_code == 200, again.text
+    assert again.json()["incident_draft"]["naive_fix"] == changed["attempted_fix"]
 
 
 async def test_unknown_trap_that_reopens_the_case_says_so_and_notes_it_once(
@@ -434,3 +479,30 @@ async def test_discard_deletes_mapping_and_closes_the_interview(session: Session
     assert closed.status_code == 409 and closed.json()["error"]["code"] == "interview_closed"
     viewed = await session.client.get(f"/interviews/{session.interview_id}")
     assert viewed.status_code == 200 and viewed.json()["stage"] == "discarded"
+
+
+async def test_case_interview_drops_material_fields_it_does_not_use(session: Session) -> None:
+    """#352 M5: ③ 출력의 쓰지 않는 칸(기능형 재료·템플릿·기준 답안)은 검증 전에 버린다 — 예전에는 재료 칸의 형식 오류(허용 설계
+    1개)가 형식 재시도 뒤 그 턴을 503 으로 만들었다. 재료는 ⑧ 이 새로 만들고, 담당자는 그 칸을 고칠 수 없다."""
+    import json
+
+    await session.start()
+    data = complete_output().model_dump(mode="json")
+    data["incident"]["feature"] = {
+        "hidden_requirement": "가상 숨은 요구",
+        "accepted_designs": ["[설계] 하나뿐인 설계 — 조건: 가상"],
+    }
+    data["incident"]["templates"] = ["backend/java-spring-boot3-jpa"]
+    data["incident"]["known_incident_cases"] = [{"case_id": "가상"}]
+    session.backend.push(Completion(json.dumps(data, ensure_ascii=False)))
+    reply = await session.post("project", text=PROJECT)
+    assert reply.status_code == 200, reply.text
+    assert reply.json()["stage"] == "trap_interview"
+    assert len(session.backend.prompts) == 1  # 형식 재시도 없이 받았다
+    draft = PublicIncident.model_validate(reply.json()["incident_draft"])
+    assert draft.feature is None and draft.templates == []
+    # 인터뷰 기록 칸은 서비스가 대화로 채운다 — 모델이 쓴 칸(case_id '가상')은 버렸다
+    assert all(c.case_id != "가상" for c in draft.known_incident_cases)
+    # 출력 스키마(프롬프트에 렌더되는 글)는 그대로 — 칸 정의를 지우지 않았다
+    props = IncidentInterviewOutput.model_json_schema()["$defs"]["PublicIncident"]["properties"]
+    assert {"feature", "templates", "known_incident_cases"} <= set(props)

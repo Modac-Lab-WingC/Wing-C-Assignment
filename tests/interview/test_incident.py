@@ -37,6 +37,25 @@ def test_grounding_blocks_fake_quotes_unknown_cause_and_invented_numbers() -> No
         prepare_incident(invented, **KWARGS)
 
 
+def test_one_word_quotes_do_not_ground_a_field() -> None:
+    """#352 M4: 원문에 있기만 하면 한 글자·한 낱말 인용도 그 칸을 채운 것으로 쳤다 — 두 낱말 이상이거나 공백 뺀 6자 이상만 근거로 친다.
+    짧은 인용이 섞여도 근거로 칠 인용이 하나 있으면 된다."""
+    source = PROJECT + "\n중복\nOOM\nOOMKilled"
+    base = {k: [v] for k, v in FACTS.items()}
+    for quote in ("다", "중복", "OOM"):
+        draft, missing, _ = prepare_incident(
+            complete_output(evidence={**base, "symptom": [quote]}),
+            **{**KWARGS, "source": source},
+        )
+        assert draft is None and missing == ["symptom"], quote
+    for quotes in (["OOMKilled"], ["재시도 금지"], ["중복", FACTS["symptom"]]):
+        draft, missing, _ = prepare_incident(
+            complete_output(evidence={**base, "symptom": quotes}),
+            **{**KWARGS, "source": source},
+        )
+        assert draft is not None and missing == [], quotes
+
+
 def test_server_sets_identity_and_checks_every_model_text() -> None:
     draft, missing, _ = prepare_incident(complete_output(), **KWARGS)
     assert draft is not None and missing == []
