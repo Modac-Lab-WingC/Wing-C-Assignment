@@ -329,3 +329,33 @@ def test_surface_check_without_material_still_uses_material_leak_terms() -> None
     assert surface_dropped(co) == [f"차감 → {SEED.leak_terms[0]} 차감"]
     flags = content_flags(co, material=False)
     assert any("생성 입력에서 제외한 표면" in f for f in flags), flags
+
+
+def test_task_side_flags_leave_out_build_owned_and_screen_only_checks() -> None:
+    """브랜치 리뷰 2·3: 공통 과제(빌드 승인)에 싣는 칸 점검에서 빌드가 따로 내는 함정 관문 생략과 ⑥ 에서만 고칠 수 있는 표면 표시는 뺀다."""
+    from task_spec.spec.material_rules import SURFACE_NOTE, task_side_flags
+
+    flags = [
+        FLAG_MATERIAL_CHECK + TRAPLESS_NOTE,
+        FLAG_INCIDENT_CHECK + SURFACE_NOTE + " — 1개. …",
+        FLAG_MATERIAL_CHECK + "단서어(trigger_terms) 1개 — …",
+        "다른 표시",
+    ]
+    assert task_side_flags(flags) == [
+        FLAG_MATERIAL_CHECK + "단서어(trigger_terms) 1개 — …",
+        "다른 표시",
+    ]
+
+
+def test_visible_leaks_match_english_terms_as_words() -> None:
+    """브랜치 리뷰 7: 짧은 영문 금지어가 다른 낱말 속에 든 것('db' ↔ 'RDBMS')을 새는 말로 보지 않는다 — 표면 대조와 같은 기준."""
+    from task_spec.spec.material_rules import visible_leaks
+
+    seed = _seed(leak_terms=["db", "갱신 손실"], business_need="RDBMS 의 재고 차감 기능을 만든다")
+    assert visible_leaks(seed) == []
+    assert visible_leaks(
+        seed.model_copy(update={"business_need": "재고 db 차감 — 갱신손실 없이"})
+    ) == [
+        "db",
+        "갱신 손실",
+    ]

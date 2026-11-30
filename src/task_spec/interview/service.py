@@ -220,7 +220,12 @@ from task_spec.spec.company_incidents import (
 from task_spec.spec.draft import FLAG_DRAFT_FAILED, FLAG_DRAFT_INVALID, FLAG_DRAFT_INVALID_LEGACY
 from task_spec.spec.feature import trap_link_problems
 from task_spec.spec.incidents import incident_block, incident_by_id, known_cases_block
-from task_spec.spec.material_rules import cjk_chars, content_flags, structure_flags
+from task_spec.spec.material_rules import (
+    cjk_chars,
+    content_flags,
+    structure_flags,
+    task_side_flags,
+)
 from task_spec.spec.store import CommonKey, CommonTaskRepo, InterviewTaskConflict, StoredCommon
 from task_spec.starter.store import BuildRepo, BuildRuleError
 from task_spec.starter.templates import Template
@@ -1906,7 +1911,11 @@ class InterviewService:
             # 재료 단계 표시(재현 분석·함정 틀·칸 점검)를 저장하는 공통 과제에도 싣는다 — 빌드 승인 화면·평가 키트는 과제의 표시를
             # 읽는다. 예전에는 인터뷰 승인 화면(spec)에만 있었다 (일반 파이프라인은 과제에 넣는다 — nodes/spec.py, #352 M11)
             task = task.model_copy(
-                update={"review_flags": list(dict.fromkeys([*task.review_flags, *seed_flags]))}
+                update={
+                    "review_flags": list(
+                        dict.fromkeys([*task.review_flags, *task_side_flags(seed_flags)])
+                    )
+                }
             )
             provenance = [*g.seed_provenance, *made.provenance]
             saved = await inp.common_store.save_draft(
@@ -2121,7 +2130,7 @@ class InterviewService:
                     ),
                     ontology_version=spec.ontology_version,
                 )
-                for _ in range(2):
+                for attempt in range(2):
                     result = await self._llm(llm.call(prompt, TargetedAnswerDraftOutput))
                     answer = check(result.parsed.answer)
                     if mentions_artifact_id(answer):
@@ -2130,9 +2139,10 @@ class InterviewService:
                         reason = "answer_copy"
                     elif len(answer) > ANSWER_MAX:
                         reason = "too_long"
-                    elif cjk_chars(answer) - seen_cjk:
+                    elif attempt == 0 and cjk_chars(answer) - seen_cjk:
                         # 지원자가 물으면 그대로 받는 답이다 — 생성 모델이 섞은 중국어 낱말은 한 번 더 받는다 (#352 M12). 입력에 있던
-                        # 한자(담당자 질문·과제 글의 한자 표기)를 옮긴 것은 받는다 — 두 번 모두 막혀 원인 없는 503 이 되지 않게 (반박 검토 A1-4)
+                        # 한자(담당자 질문·과제 글의 한자 표기)를 옮긴 것은 받는다 (반박 검토 A1-4). 두 번째에도 섞이면 막지 않고 돌려준다 —
+                        # 표시만 한다는 결정대로, 답을 저장하면 ⑧ 의 한자 표시(cjk_flags)로 보인다 (브랜치 리뷰 1)
                         reason = "cjk"
                     else:
                         await asyncio.to_thread(self.pseudo.save, interview_id, mapping)
@@ -2891,14 +2901,13 @@ class InterviewService:
                         try:
                             row = await self.store.get(interview_id)
                         except ValidationError:
-                            # 다시 읽기 검증 실패 — 닫을 수 없는 방치 행. 30일 결정대로 대응표만 지운다 (잠금 안 — 지우기 실패는 아래에서)
-                            failed += 1
-                            deleted = await asyncio.to_thread(self.pseudo.delete, interview_id)
-                            logger.error(
-                                "interview_sweep_unreadable id=%s mapping_deleted=%s",
-                                interview_id,
-                                bool(deleted),
-                            )
+                            # 다시 읽기 검증 실패 — 닫을 수 없는 방치 행. 30일 결정대로 대응표만 지운다 (잠금 안 — 지우기 실패는 아래 고리가
+                            # 한 번 센다). 대응표가 이미 없으면 지난 정리가 알린 행이다 — 주기마다 오류·실패 수를 되풀이하지 않는다 (브랜치 리뷰 6)
+                            if await asyncio.to_thread(self.pseudo.delete, interview_id):
+                                failed += 1
+                                logger.error("interview_sweep_unreadable id=%s", interview_id)
+                            else:
+                                logger.info("interview_sweep_unreadable_known id=%s", interview_id)
                             continue
                         if (
                             row is None

@@ -66,6 +66,6 @@ class IncidentInterviewOutput(Schema):
             kept = {k: v for k, v in incident.items() if k not in _UNUSED_INCIDENT_FIELDS}
             return {**data, "incident": kept}
         if isinstance(incident, PublicIncident):
-            dropped = {"feature": None, "templates": [], "known_incident_cases": []}
+            dropped: dict[str, Any] = {"feature": None, "templates": [], "known_incident_cases": []}
             return {**data, "incident": incident.model_copy(update=dropped)}
         return data

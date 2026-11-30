@@ -292,14 +292,14 @@ def surface_dropped(inc: PublicIncident) -> list[str]:
     out: list[str] = []
     for item in inc.surface:
         to = _swapped_to(item)
-        if to is None or any(_mentions(w, to) for w in words):
+        if to is None or any(mentions(w, to) for w in words):
             out.append(item)
     return out
 
 
-def _mentions(term: str, text: str) -> bool:
-    """표면 대조 — 한글이 든 말은 공백·밑줄·붙임표를 지운 포함 비교(두 글자 이상), 영문 말은 낱말 경계로 ('db' 가 'RDBMS' 에 걸리지 않게,
-    반박 검토 A2-F7)."""
+def mentions(term: str, text: str) -> bool:
+    """낱말 대조 (표면·재료 금지어) — 한글이 든 말은 공백·밑줄·붙임표를 지운 포함 비교(두 글자 이상), 영문 말은 낱말 경계로 ('db' 가
+    'RDBMS' 에 걸리지 않게, 반박 검토 A2-F7)."""
     if _HANGUL.search(term):
         key = _squash(term)
         return len(key) >= 2 and key in _squash(text)

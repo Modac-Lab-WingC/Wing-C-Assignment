@@ -20,7 +20,7 @@ from task_spec.schemas import FeatureSeed, PublicIncident
 from task_spec.schemas.template import TemplateManifest
 from task_spec.spec.draft import _phrase
 from task_spec.spec.feature import _in_text, _term_rx
-from task_spec.spec.incidents import match_terms, surface_dropped
+from task_spec.spec.incidents import match_terms, mentions, surface_dropped
 from task_spec.starter.traps import design_trap
 
 MIN_TRIGGER_TERMS = 3  # README feature 블록 — 운영 조건 표현과 흔한 바꿔 쓰기 (공개 재료 4~14개)
@@ -100,8 +100,9 @@ def kind_leaks(seed: FeatureSeed) -> list[str]:
 
 def visible_leaks(seed: FeatureSeed) -> list[str]:
     """업무 요구(1단계 상황)·2단계 증상에 나온 금지어·2단계 원인 개념."""
-    visible = (seed.business_need + seed.stage2_symptom).lower()
-    return [t for t in [*seed.leak_terms, *seed.stage2_cause_terms] if t and t.lower() in visible]
+    visible = "\n".join([seed.business_need, seed.stage2_symptom])
+    # 표면 대조와 같은 기준 — 영문은 낱말 경계로 ('db' 가 'RDBMS' 에 걸리지 않게, 브랜치 리뷰 7)
+    return [t for t in [*seed.leak_terms, *seed.stage2_cause_terms] if t and mentions(t, visible)]
 
 
 def material_problems(seed: FeatureSeed, *, quote: bool = True) -> list[str]:
@@ -241,7 +242,7 @@ def incident_problems(
         problems.append(f"증상에 원인 용어(hidden_terms) 포함 — {_clip(hidden, quote=quote)}")
     if dropped := surface_dropped(surface_of or incident):
         problems.append(
-            f"생성 입력에서 제외한 표면 — {_clip(dropped, quote=quote)}. "
+            f"{SURFACE_NOTE} — {_clip(dropped, quote=quote)}. "
             "'원래 → 바꿀 것' 꼴만 사용, 원인 용어·조치는 표면에 기재하지 않음"
         )
     # 한글·영문 풀이 꼴은 대조가 나눠 본다 (spec/incidents.match_terms) — 나누지 못하는 꼴만 표시
@@ -356,6 +357,18 @@ def similarity_note(sim: ExampleSimilarity | None) -> str | None:
 # ---------------------------------------------------------------- 묶음 (검토 표시)
 FLAG_MATERIAL_CHECK = "재료 점검: "
 FLAG_INCIDENT_CHECK = "사례 점검: "
+SURFACE_NOTE = "생성 입력에서 제외한 표면"
+
+
+def task_side_flags(flags: Iterable[str]) -> list[str]:
+    """공통 과제(빌드 승인·평가 키트가 읽는 표시)에 싣는 칸 점검 — 빌드가 따로 내는 함정 관문 생략(nodes/starter/build.TRAPLESS_FLAG —
+    같은 사실이 두 문장·두 판단이 됐다)과 ⑥ 에서만 고칠 수 있는 표면 표시는 뺀다. ⑥·인터뷰 승인 화면(⑧)에는 그대로 둔다 (브랜치 리뷰 2·3)."""
+    return [
+        f
+        for f in flags
+        if f != FLAG_MATERIAL_CHECK + TRAPLESS_NOTE
+        and not f.startswith(FLAG_INCIDENT_CHECK + SURFACE_NOTE)
+    ]
 
 
 def content_flags(
