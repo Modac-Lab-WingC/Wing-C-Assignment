@@ -6,12 +6,15 @@
   `seeds[].id` 가 ID 인 표본의 `incident`. 공개 재료 목록 밖이라 지금까지 인터뷰 재료는 빌드 시험을 한 번도 거치지 않았다.
   기준 답안(known_incident_cases)은 뺀다 — 일반 경로(명세·계약·빌드)는 기준 답안을 보지 않는다 (운영도 회사 사례 등록 때 뺀다).
   연락처·링크가 든 재료는 멈춘다 (등록 규칙과 같게). 운영 DB 의 회사 사례는 공유 승인된 것만 넣는다 — 손 등록 사례는 가명화 전이다.
+- 기본은 평가 리포트 표본(가상 입력으로 만든 재료)만 받는다. 재료 파일 하나는 `--allow-incident-file` 을 줄 때만 받고 경고를 낸다 —
+  그 글은 명세·계약 LLM(외부 API)으로 가는데, 연락처·링크 검사는 이름·회사 같은 다른 개인정보를 보지 않는다 (#351 커밋 리뷰 4, 불변식 2).
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+import sys
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -79,11 +82,12 @@ def _report_sample(seeds: list[dict[str, Any]], sample: str | None, path: Path) 
 
 
 def load_material(
-    ref: str, sub: str, *, root: Path = ROOT
+    ref: str, sub: str, *, root: Path = ROOT, allow_file: bool = False
 ) -> tuple[PublicIncident, dict[str, Any]]:
     """`--incident-file PATH[#ID]` 의 재료와 리포트에 남길 출처 (경로·표본 id·재료 id·파일 sha256).
 
-    검사: PublicIncident 형식 · 회사 재료(co:… — 공개 재료는 --incident 로) · 기능형 재료(feature) 있음 · 공고 직군과 같음.
+    검사: 평가 리포트 표본이거나 allow_file(재료 파일 하나 — 경고) · PublicIncident 형식 · 회사 재료(co:… — 공개 재료는 --incident 로) ·
+    기능형 재료(feature) 있음 · 공고 직군과 같음.
     기준 답안(known_incident_cases)은 빼고 돌려준다. 경로는 레포 안이면 상대 경로, 밖이면(worktree 의 data/ 링크 등) 절대 경로."""
     path, sample = split_ref(ref)
     try:
@@ -94,10 +98,22 @@ def load_material(
         data = json.loads(raw)
     except ValueError as exc:  # JSON 아님·인코딩 오류
         raise SystemExit(f"재료 파일이 JSON 이 아님: {path}") from exc
-    if isinstance(data, dict) and isinstance(data.get("seeds"), list):
+    from_report = isinstance(data, dict) and isinstance(data.get("seeds"), list)
+    if from_report:
         data = _report_sample(data["seeds"], sample, path)
     elif sample is not None:
         raise SystemExit(f"#ID 는 평가 리포트에서 표본을 고를 때만 쓴다 — {path} 는 재료 파일 하나")
+    elif not allow_file:
+        raise SystemExit(
+            f"{path} 는 평가 리포트가 아님 — 재료 파일 하나는 --allow-incident-file 과 함께만 넣는다. 그 글은 외부 LLM 으로 가므로 "
+            "가명화된 재료(운영 DB 면 공유 승인된 사례)인지 먼저 확인"
+        )
+    else:
+        print(
+            f"경고: 평가 리포트 밖 재료 파일 {path} — 글이 명세·계약 LLM(외부 API)으로 간다. 연락처·링크만 검사하므로 "
+            "가명화된 재료(운영 DB 면 공유 승인된 사례)만 넣는다",
+            file=sys.stderr,
+        )
     try:
         inc = (
             PublicIncident.model_validate_json(data)
@@ -127,6 +143,9 @@ def load_material(
     shown, root = path.resolve(), root.resolve()
     record = {
         "path": str(shown.relative_to(root)) if shown.is_relative_to(root) else str(shown),
+        "kind": "report"
+        if from_report
+        else "file",  # file = --allow-incident-file 로 받은 재료 파일 하나
         "id": sample,
         "incident_id": inc.incident_id,
         "sha256": hashlib.sha256(raw).hexdigest(),

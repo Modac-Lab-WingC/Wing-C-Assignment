@@ -56,6 +56,7 @@ from task_spec.spec.incidents import (
     feature_incident,
     load_incidents,
     load_interfaces,
+    match_terms,
     pin_feature_incident,
     with_incident,
 )
@@ -136,8 +137,14 @@ async def main() -> None:
         "--incident-file",
         default=None,
         metavar="PATH[#ID]",
-        help="인터뷰가 만든 회사 재료(co:…) — PublicIncident JSON 하나 또는 재료 평가 리포트(eval/interview_task/run_eval.py "
-        "--save)#표본 id. 공고 직군의 기능형 재료로 고정한다 (--incident·--virtual-incident 와 함께 쓰지 않는다)",
+        help="인터뷰가 만든 회사 재료(co:…) — 재료 평가 리포트(eval/interview_task/run_eval.py --save)#표본 id, 또는 "
+        "--allow-incident-file 과 함께 PublicIncident JSON 하나. 공고 직군의 기능형 재료로 고정한다 "
+        "(--incident·--virtual-incident 와 함께 쓰지 않는다)",
+    )
+    ap.add_argument(
+        "--allow-incident-file",
+        action="store_true",
+        help="--incident-file 로 평가 리포트 밖 재료 파일 하나를 받는다 (경고) — 글이 외부 LLM 으로 가므로 가명화된 재료만",
     )
     ap.add_argument(
         "--trap-frame",
@@ -156,6 +163,8 @@ async def main() -> None:
         ap.error(
             "--incident-file 은 --incident·--virtual-incident 와 함께 쓰지 않는다 (재료는 하나)"
         )
+    if a.allow_incident_file and not a.incident_file:
+        ap.error("--allow-incident-file 은 --incident-file 과 함께 쓴다")
     pins = {k: int(v) for k, _, v in (x.partition("=") for x in a.pin)}
     reuse = Path(a.task_json).resolve() if a.task_json else None
 
@@ -203,7 +212,9 @@ async def main() -> None:
     if a.incident_file:
         # 인터뷰가 만든 회사 재료(co:…) — 공개 재료 목록 밖. 이 공고의 기능형 재료로 고정해 명세를 그것으로 만든다 (함정 틀이면 틀의 재료).
         # 재료 인터페이스·숨은 안내·손 구현은 공개 재료 id 에만 있어 이 재료에는 없다 — 운영 빌더와 같다
-        base, report["incident_file"] = load_material(a.incident_file, p.sub)
+        base, report["incident_file"] = load_material(
+            a.incident_file, p.sub, allow_file=a.allow_incident_file
+        )
         incidents = pin_feature_incident(with_incident(incidents, base), p.sub, base.incident_id)
     if a.virtual_incident == "session":
         # 템플릿이 요청당 DB 사용 세기 사유를 가지면(v7, #339) 그 사유로 — 아니면 예전 대기 시간 사유
@@ -336,7 +347,9 @@ async def main() -> None:
         guide=guide,
         # 함정 틀 검사 4 (#318) — 금지 저장 엔티티를 계약 입력에 알리고 생성 뒤 대조 (빌더 steps.contract 와 같게)
         forbidden_storage=frame.forbidden_storage if frame is not None else (),
-        check_terms=tuple(inc.hidden_terms),  # 운영과 같게 — 재료 원인 용어는 검사에만 (#332 T-F7)
+        check_terms=tuple(
+            match_terms(inc.hidden_terms)
+        ),  # 운영과 같게 — 재료 원인 용어는 검사에만 (#332 T-F7, #352 M2)
         avoid_terms=tuple(inc.avoid_terms),  # 운영과 같게 (#332 T-F6)
     )
     spent += _cost(res.provenance)
@@ -394,7 +407,7 @@ async def main() -> None:
         guide=guide,
         # 운영 빌드(builder/steps)와 같게 — 금지 저장 엔티티를 정적 검사에도 (설계 검사 #332 T-F2·T-F9)
         forbidden_storage=tuple(frame.forbidden_storage) if frame is not None else (),
-        check_terms=tuple(inc.hidden_terms),
+        check_terms=tuple(match_terms(inc.hidden_terms)),
     )
     built_out = await build_and_repair(
         b,
