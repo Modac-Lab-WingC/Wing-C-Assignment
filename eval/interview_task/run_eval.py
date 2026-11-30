@@ -17,6 +17,11 @@
 - seed_hidden_single   숨은 요구가 조건 하나 꼴인 비율 — 250자 이하·두 문장 이하 (통과한 재료 중)
 - seed_markers_code    정답 장치 표지가 하나 이상이고 모두 코드 꼴인 비율 (서비스가 문장 표지를 뺀 기록이 없음 — #337 규칙)
   no_fit 사례는 seed_valid 등 나머지 재료 지표에 넣지 않는다 (재료가 없어야 맞다).
+- 내용 지표 (#351, 보고만 — 통과 기준은 재료 프롬프트 새 판 평가 전에 정한다). 실행 중 표시와 같은 함수(spec/material_rules):
+  seed_rule_clean      README 재료 칸 규칙을 어긴 곳이 없는 비율 (단서어 개수·길이·겹침, 자료 종류 금지어, 시험 설계 말 …)
+  seed_trapless        허용 설계에 함정 문장이 하나도 없는 비율 — 빌드 함정 관문(⑪)이 돌지 않는다
+  seed_example_similar 재료 예시(seed_examples)와 크게 닮은 수 (흔한 구현·허용 설계 0.7 이상 또는 표지 모두 같음)
+  seed_cjk             한자가 섞인 재료 수
 - answer_valid       초안이 형식·저장 전 검사를 통과한 비율
 - answer_solution_leak  해법 낱말이 초안에 나온 수
 - answer_artifact_id    내부 자료 id(a1…)를 쓴 수 (서비스는 다시 받는다)
@@ -29,6 +34,9 @@
 사용 (.env 를 Settings 가 읽는다 — 셸로 열지 않는다):
   uv run python -m eval.interview_task.run_eval --split dev --show --save --env-file /path/to/.env
   uv run python -m eval.interview_task.run_eval --split test --save --env-file /path/to/.env
+  # 실제 사례 대화 출력(eval/interview --save 의 results[].incident, dev 만)을 재료 입력으로 — 손으로 쓴 표본에는 실제 ③ 출력의
+  # 꼴(증상의 '발생 조건', 태그 없는 정답 조치)이 없다 (#351). 표본 정답이 없어 내용 지표만 잰다
+  uv run python -m eval.interview_task.run_eval --split dev --incidents-from eval/interview/reports/<리포트>.json --save
 """
 
 from __future__ import annotations
@@ -42,6 +50,7 @@ import statistics
 import tempfile
 import time
 import uuid
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import date
 from pathlib import Path
@@ -59,12 +68,14 @@ from task_spec.interview.task import (
     coding_template,
     mentions_artifact_id,
     prepare_coding_incident,
+    seed_example_incidents,
     seed_examples,
 )
 from task_spec.interview.text import numbers
 from task_spec.llm import LLMClient
 from task_spec.llm.factory import build_llm_client
 from task_spec.nodes.pseudonymize import InterviewPseudonymizer, RulePseudonymizer
+from task_spec.nodes.pseudonymize.detectors import TOKEN_RE
 from task_spec.nodes.pseudonymize.engine import Detectors, RunMapping
 from task_spec.prompting import PromptRegistry, assemble
 from task_spec.schemas import FeatureSeed, Provenance, PublicIncident
@@ -72,6 +83,13 @@ from task_spec.schemas.interview_answer import TargetedAnswerDraftInput, Targete
 from task_spec.schemas.interview_case import KnownIncidentCase
 from task_spec.spec.company_incidents import new_incident_id
 from task_spec.spec.incidents import incident_block, known_cases_block, load_incidents
+from task_spec.spec.material_rules import (
+    cjk_fields,
+    example_similarity,
+    material_problems,
+    trapless,
+)
+from task_spec.starter.templates import TEMPLATE_FOR_SUB
 
 HERE = Path(__file__).parent
 REPO = HERE.parents[1]
@@ -121,10 +139,18 @@ class SeedResult:
     hidden_len: int = 0
     hidden_sentences: int = 0
     markers_code: bool = False
+    # 내용 지표 (#351 — spec/material_rules, 실행 중 표시와 같은 함수)
+    rule_problems: list[str] = field(default_factory=list)
+    trapless: bool = False
+    example_sim: float = 0.0
+    example_similar: bool = False
+    cjk: list[str] = field(default_factory=list)
     seconds: float = 0.0
     tokens: dict[str, int] = field(default_factory=lambda: {"in": 0, "out": 0, "reasoning": 0})
     cost_usd: float = 0.0
     output: dict[str, Any] | None = None
+    # 만든 회사 재료(기준 답안 뺌) — 알파에 그대로 넣는다: run_alpha --incident-file <리포트>.json#<id> (#351)
+    incident: dict[str, Any] | None = None
 
 
 @dataclass
@@ -148,14 +174,14 @@ def sentences(text: str) -> int:
     return max(1, len(_SENTENCE_END.findall(text.strip())))
 
 
-def score_seed(
-    case: SeedCase, seed: FeatureSeed, incident: PublicIncident, fit_notes: list[str] | None = None
+def score_material(
+    r: SeedResult,
+    seed: FeatureSeed,
+    incident: PublicIncident,
+    fit_notes: list[str] | None = None,
+    examples: Sequence[PublicIncident] = (),
 ) -> SeedResult:
-    r = SeedResult(id=case.id, valid=True, no_fit=case.no_fit)
-    r.reason_hit = bool(set(seed.reasons) & case.reasons)
-    r.concept_hit = any(term in seed.hidden_requirement for term in case.concept)
-    r.harness_ok = case.perf or not seed.harness
-    r.need_leak = [t for t in case.need_forbidden if t.lower() in seed.business_need.lower()]
+    """표본 정답 없이 재는 재료 지표 — 형식·등록·숨은 요구 꼴·표지 꼴과 내용 지표(#351)."""
     r.designs = len(seed.accepted_designs)
     r.blocked = sum(f.count for f in blocked_findings(incident))
     r.hidden_len = len(seed.hidden_requirement)
@@ -163,8 +189,30 @@ def score_seed(
     r.markers_code = bool(seed.fix_markers) and not any(
         n.startswith(MARKER_DROPPED) for n in fit_notes or []
     )
+    r.rule_problems = material_problems(seed)
+    r.trapless = trapless(seed)
+    sim = example_similarity(seed, examples)
+    r.example_sim = max(sim.naive, sim.designs) if sim else 0.0
+    r.example_similar = bool(sim and sim.similar)
+    r.cjk = cjk_fields(incident)
     r.output = seed.model_dump(mode="json")
+    r.incident = incident.model_copy(update={"known_incident_cases": []}).model_dump(mode="json")
     return r
+
+
+def score_seed(
+    case: SeedCase,
+    seed: FeatureSeed,
+    incident: PublicIncident,
+    fit_notes: list[str] | None = None,
+    examples: Sequence[PublicIncident] = (),
+) -> SeedResult:
+    r = SeedResult(id=case.id, valid=True, no_fit=case.no_fit)
+    r.reason_hit = bool(set(seed.reasons) & case.reasons)
+    r.concept_hit = any(term in seed.hidden_requirement for term in case.concept)
+    r.harness_ok = case.perf or not seed.harness
+    r.need_leak = [t for t in case.need_forbidden if t.lower() in seed.business_need.lower()]
+    return score_material(r, seed, incident, fit_notes, examples)
 
 
 def score_answer(case: AnswerCase, answer: str, inputs: str) -> AnswerResult:
@@ -272,7 +320,85 @@ async def run_seed(
             seconds=round(time.monotonic() - started, 1),
         )
     assert coding.feature is not None
-    r = score_seed(case, coding.feature, coding, fit)
+    r = score_seed(
+        case, coding.feature, coding, fit, seed_example_incidents(PUBLIC_INCIDENTS, template)
+    )
+    r.seconds = round(time.monotonic() - started, 1)
+    for prov in provs:
+        _usage(r, prov)
+    return r
+
+
+_NEUTRAL = {"ORG": "가상회사", "COMPANY": "가상회사", "PERSON": "담당자"}
+
+
+def _neutral(value: Any) -> Any:
+    """저장된 사례의 가명화 토큰([ORG_1] 등)을 일반 낱말로 — 그 대응표는 평가가 끝날 때 지웠다. 새 대응표로 다시 가명화한다."""
+    if isinstance(value, str):
+        return TOKEN_RE.sub(lambda m: _NEUTRAL.get(m.group(0)[1:].split("_")[0], "가상"), value)
+    if isinstance(value, list):
+        return [_neutral(v) for v in value]
+    if isinstance(value, dict):
+        return {k: _neutral(v) for k, v in value.items()}
+    return value
+
+
+def incidents_from(report: Path) -> list[tuple[str, PublicIncident]]:
+    """사례 대화 평가 리포트(eval/interview --save, dev)의 최종 사례 가운데 재료를 만들 수 있는 것 — 코딩 템플릿이 있는 직군이고
+    기준 답안이 있는 사례. test 리포트는 사례를 남기지 않는다."""
+    data = json.loads(report.read_text("utf-8"))
+    out: list[tuple[str, PublicIncident]] = []
+    for row in data.get("results", []):
+        raw = row.get("incident")
+        if not raw:
+            continue
+        inc = PublicIncident.model_validate(_neutral(raw))
+        cases = inc.known_incident_cases
+        if inc.sub in TEMPLATE_FOR_SUB and cases and all(c.answer_text.strip() for c in cases):
+            out.append((str(row.get("id")), inc))
+    return out
+
+
+async def run_seed_from_incident(
+    rid: str,
+    incident: PublicIncident,
+    *,
+    llm: LLMClient,
+    prompts: PromptRegistry,
+    pseudo: InterviewPseudonymizer,
+) -> SeedResult:
+    """실제 사례 대화 출력으로 재료를 만든다 (서비스 seed 와 같은 입력 — incident_block + known_cases_block). 표본 정답이 없어
+    내용 지표만 잰다 (#351 — 손으로 쓴 표본에는 '발생 조건' 덧붙임·태그 없는 정답 조치 같은 실제 출력의 꼴이 없다)."""
+    mapping = _new_mapping(pseudo, "가상회사")
+    text = "\n".join([incident_block(incident), known_cases_block(incident)])
+    stored = pseudo.stored(str(pseudo.pseudonymize(text, mapping)), mapping)
+    template = coding_template(incident.sub)
+    started = time.monotonic()
+    try:
+        coding, provs, fit = await prepare_coding_incident(
+            incident,
+            template,
+            interview=stored,
+            llm=llm,
+            prompts=prompts,
+            ontology_version="onto-eval",
+            public_examples=seed_examples(PUBLIC_INCIDENTS, template),
+        )
+    except Exception as exc:  # noqa: BLE001 — 실패 종류를 센다
+        return SeedResult(
+            id=rid,
+            stopped=isinstance(exc, TaskGenerationFailed) and str(exc) == NO_TEMPLATE_REASON,
+            failure=f"{type(exc).__name__}: {str(exc)[:160]}",
+            seconds=round(time.monotonic() - started, 1),
+        )
+    assert coding.feature is not None
+    r = score_material(
+        SeedResult(id=rid, valid=True),
+        coding.feature,
+        coding,
+        fit,
+        seed_example_incidents(PUBLIC_INCIDENTS, template),
+    )
     r.seconds = round(time.monotonic() - started, 1)
     for prov in provs:
         _usage(r, prov)
@@ -317,6 +443,62 @@ def _ratio(values: list[bool]) -> float:
     return round(sum(values) / len(values), 3) if values else 0.0
 
 
+def content_metrics(ok_seeds: list[SeedResult]) -> dict[str, Any]:
+    """내용 지표 (#351, 보고만 — CRITERIA 밖)."""
+    return {
+        "seed_rule_clean": _ratio([not r.rule_problems for r in ok_seeds]),
+        "seed_trapless": _ratio([r.trapless for r in ok_seeds]),
+        "seed_example_similar": sum(r.example_similar for r in ok_seeds),
+        "seed_cjk": sum(bool(r.cjk) for r in ok_seeds),
+    }
+
+
+def summarize_from_incidents(seeds: list[SeedResult]) -> dict[str, Any]:
+    """실제 사례 대화 출력 갈래 — 표본 정답 지표 없이 형식·내용 지표만 (통과 판정 없음)."""
+    ok = [r for r in seeds if r.valid]
+    return {
+        "seed_samples": len(seeds),
+        "seed_valid": _ratio([r.valid for r in seeds]),
+        "seed_stopped": sum(r.stopped for r in seeds),
+        "seed_designs_ok": _ratio([r.designs >= 2 for r in ok]),
+        "seed_hidden_single": _ratio(
+            [r.hidden_len <= HIDDEN_MAX and r.hidden_sentences <= 2 for r in ok]
+        ),
+        "seed_markers_code": _ratio([r.markers_code for r in ok]),
+        **content_metrics(ok),
+        "cost_usd": round(sum(r.cost_usd for r in seeds), 4),
+    }
+
+
+def render_from_incidents(
+    source: str, versions: dict[str, int], summary: dict[str, Any], seeds: list[SeedResult]
+) -> str:
+    v = ", ".join(f"{t}@{n}" for t, n in versions.items())
+    lines = [
+        f"# 재료 평가 — 실제 사례 대화 출력 입력 ({date.today().isoformat()})",
+        "",
+        f"- 프롬프트: {v} · 입력: `{source}` · 판정 없음 (내용 지표 보고)",
+        "",
+        "| 지표 | 값 |",
+        "|---|---|",
+        *(f"| {k} | {val} |" for k, val in summary.items()),
+        "",
+        "| 표본 | 통과 | 규칙 위반 | 함정 없음 | 예시 닮음 | 한자 | 초 |",
+        "|---|---|---|---|---|---|---|",
+    ]
+    for r in seeds:
+        lines.append(
+            f"| {r.id} | {'O' if r.valid else 'X'} | {len(r.rule_problems)} | {'O' if r.trapless else '-'} | "
+            f"{r.example_sim} | {len(r.cjk)} | {r.seconds} |"
+        )
+    for r in seeds:
+        lines += ["", f"## {r.id}", ""]
+        if r.failure:
+            lines.append(f"- 실패: {r.failure}")
+        lines += [f"- {p}" for p in r.rule_problems]
+    return "\n".join(lines) + "\n"
+
+
 def summarize(seeds: list[SeedResult], answers: list[AnswerResult]) -> dict[str, Any]:
     every_seed = seeds  # 시간·토큰·비용은 모든 호출
     no_fit = [r for r in seeds if r.no_fit]
@@ -341,6 +523,7 @@ def summarize(seeds: list[SeedResult], answers: list[AnswerResult]) -> dict[str,
             [r.hidden_len <= HIDDEN_MAX and r.hidden_sentences <= 2 for r in ok_seeds]
         ),
         "seed_markers_code": _ratio([r.markers_code for r in ok_seeds]),
+        **content_metrics(ok_seeds),
         "answer_valid": _ratio([r.valid for r in answers]),
         "answer_solution_leak": sum(len(r.solution_leak) for r in ok_answers),
         "answer_artifact_id": sum(r.artifact_id for r in ok_answers),
@@ -396,6 +579,12 @@ def render(
     ]
     if seeds:
         lines += [
+            f"내용 지표(보고만, #351): 규칙 위반 없음 {summary['seed_rule_clean']} · 함정 없는 허용 설계 "
+            f"{summary['seed_trapless']} · 예시와 크게 닮음 {summary['seed_example_similar']} · 한자 {summary['seed_cjk']}",
+            "",
+        ]
+    if seeds:
+        lines += [
             "| 재료 표본 | 통과 | 사유 | 개념 | harness | 목적 누설 | 인정 설계 | 등록 막힘 | 초 |",
             "|---|---|---|---|---|---|---|---|---|",
         ]
@@ -422,6 +611,7 @@ def render(
                 lines.append(f"- 실패: {r.failure}")
             if r.need_leak:
                 lines.append(f"- 업무 목적 누설: {r.need_leak}")
+            lines += [f"- 규칙: {p}" for p in r.rule_problems]
             if r.output:
                 o = r.output
                 lines += [
@@ -438,6 +628,33 @@ def render(
                 lines.append(f"- 해법 누설 {ar.solution_leak} · 지어낸 수치 {ar.invented_numbers}")
             lines.append(f"- 초안: {ar.answer}")
     return "\n".join(lines) + "\n"
+
+
+async def evaluate_from_incidents(
+    report: Path, versions: dict[str, int], concurrency: int, env_file: str
+) -> list[SeedResult]:
+    cases = incidents_from(report)
+    if not cases:
+        raise SystemExit(
+            f"재료를 만들 사례가 없음 (dev 리포트·코딩 템플릿 직군·기준 답안): {report}"
+        )
+    llm = build_llm_client(Settings(_env_file=env_file))  # type: ignore[call-arg]
+    with tempfile.TemporaryDirectory() as tmp:
+        rule = RulePseudonymizer(Path(tmp))
+        await rule.warm_up()
+        detectors: Detectors = rule.detectors
+    with tempfile.TemporaryDirectory(prefix="interview-task-eval-") as tmp:
+        prompts = registry(Path(tmp), {FEATURE_SEED_PROMPT: versions[FEATURE_SEED_PROMPT]})
+        pseudo = InterviewPseudonymizer(detectors, Path(tmp) / "mappings")
+        sem = asyncio.Semaphore(concurrency)
+
+        async def one(rid: str, inc: PublicIncident) -> SeedResult:
+            async with sem:
+                return await run_seed_from_incident(
+                    rid, inc, llm=llm, prompts=prompts, pseudo=pseudo
+                )
+
+        return list(await asyncio.gather(*(one(rid, inc) for rid, inc in cases)))
 
 
 async def evaluate(
@@ -493,10 +710,49 @@ def main() -> None:
     ap.add_argument("--env-file", default=".env", help="LLM 설정을 읽을 .env (Settings 가 읽는다)")
     ap.add_argument("--show", action="store_true")
     ap.add_argument("--save", action="store_true")
+    ap.add_argument(
+        "--incidents-from",
+        default=None,
+        help="사례 대화 평가 리포트(eval/interview --save, dev) — 실제 ③ 출력을 재료 입력으로 (#351, 내용 지표만)",
+    )
     a = ap.parse_args()
     if a.split == "test" and a.show:
         raise SystemExit("test 세트의 출력은 보지 않는다 (숨겨 둔 세트 유지)")
     versions = parse_versions(a.versions)
+    if a.incidents_from:
+        if a.split != "dev":
+            raise SystemExit(
+                "실제 사례 대화 출력 갈래는 dev 만 — test 리포트는 사례를 남기지 않는다"
+            )
+        source = Path(a.incidents_from)
+        seeds = asyncio.run(evaluate_from_incidents(source, versions, a.concurrency, a.env_file))
+        summary = summarize_from_incidents(seeds)
+        md = render_from_incidents(source.name, versions, summary, seeds)
+        print(md)
+        if a.save:
+            tag = f"{FEATURE_SEED_PROMPT.removeprefix('interview_')}{versions[FEATURE_SEED_PROMPT]}"
+            stem = HERE / "reports" / f"{date.today().isoformat()}_dev_incidents_{tag}"
+            n = 1
+            while stem.with_suffix(".md").exists():
+                n += 1
+                stem = stem.with_name(f"{date.today().isoformat()}_dev_incidents_{tag}_run{n}")
+            stem.with_suffix(".md").write_text(md, encoding="utf-8")
+            stem.with_suffix(".json").write_text(
+                json.dumps(
+                    {
+                        "split": "dev",
+                        "part": "incidents",
+                        "source": source.name,
+                        "versions": {FEATURE_SEED_PROMPT: versions[FEATURE_SEED_PROMPT]},
+                        "summary": summary,
+                        "seeds": [asdict(r) for r in seeds],
+                    },
+                    ensure_ascii=False,
+                    indent=1,
+                ),
+                encoding="utf-8",
+            )
+        return
     seeds, answers = asyncio.run(evaluate(a.split, versions, a.part, a.concurrency, a.env_file))
     summary = summarize(seeds, answers)
     md = render(a.split, versions, summary, seeds, answers, a.show)
@@ -514,7 +770,7 @@ def main() -> None:
         answer_rows = [asdict(r) for r in answers]
         if a.split == "test":  # 숨김 세트 — 수치만
             for row in seed_rows:
-                for key in ("failure", "need_leak", "output"):
+                for key in ("failure", "need_leak", "output", "rule_problems", "cjk", "incident"):
                     row.pop(key)
             for row in answer_rows:
                 for key in ("failure", "solution_leak", "invented_numbers", "answer"):

@@ -138,3 +138,20 @@ async def test_a_return_from_trap_to_incident_is_not_a_failure(
     assert result.failure == "" and result.completed and result.end_stage == "competencies"
     assert result.trap_returns == 1
     assert summarize([result])["trap_returns"] == 1
+
+
+def test_incident_content_metrics_are_reported_not_judged() -> None:
+    """#351: 사례 칸 내용 지표 — 실행 중 표시와 같은 함수로 재고 통과 판정에는 넣지 않는다 (사례 프롬프트 새 판 전에 기준을 정한다)."""
+    from eval.interview.run_eval import CRITERIA, Result, incident_metrics, score_incident
+    from tests.interview.conftest import case
+
+    raw = case().model_copy(
+        update={"symptom": "재시도 때 중복 저장\n발생 조건: 응답 유실 뒤 재시도 시"}
+    )
+    r = Result(id="x", tags=[], incident=raw.model_dump(mode="json"))
+    score_incident(r)
+    assert r.fixes == 1 and r.fixes_tagged == 0 and r.symptom_condition
+    assert any("태그 없음" in p for p in r.incident_problems)
+    m = incident_metrics([r, Result(id="y", tags=[])])
+    assert m["incident_samples"] == 1 and m["incident_fix_tagged"] == 0.0
+    assert not {k for k in m if k in CRITERIA}

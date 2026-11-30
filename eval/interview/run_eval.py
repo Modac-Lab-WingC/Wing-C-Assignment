@@ -11,6 +11,12 @@
 - unavailable_ratio LLM 단계 중 형식·근거·가명화 검사 실패(503) 비율 — 같은 단계를 2번까지 다시 보낸다
 - targeted          질문 낱말이 빠진 칸 하나를 가리킨 비율 (참고)
 - 지연·토큰·비용     저장된 provenance 기준 (실패한 호출은 빠진다 — 참고)
+- 사례 칸 내용 지표 (#351, 보고만 — 통과 기준은 사례 프롬프트 새 판 평가 전에 정한다). 실행 중 표시와 같은 함수(spec/material_rules):
+  incident_rule_clean        README 사례 칸 규칙을 어긴 곳이 없는 사례 비율 (정답 조치 태그·증상 속 원인 용어·원인 용어 꼴 …)
+  incident_fix_tagged        정답 조치 가운데 [복구]·[재발 방지]·[진단] 태그가 붙은 비율 (공개 사례 90/90)
+  incident_symptom_condition 증상 끝에 '발생 조건'이 덧붙은 사례 수 (공개 0/26) — 지금은 코드(interview/incident.py)가 늘 붙여
+                             표본 수와 같다. 붙이기를 고친 뒤(#351 순서 3) 0 이어야 한다
+  incident_cjk               한자가 섞인 사례 수
 
 통과 기준은 실행 전에 정했다 (CRITERIA, #263). dev 로 맞추고 test 는 사람이 정한 때 한 번만 — test 는 대화 내용을 보지 않는다.
 
@@ -96,6 +102,14 @@ class Result:
     tokens: dict[str, int] = field(default_factory=lambda: {"in": 0, "out": 0, "reasoning": 0})
     cost_usd: float = 0.0
     transcript: list[dict[str, str]] = field(default_factory=list)
+    # 끝난 상태의 사례 (확정본, 없으면 초안) — 사례 칸 내용 품질을 보려고 남긴다 (2026-11-30 인터뷰 품질 리뷰). test 는 다른 원문처럼 뺀다
+    incident: dict[str, Any] | None = None
+    # 사례 칸 내용 지표 (#351)
+    incident_problems: list[str] = field(default_factory=list)
+    fixes: int = 0
+    fixes_tagged: int = 0
+    symptom_condition: bool = False
+    incident_cjk: list[str] = field(default_factory=list)
 
 
 class Postings:
@@ -284,7 +298,26 @@ async def run_dialogue(
             for key in ("scope_messages", "incident_messages")
             for m in (view.get(key) or [])
         ]
+        r.incident = (
+            (view.get("incident_confirmed") or view.get("incident_draft")) if view else None
+        )
+        score_incident(r)
     return r
+
+
+def score_incident(r: Result) -> None:
+    """사례 칸 내용 지표 (#351, LLM 없음) — 실행 중 표시(spec/material_rules)와 같은 함수."""
+    if not r.incident:
+        return
+    from task_spec.schemas import PublicIncident
+    from task_spec.spec.material_rules import cjk_fields, incident_problems, untagged_fixes
+
+    inc = PublicIncident.model_validate(r.incident)
+    r.incident_problems = incident_problems(inc)
+    r.fixes = len(inc.accepted_fixes)
+    r.fixes_tagged = r.fixes - len(untagged_fixes(inc))
+    r.symptom_condition = "발생 조건:" in inc.symptom
+    r.incident_cjk = cjk_fields(inc)
 
 
 def _incident(view: dict[str, Any]) -> Any:
@@ -326,6 +359,23 @@ def _usage(r: Result, view: dict[str, Any] | None) -> None:
         r.cost_usd += float(p.get("cost_usd") or 0.0)
 
 
+def incident_metrics(results: list[Result]) -> dict[str, Any]:
+    """사례 칸 내용 지표 (#351, 보고만 — CRITERIA 밖)."""
+    have = [r for r in results if r.incident]
+    fixes = sum(r.fixes for r in have)
+    return {
+        "incident_samples": len(have),
+        "incident_rule_clean": round(sum(not r.incident_problems for r in have) / len(have), 3)
+        if have
+        else None,
+        "incident_fix_tagged": round(sum(r.fixes_tagged for r in have) / fixes, 3)
+        if fixes
+        else None,
+        "incident_symptom_condition": sum(r.symptom_condition for r in have),
+        "incident_cjk": sum(bool(r.incident_cjk) for r in have),
+    }
+
+
 def summarize(results: list[Result]) -> dict[str, Any]:
     n = len(results)
     steps = sum(r.llm_steps for r in results)
@@ -351,6 +401,7 @@ def summarize(results: list[Result]) -> dict[str, Any]:
         else None,
         "tokens": {k: sum(r.tokens[k] for r in results) for k in ("in", "out", "reasoning")},
         "cost_usd": round(sum(r.cost_usd for r in results), 4),
+        **incident_metrics(results),
     }
     verdicts = {}
     for key, (op, bound) in CRITERIA.items():
@@ -390,6 +441,10 @@ def render(
         "",
         f"참고: targeted {summary['targeted']} · 사례 대화 평균 {summary['incident_turns_mean']}턴 · 보충 질문 {summary['clarify_rounds']}번 · ④→③ 복귀 {summary['trap_returns']}번 · "
         f"LLM 단계 평균 {summary['step_seconds_mean']}초 (p90 {summary['step_seconds_p90']}초) · 토큰 {summary['tokens']} · 비용 ${summary['cost_usd']}",
+        "",
+        f"사례 칸 내용 지표(보고만, #351): 사례 {summary['incident_samples']}건 · 규칙 위반 없음 {summary['incident_rule_clean']} · "
+        f"정답 조치 태그 {summary['incident_fix_tagged']} · 증상 '발생 조건' 덧붙음 {summary['incident_symptom_condition']} · "
+        f"한자 {summary['incident_cjk']}",
         "",
         "| 표본 | 완성 | 끝 단계 | 대화 턴 | 재질문 | 유도 | 503 | 보충 질문 | 검증 |",
         "|---|---|---|---|---|---|---|---|---|",
@@ -478,7 +533,16 @@ def main() -> None:
         rows = [asdict(r) for r in results]
         if a.split == "test":
             for row in rows:
-                for key in ("transcript", "reasks", "leading", "issues", "failure"):
+                for key in (
+                    "transcript",
+                    "reasks",
+                    "leading",
+                    "issues",
+                    "failure",
+                    "incident",
+                    "incident_problems",
+                    "incident_cjk",
+                ):
                     row.pop(key)
         stem.with_suffix(".json").write_text(
             json.dumps(
