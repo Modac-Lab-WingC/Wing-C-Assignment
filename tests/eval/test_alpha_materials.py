@@ -87,15 +87,16 @@ def test_no_material_id_keeps_the_old_fallback(sid: str | None) -> None:
 def test_loads_a_plain_public_incident_json(tmp_path: Path) -> None:
     f = tmp_path / "material.json"
     f.write_text(company().model_dump_json(), "utf-8")
-    inc, ref = load_material(str(f), SUB)
+    inc, ref = load_material(str(f), SUB, allow_file=True)
     assert inc.incident_id == CO_ID and inc.feature == BASE.feature
     assert ref == {
         "path": str(f.resolve()),  # 레포 밖 파일은 절대 경로
+        "kind": "file",  # --allow-incident-file 로 받은 재료 파일 하나 (반박 검토 A2-F9)
         "id": None,
         "incident_id": CO_ID,
         "sha256": hashlib.sha256(f.read_bytes()).hexdigest(),
     }
-    _, inside = load_material(str(f), SUB, root=tmp_path)
+    _, inside = load_material(str(f), SUB, root=tmp_path, allow_file=True)
     assert inside["path"] == "material.json"  # 루트 안이면 상대 경로
 
 
@@ -103,7 +104,7 @@ def test_loads_a_report_sample_by_id(tmp_path: Path) -> None:
     f = report(tmp_path)
     inc, ref = load_material(f"{f}#seed-dev-02", SUB)
     assert inc.incident_id == CO_ID and inc.feature == BASE.feature
-    assert ref["id"] == "seed-dev-02" and ref["incident_id"] == CO_ID
+    assert ref["id"] == "seed-dev-02" and ref["incident_id"] == CO_ID and ref["kind"] == "report"
     assert ref["sha256"] == hashlib.sha256(f.read_bytes()).hexdigest()
 
 
@@ -120,19 +121,19 @@ def test_report_needs_an_existing_sample_with_a_material(tmp_path: Path) -> None
 def test_sub_mismatch_stops(tmp_path: Path) -> None:
     f = write(tmp_path / "material.json", company().model_dump(mode="json"))
     with pytest.raises(SystemExit, match="직군"):
-        load_material(str(f), "sw.frontend")
+        load_material(str(f), "sw.frontend", allow_file=True)
 
 
 def test_refuses_public_featureless_and_invalid_materials(tmp_path: Path) -> None:
     pub = write(tmp_path / "pub.json", BASE.model_dump(mode="json"))
     with pytest.raises(SystemExit, match="--incident"):
-        load_material(str(pub), SUB)
+        load_material(str(pub), SUB, allow_file=True)
     bare = write(tmp_path / "bare.json", company(feature=None).model_dump(mode="json"))
     with pytest.raises(SystemExit, match="feature"):
-        load_material(str(bare), SUB)
+        load_material(str(bare), SUB, allow_file=True)
     broken = write(tmp_path / "broken.json", {"incident_id": CO_ID})
     with pytest.raises(SystemExit, match="PublicIncident"):
-        load_material(str(broken), SUB)
+        load_material(str(broken), SUB, allow_file=True)
     one = write(tmp_path / "one.json", company().model_dump(mode="json"))
     with pytest.raises(SystemExit, match="#ID"):
         load_material(f"{one}#seed-dev-02", SUB)
@@ -148,7 +149,7 @@ def test_known_answers_are_dropped(tmp_path: Path) -> None:
     f = tmp_path / "material.json"
     f.write_text(company(known_incident_cases=[case]).model_dump_json(), "utf-8")
     assert ANSWER in f.read_text("utf-8")
-    inc, _ = load_material(str(f), SUB)
+    inc, _ = load_material(str(f), SUB, allow_file=True)
     assert inc.known_incident_cases == []
     assert ANSWER not in inc.model_dump_json()
 
@@ -156,7 +157,7 @@ def test_known_answers_are_dropped(tmp_path: Path) -> None:
 def test_pinned_material_is_what_the_spec_builder_picks(tmp_path: Path) -> None:
     # run_alpha 의 연결 — 카탈로그에 넣고 공고 직군에 고정하면 명세(build_common → feature_incident)가 그 재료로 만든다
     f = write(tmp_path / "material.json", company().model_dump(mode="json"))
-    inc, _ = load_material(str(f), SUB)
+    inc, _ = load_material(str(f), SUB, allow_file=True)
     catalog = pin_feature_incident(with_incident(PUBLIC, inc), SUB, inc.incident_id)
     for posting in ("autoever_1_both#001", "kakaobank_2026#005"):
         picked = feature_incident(catalog, SUB, posting)
@@ -176,5 +177,22 @@ def test_material_with_contacts_is_refused(tmp_path) -> None:  # type: ignore[no
     path = tmp_path / "m.json"
     path.write_text(leaky.model_dump_json(), "utf-8")
     with pytest.raises(SystemExit) as err:
-        load_material(str(path), inc.sub, root=tmp_path)
+        load_material(str(path), inc.sub, root=tmp_path, allow_file=True)
     assert "연락처" in str(err.value)
+
+
+def test_plain_material_file_needs_the_explicit_option(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """#351 커밋 리뷰 4 (불변식 2): 기본은 평가 리포트 표본(가상 입력으로 만든 재료)만 — 재료 파일 하나는 글이 외부 LLM 으로 가는데
+    연락처·링크 검사는 이름·회사를 보지 않는다. --allow-incident-file(allow_file) 로만 받고 경고를 낸다."""
+    f = write(tmp_path / "material.json", company().model_dump(mode="json"))
+    with pytest.raises(SystemExit, match="--allow-incident-file"):
+        load_material(str(f), SUB)
+    assert capsys.readouterr().err == ""
+    inc, _ = load_material(str(f), SUB, allow_file=True)
+    assert inc.incident_id == CO_ID
+    assert "경고: 평가 리포트 밖 재료 파일" in capsys.readouterr().err
+    # 평가 리포트 표본은 옵션 없이 받고 경고도 없다
+    load_material(f"{report(tmp_path)}#seed-dev-02", SUB)
+    assert capsys.readouterr().err == ""
