@@ -1,0 +1,313 @@
+"""재료·사례 칸의 내용 규칙 (결정적, LLM 없음) — incidents/public_v1/README.md 의 칸 규칙을 한 곳에서 판정한다 (#351).
+
+같은 함수를 공개 재료 파일 테스트(tests/spec/test_feature_seed.py)·인터뷰 재료 맞춤과 사례 점검(interview)·공유 대기(graph/incident_share)·
+평가(eval/interview_task, eval/interview)가 쓴다 — 기준이 하나다. 막지 않는다: 어긴 곳을 문장으로 돌려주고 부르는 쪽이 검토 표시로 쓴다.
+문장에는 칸 이름·낱말 목록의 낱말만 싣는다 (가명화한 글 — 로그에는 쓰지 않는다).
+
+2026-11-30 인터뷰 품질 리뷰: 인터뷰 재료는 단서어 2개·긴 구절(공개 4~14개·최장 9자), 자료 종류·운영 조건에 숨은 테스트 절차(공개 0/24),
+정답 조치 태그 0/8(공개 90/90), 증상 속 원인 용어(운영 3/4·공개 0/26) — 공개 재료 테스트만 이 규칙을 지켜 실행 중에는 아무도 몰랐다.
+"""
+
+from __future__ import annotations
+
+import difflib
+import re
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
+from typing import Any
+
+from task_spec.schemas import FeatureSeed, PublicIncident
+from task_spec.spec.draft import _phrase
+from task_spec.spec.feature import _in_text, _term_rx
+from task_spec.starter.traps import design_trap
+
+MIN_TRIGGER_TERMS = 3  # README feature 블록 — 운영 조건 표현과 흔한 바꿔 쓰기 (공개 재료 4~14개)
+# 단서어 한 개의 띄어쓰기 뺀 글자 상한 — 명세 검사는 단서어 전체를 부분 문자열로 대조해 긴 구절은 자기 운영 조건 문장에도 걸리지
+# 않는다 (인터뷰 2/25 대 공개 82/182). 공개 재료 최장 9자
+MAX_TRIGGER_TERM_CHARS = 12
+MAX_HIDDEN_TERM_WORDS = 2  # 원인 용어는 개념어 — 공개 사례 최장 두 낱말('partial failure'), 인터뷰 '마지막 요청의 응답만 반영' 같은 구절은 바꿔 쓰면 못 잡는다
+FIX_TAGS = ("[복구]", "[재발 방지]", "[진단]")  # README accepted_fixes 형식 — 공개 사례 90/90
+# 운영 상황·자료 칸에 쓰지 않는 시험 설계 말 — 인터뷰 v2 10/12, 공개 0/24. 생성 모델이 자료 종류 이름을 자료 제목으로 쓴다.
+# '테스트'·'주입' 낱말 하나로는 걸지 않는다 — '배포 후 부하 테스트 결과'·'의존성 주입 설정' 은 정당한 자료 이름이다 (반박 검토 8)
+_TEST_TALK = re.compile(
+    r"하네스|공개\s*테스트|숨은\s*테스트|(오류|실패|장애|지연)\s*(를|을)?\s*주입"
+    r"|주입(해|하여|하고|한다|한\s)|테스트(는|가|에서|를)\s"
+    r"|두\s*번\s*실행|실행한\s*뒤|보낸\s*뒤|넣은\s*뒤"  # 숨은 테스트 절차 (자료 종류 8/12 — 반박 검토 FC2 규칙)
+)
+_TEST_FIELDS = ("trigger", "discoverable_by", "stage2_evidence", "stage2_symptom")
+_CJK = re.compile(
+    r"[㐀-䶿一-鿿豈-﫿]"
+)  # 한자 — 한국어 출력에 섞인 중국어 낱말 (운영 인터뷰 사례 2/4)
+# 한자 점검에서 보지 않는 칸 — 출처 칸과 기준 답안(known_incident_cases — 등록 때 지운다)
+_NOT_READ = frozenset(
+    {"incident_id", "url", "org", "published", "source_lang", "templates", "known_incident_cases"}
+)
+_TERM_LISTS = ("leak_terms", "stage2_cause_terms", "trigger_terms")
+# 예시와 닮음 표시 — 예시를 옮긴 출력(같은 주제 표본 v2) 흔한 구현 0.75~1.00, 옮기지 않은 출력(같은 표본 v1·예시 없음) 0.20~0.44,
+# 예시에 없는 주제 대조군 0.27~0.46. 주제만 같은 정상 재료는 옮기지 않은 쪽 범위다
+SIMILAR = 0.7
+TRAPLESS_NOTE = "허용 설계 조건에 함정 문장 없음 — 빌드 숨은 테스트 함정 관문(⑪) 생략 (README `— 조건: … — 함정: …`)"
+
+
+def _clip(items: Iterable[str], limit: int = 3, *, quote: bool = True) -> str:
+    """걸린 낱말 몇 개 — quote=False 면 개수만 (사례 본문을 싣지 않는 곳: 공유 대기 내용은 체크포인트에 남고, 손 등록 사례는 가명화 전)."""
+    seen = list(dict.fromkeys(items))
+    if not quote:
+        return f"{len(seen)}개"
+    shown = ", ".join(f"'{s[:40]}'" for s in seen[:limit])
+    return shown + (f" 외 {len(seen) - limit}개" if len(seen) > limit else "")
+
+
+def _no_space(text: str) -> str:
+    return re.sub(r"\s+", "", text)
+
+
+# ---------------------------------------------------------------- 기능형 재료 (feature 블록)
+def long_trigger_terms(seed: FeatureSeed) -> list[str]:
+    return [t for t in seed.trigger_terms if len(_no_space(t)) > MAX_TRIGGER_TERM_CHARS]
+
+
+def harness_talk_fields(seed: FeatureSeed) -> list[str]:
+    """시험 설계 말(하네스·공개/숨은 테스트·주입)이 든 운영 상황·자료 칸 이름."""
+    hit: list[str] = []
+    for name in _TEST_FIELDS:
+        value = getattr(seed, name)
+        texts = value if isinstance(value, list) else [value]
+        if any(_TEST_TALK.search(t) for t in texts):
+            hit.append(name)
+    return hit
+
+
+def kind_leaks(seed: FeatureSeed) -> list[str]:
+    """금지어·2단계 원인 개념을 품은 자료 종류 이름 — 생성 모델이 이름을 자료 제목으로 그대로 써 늘 재요청에 걸린다."""
+    terms = [*seed.leak_terms, *seed.stage2_cause_terms]
+    return [
+        kind
+        for kind in [*seed.discoverable_by, *seed.stage2_evidence]
+        if [t for t in terms if t and _term_rx(t).search(kind)]
+    ]
+
+
+def visible_leaks(seed: FeatureSeed) -> list[str]:
+    """업무 요구(1단계 상황)·2단계 증상에 나온 금지어·2단계 원인 개념."""
+    visible = (seed.business_need + seed.stage2_symptom).lower()
+    return [t for t in [*seed.leak_terms, *seed.stage2_cause_terms] if t and t.lower() in visible]
+
+
+def material_problems(seed: FeatureSeed, *, quote: bool = True) -> list[str]:
+    """기능형 재료 칸이 README 규칙을 어긴 곳 (문장). 공개 재료는 모두 [] 여야 한다 (tests/spec/test_feature_seed.py)."""
+    problems: list[str] = []
+    if len(seed.trigger_terms) < MIN_TRIGGER_TERMS:
+        problems.append(
+            f"단서어(trigger_terms) {len(seed.trigger_terms)}개 — {MIN_TRIGGER_TERMS}개 이상 필요 "
+            "(운영 조건 표현과 흔한 바꿔 쓰기)"
+        )
+    if long := long_trigger_terms(seed):
+        problems.append(
+            f"단서어가 긴 구절 (띄어쓰기 제외 {MAX_TRIGGER_TERM_CHARS}자 초과) — {_clip(long, quote=quote)}. "
+            "명세 검사가 단서어 전체를 대조해 바꿔 쓴 상황 글을 검출하지 못함"
+        )
+    if both := sorted(set(seed.trigger_terms) & set(seed.leak_terms)):
+        problems.append(f"단서어와 금지어에 같은 말 — {_clip(both, quote=quote)}")
+    if shown := [t for t in seed.trigger_terms if _in_text(t, seed.business_need)]:
+        problems.append(f"업무 요구에 나온 단서어 — {_clip(shown, quote=quote)}")
+    if leaks := visible_leaks(seed):
+        problems.append(
+            f"업무 요구·2단계 증상에 금지어·2단계 원인 개념 포함 — {_clip(leaks, quote=quote)}"
+        )
+    if kinds := kind_leaks(seed):
+        problems.append(
+            f"자료 종류 이름에 금지어·2단계 원인 개념 포함 — {_clip(kinds, quote=quote)}"
+        )
+    if fields := harness_talk_fields(seed):
+        problems.append(
+            f"운영 상황·자료 칸에 시험 설계 말(하네스·테스트·주입) 포함 — {', '.join(fields)}. "
+            "운영 조건은 운영 상황, 자료 종류는 자료 이름만 기재"
+        )
+    return problems
+
+
+def trapless(seed: FeatureSeed) -> bool:
+    """허용 설계 어디에도 함정 문장이 없다 — 빌드의 숨은 테스트 함정 관문(⑪)이 돌지 않는다 (nodes/starter/build._trap_gate).
+    README 는 함정을 '해당할 때만' 적게 해 규칙 위반은 아니다 (공개 재료 4건도 없음) — 표시·지표로만 쓴다."""
+    return not any(design_trap(d) for d in seed.accepted_designs)
+
+
+# ---------------------------------------------------------------- 사례 칸
+def untagged_fixes(incident: PublicIncident) -> list[str]:
+    return [f for f in incident.accepted_fixes if not f.startswith(FIX_TAGS)]
+
+
+def symptom_hidden_terms(incident: PublicIncident) -> list[str]:
+    """증상('겉 증상'으로 생성 입력에 감)에 나온 원인 용어 — 명세 검사와 같은 대조(spec/draft._phrase)."""
+    return [t for t in incident.hidden_terms if t and _phrase(t).search(incident.symptom)]
+
+
+def truncated_english_terms(incident: PublicIncident) -> list[str]:
+    """잘린 영문 어간 (설계 검사 #332 T-F7) — 낱말 대조는 영문을 단어 경계로 본다. 재료 글(낱말 목록 밖)에 그 말로 시작하는 더 긴
+    영문 낱말이 있는데 그 말 자체는 한 번도 낱말로 나오지 않으면 'idempot' 처럼 잘린 어간이라 아무것도 막지 못한다."""
+    data = incident.model_dump(mode="json")
+    feature = data.get("feature") or {}
+    terms = [*data.get("hidden_terms", []), *(t for k in _TERM_LISTS for t in feature.get(k, []))]
+    data.pop("hidden_terms", None)
+    for k in _TERM_LISTS:
+        feature.pop(k, None)
+    # 칸 값만 재료 글로 본다 — 칸 이름(reasons·hidden_requirement·templates)을 글로 읽어 'reason'·'require' 를 잘린 낱말로 봤다 (반박 검토 8)
+    words = set(re.findall(r"[a-z]+", " ".join(_strings(data)).lower()))
+    out: list[str] = []
+    for term in dict.fromkeys(terms):
+        if not re.fullmatch(r"[A-Za-z]+", term):
+            continue
+        low = term.lower()
+        if low not in words and any(w != low and w.startswith(low) for w in words):
+            out.append(term)
+    return out
+
+
+def _strings(value: Any) -> list[str]:
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, list):
+        return [s for v in value for s in _strings(v)]
+    if isinstance(value, dict):
+        return [s for v in value.values() for s in _strings(v)]
+    return []
+
+
+def incident_problems(
+    incident: PublicIncident, *, quote: bool = True, fix_tags: bool = True
+) -> list[str]:
+    """사례 칸이 README 규칙을 어긴 곳 (문장). 공개 사례는 모두 [] 여야 한다. 기능형 재료 규칙은 material_problems.
+    fix_tags=False: 정답 조치 태그 형식은 보지 않는다 — 사례 프롬프트(v4)가 형식을 묻지 않아 모든 인터뷰 사례에 붙는 표시라, 사례
+    프롬프트 새 판(#351 순서 3) 전까지 실행 중 표시에서는 끈다 (반박 검토 8). 평가·공개 사례 테스트는 본다."""
+    problems: list[str] = []
+    if fix_tags and (untagged := untagged_fixes(incident)):
+        problems.append(
+            f"정답 조치 {len(untagged)}개에 태그 없음 — README 형식 "
+            "'[복구]·[재발 방지]·[진단] 조치 — 조건: … — 함정: …'"
+        )
+    if slashed := [f for f in incident.accepted_fixes if " / " in f]:
+        problems.append(
+            f"정답 조치 {len(slashed)}개에 ' / ' 포함 — 생성 입력에서 항목 구분이 무너짐"
+        )
+    if hidden := symptom_hidden_terms(incident):
+        problems.append(f"증상에 원인 용어(hidden_terms) 포함 — {_clip(hidden, quote=quote)}")
+    if bracket := [t for t in incident.hidden_terms if "(" in t or ")" in t]:
+        problems.append(
+            f"원인 용어에 괄호 꼴 — {_clip(bracket, quote=quote)}. 괄호째로만 대조함 — 낱말을 나눠 기재"
+        )
+    if phrase := [t for t in incident.hidden_terms if len(t.split()) > MAX_HIDDEN_TERM_WORDS]:
+        problems.append(
+            f"원인 용어가 긴 구절 — {_clip(phrase, quote=quote)}. 바꿔 쓴 표현을 검출하지 못함 — 개념어로 기재"
+        )
+    if stems := truncated_english_terms(incident):
+        problems.append(
+            f"잘린 영문 낱말 — {_clip(stems, quote=quote)}. 온전한 낱말(활용형 포함)로 기재"
+        )
+    return problems
+
+
+def cjk_fields(incident: PublicIncident) -> list[str]:
+    """사람이 읽는 칸 가운데 한자가 섞인 칸 이름 (feature 칸은 'feature.trigger' 꼴)."""
+    out: list[str] = []
+
+    def walk(value: Any, path: str) -> None:
+        if isinstance(value, str):
+            if _CJK.search(value):
+                out.append(path)
+        elif isinstance(value, list):
+            for item in value:
+                walk(item, path)
+        elif isinstance(value, dict):
+            for key, item in value.items():
+                if key not in _NOT_READ:
+                    walk(item, f"{path}.{key}" if path else key)
+
+    walk(incident.model_dump(mode="json"), "")
+    return list(dict.fromkeys(out))
+
+
+# ---------------------------------------------------------------- 공개 예시와 닮음 (interview.task.seed_examples)
+@dataclass(frozen=True)
+class ExampleSimilarity:
+    example_id: str
+    naive: float
+    designs: float
+    markers_same: int
+    markers: int
+
+    @property
+    def similar(self) -> bool:
+        copied_markers = self.markers >= 2 and self.markers_same == self.markers
+        return self.naive >= SIMILAR or self.designs >= SIMILAR or copied_markers
+
+
+def _ratio(a: str, b: str) -> float:
+    return round(difflib.SequenceMatcher(None, a, b).ratio(), 2) if a and b else 0.0
+
+
+def example_similarity(
+    seed: FeatureSeed, examples: Sequence[PublicIncident]
+) -> ExampleSimilarity | None:
+    """재료가 가장 닮은 예시 (흔한 구현·허용 설계 글 닮음, 표지 일치). 예시가 없으면 None."""
+    best: ExampleSimilarity | None = None
+    for ex in examples:
+        f = ex.feature
+        if f is None:
+            continue
+        same = len(set(seed.fix_markers) & set(f.fix_markers))
+        sim = ExampleSimilarity(
+            example_id=ex.incident_id,
+            naive=_ratio(seed.naive_impl, f.naive_impl),
+            designs=_ratio("\n".join(seed.accepted_designs), "\n".join(f.accepted_designs)),
+            markers_same=same,
+            markers=len(seed.fix_markers),
+        )
+        if best is None or max(sim.naive, sim.designs) > max(best.naive, best.designs):
+            best = sim
+    return best
+
+
+def similarity_note(sim: ExampleSimilarity | None) -> str | None:
+    if sim is None or not sim.similar:
+        return None
+    return (
+        f"공개 예시 {sim.example_id} 와 크게 닮음 — 흔한 구현 {sim.naive:.2f} · 허용 설계 {sim.designs:.2f} · "
+        f"표지 {sim.markers_same}/{sim.markers} 일치. 회사 사례 대신 예시 내용을 옮겼는지 확인"
+    )
+
+
+# ---------------------------------------------------------------- 묶음 (검토 표시)
+FLAG_MATERIAL_CHECK = "재료 점검: "
+FLAG_INCIDENT_CHECK = "사례 점검: "
+
+
+def content_flags(
+    incident: PublicIncident,
+    *,
+    material: bool = True,
+    examples: Sequence[PublicIncident] = (),
+    quote: bool = True,
+    fix_tags: bool = False,
+) -> list[str]:
+    """회사 사례(인터뷰·재사용·공유 대기)의 검토 표시 — 사례 칸 규칙·기능형 재료 규칙·함정 관문·한자·예시 닮음. 막지 않는다.
+    material=False: 기능형 재료 칸(사례 대화 출력에 섞인 쓰지 않는 칸 포함)은 보지 않는다.
+    quote=False: 걸린 낱말 대신 개수만 (공유 대기 — 대기 내용에 사례 본문을 싣지 않는다).
+    fix_tags: 정답 조치 태그 형식 — 기본은 끔 (incident_problems 설명)."""
+    f = incident.feature
+    if not material:
+        incident = incident.model_copy(update={"feature": None})
+    flags = [
+        FLAG_INCIDENT_CHECK + p for p in incident_problems(incident, quote=quote, fix_tags=fix_tags)
+    ]
+    if material and f is not None:
+        flags += [FLAG_MATERIAL_CHECK + p for p in material_problems(f, quote=quote)]
+        if trapless(f):
+            flags.append(FLAG_MATERIAL_CHECK + TRAPLESS_NOTE)
+        if note := similarity_note(example_similarity(f, examples)):
+            flags.append(FLAG_MATERIAL_CHECK + note)
+    if cjk := cjk_fields(incident):
+        flags.append(
+            f"{FLAG_INCIDENT_CHECK}한자 포함 — {', '.join(cjk[:4])}. 중국어 낱말 — 한국어로 수정"
+        )
+    return flags
