@@ -421,6 +421,22 @@ def test_seed_examples_are_public_materials_of_the_same_template() -> None:
     assert seed_examples({}, template) == "(없음)"
 
 
+def test_seed_examples_fall_back_to_reason_only_materials() -> None:
+    """#352 M8: 정답 장치 표지까지 적은 공개 재료가 없는 템플릿(데이터 — 공개 재료 1건, 표지 없음)은 사유만 적은 재료를 예시로.
+    예시가 0건이라 '(없음)'이 갔다. 표지까지 적은 재료가 있는 템플릿은 그대로 그 재료만."""
+    import json
+
+    from task_spec.interview.task import seed_examples
+    from task_spec.starter.templates import load_template
+
+    incidents = load_incidents(REPO / "incidents" / "public_v1")
+    data = json.loads(seed_examples(incidents, load_template("data/python-duckdb")))
+    assert [e["incident_id"] for e in data] == ["pub:data.eng:batch-rerun-late-partial"]
+    assert data[0]["reasons"] and data[0]["fix_markers"] == []
+    frontend = json.loads(seed_examples(incidents, coding_template("sw.frontend")))
+    assert all(e["fix_markers"] for e in frontend)
+
+
 async def test_v2_feature_seed_prompt_carries_public_examples(task_session) -> None:
     """v2 (#338) 만 예시 칸을 받는다 — 서비스가 공개 사례 카탈로그에서 고른 예시가 재료 생성 입력에 실린다."""
     session, _, _ = task_session
@@ -684,6 +700,28 @@ def test_leak_check_covers_every_visible_text_but_not_grading_fields() -> None:
     )
 
 
+def test_cjk_in_visible_text_is_flagged_and_recomputed() -> None:
+    """#352 M12: 지원자에게 보이는 글(짚은 질문의 답 포함)의 한자 — 칸 경로만 싣고, 글을 고치면 다시 계산해 빠진다. 숨은 칸은 보지 않는다."""
+    from task_spec.interview.task import FLAG_CJK_VISIBLE, cjk_flags
+
+    task = fake_task(PROFILE, "t", scenario="가상 배송 服务 요청")
+    [flag] = cjk_flags(task)
+    assert flag.startswith(FLAG_CJK_VISIBLE) and "scenario" in flag and "服务" not in flag
+    assert (
+        cjk_flags(task.model_copy(update={"scenario": "가상 배송", "invariant": "库存 규칙"})) == []
+    )
+    clean = task.model_copy(update={"scenario": "가상 배송 요청"})
+    flags = with_content_flags(["다른 표시", flag], clean, known_incident())
+    assert flags == ["다른 표시"]
+    answered = [
+        TargetedQuestion(
+            question_id="q1", question="가?", hidden_condition="나", answer="确认 범위"
+        )
+    ]
+    [shown] = cjk_flags(clean, answered)
+    assert "targeted_questions[q1].answer" in shown
+
+
 def test_tokens_left_in_visible_text_are_flagged() -> None:
     task = fake_task(PROFILE, "t", scenario="[ORG_1] 의 배송 서비스")
     [flag] = token_flags(task)
@@ -869,6 +907,16 @@ async def test_targeted_answer_draft_retries_on_artifact_ids_and_copied_answers(
     )
     second = await session.post("answers/q1/draft", question=question)
     assert second.json()["answer"] == "요청 기록으로 확인합니다"
+    # #352 M12: 한자가 섞인 초안은 한 번 더 받는다
+    session.backend.push(draft("저장 结果 자료로 확인합니다"), draft("저장 결과 자료로 확인합니다"))
+    third = await session.post("answers/q1/draft", question=question)
+    assert third.json()["answer"] == "저장 결과 자료로 확인합니다"
+    # 질문에 있던 한자를 옮긴 것은 받는다 — 두 번 모두 막혀 원인 없는 503 이 되지 않게 (반박 검토 A1-4)
+    session.backend.push(draft("갱신(更新) 결과 자료로 확인합니다"))
+    echoed = await session.post(
+        "answers/q1/draft", question="갱신(更新) 결과를 꼭 확인해야 하나요?"
+    )
+    assert echoed.json()["answer"] == "갱신(更新) 결과 자료로 확인합니다"
     session.backend.push(draft(ANSWER_LINE), draft(f"다시 말해 {ANSWER_LINE}"))
     failed = await session.post("answers/q1/draft", question=question)
     assert failed.status_code == 503 and failed.json()["error"]["code"] == "service_unavailable"
@@ -1480,7 +1528,7 @@ async def test_material_content_checks_reach_the_review_flags(task_session) -> N
     """#351 (반박 검토 7a): 인터뷰 재료의 칸 내용 점검(README 규칙·함정 관문)이 과제 검토 표시까지 간다 — 막지 않는다."""
     from task_spec.spec.material_rules import FLAG_MATERIAL_CHECK, TRAPLESS_NOTE
 
-    session, _, _ = task_session
+    session, _, common = task_session
     await confirmed(session)
     assert (await session.post("competencies", competency_ids=SELECTED)).status_code == 200
     thin = feature_seed_output(
@@ -1498,6 +1546,11 @@ async def test_material_content_checks_reach_the_review_flags(task_session) -> N
     )
     assert any(f.startswith(FLAG_MATERIAL_CHECK + "단서어가 긴 구절") for f in flags), flags
     assert FLAG_MATERIAL_CHECK + TRAPLESS_NOTE in flags
+    # #352 M11: 저장하는 공통 과제에도 실린다 — 빌드 승인 화면·평가 키트가 읽는 표시
+    [row] = common.rows
+    saved = row["task"].review_flags
+    assert FLAG_MATERIAL_CHECK + TRAPLESS_NOTE in saved
+    assert len(flags) == len(set(flags))  # 승인 화면 표시는 겹치지 않는다
 
 
 def test_reason_text_that_is_not_a_code_is_not_matched() -> None:
@@ -1510,3 +1563,71 @@ def test_reason_text_that_is_not_a_code_is_not_matched() -> None:
         seed = FeatureSeed.model_validate_json(feature_seed_output(reasons=[text]))
         with pytest.raises(OutputRejected):
             fit_seed_to_template(seed, manifest)
+
+
+async def test_seed_examples_are_recorded_in_provenance(task_session) -> None:
+    """#352 M20 (불변식 8): 재료 생성 입력에 보인 공개 재료 예시 id 를 seed provenance 의 fewshot_ids 에 남긴다."""
+    session, _, _ = task_session
+    session.service.public_incidents = load_incidents(REPO / "incidents" / "public_v1")
+    await confirmed(session)
+    assert (await session.post("competencies", competency_ids=SELECTED)).status_code == 200
+    session.backend.push(Completion(feature_seed_output()))
+    response = await session.generate(competency_ids=SELECTED)
+    assert response.status_code == 200, response.text
+    provs = response.json()["spec"]["generation_provenance"]
+    seed = next(p for p in provs if p["prompt"].startswith("interview_feature_seed@"))
+    assert seed["fewshot_ids"] and all(i.startswith("pub:sw.backend:") for i in seed["fewshot_ids"])
+
+
+def test_number_source_includes_posting_lines_and_team_context() -> None:
+    """#352 M16: ⑤ 검증도 ③·⑤ 초안과 같은 수치 원문 — 담당자 진술 + 공고 줄 + 팀 맥락 값."""
+    from task_spec.interview.answers import number_source
+    from task_spec.schemas.interview_state import InterviewState, PostingContext, TeamContext
+
+    state = InterviewState(
+        stage="success_interview",
+        company="가상회사",
+        title="가상",
+        posting_id="prov-0123456789ab",
+        posting_context=PostingContext(
+            posting_id="prov-0123456789ab", sub="sw.backend", ontology_version="onto-test"
+        ),
+        incident_sub="sw.backend",
+        jd_text="하루 주문 3000건",
+        team_context=TeamContext(expected_outcome_90_days="장애 0건 목표 2주"),
+    )
+    text = number_source(state, "담당자 진술 12건")
+    assert {"12", "3000", "0", "2"} <= set(__import__("re").findall(r"\d+", text))
+
+
+async def test_seed_examples_are_not_recorded_when_the_prompt_has_no_example_field(
+    tmp_path: Path, detectors
+) -> None:
+    """반박 검토 A1-3 (불변식 8): 예시 칸이 없는 판(v1 — 평가 고정·되돌림)에는 예시가 가지 않으니 provenance 에 예시 id 를 적지 않는다."""
+    from task_spec.prompting import PromptRegistry
+
+    prompts_with_current(tmp_path)  # 판 파일 + CURRENT 를 tmp 에 — 재료 생성만 v1 로
+    (tmp_path / "prompts" / "interview_feature_seed" / "CURRENT").write_text("v1\n")
+    common = InMemoryCommonStore()
+    service, backend, store, postings, clock = make_service(
+        tmp_path,
+        detectors,
+        prompts=PromptRegistry(tmp_path / "prompts"),
+        tasks=FakeTaskMaker(),
+        common_store=common,
+    )
+    service.public_incidents = load_incidents(REPO / "incidents" / "public_v1")
+    app = create_app(settings=make_settings(tmp_path))
+    app.state.interviews = service
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        session = Session(client, backend, service, store, postings, tmp_path, clock)
+        await confirmed(session)
+        assert (await session.post("competencies", competency_ids=SELECTED)).status_code == 200
+        session.backend.push(Completion(feature_seed_output()))
+        response = await session.generate(competency_ids=SELECTED)
+        assert response.status_code == 200, response.text
+    provs = response.json()["spec"]["generation_provenance"]
+    seed = next(p for p in provs if p["prompt"].startswith("interview_feature_seed@"))
+    assert seed["prompt"] == "interview_feature_seed@1" and seed["fewshot_ids"] == []

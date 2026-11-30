@@ -60,6 +60,7 @@ from task_spec.spec.draft import DraftContext, apply, draft_task
 from task_spec.spec.feature import apply_feature, draft_feature_task, without_public
 from task_spec.spec.fix_markers import marker_note, split_markers
 from task_spec.spec.incidents import IncidentCatalog
+from task_spec.spec.material_rules import has_cjk
 from task_spec.spec.slots import build_slots
 from task_spec.starter.templates import TEMPLATE_FOR_SUB, Template, load_template
 
@@ -75,7 +76,17 @@ FLAG_CONTACT_PATTERN = (
 )
 FLAG_INTERVIEW_INCIDENT = "채용담당자 인터뷰 사례 기반 — 이 공고 담당자가 확인한 사례(공유 승인 전). 원리만 차용하고 소재는 변경함, 승인자 검토 필요"
 # 글이 바뀔 때마다 다시 계산하는 표시 — 함정 틀 공개 중립성(#318 검사 3)도 과제 글에서 계산한다
-_COMPUTED_FLAGS = (FLAG_ANSWER_LEAK, FLAG_TOKEN_VISIBLE, FLAG_FRAME_LEAK, FLAG_CONTACT_PATTERN)
+# 보이는 글의 한자 (#352 M12) — 생성 모델(qwen)이 한국어 출력에 중국어 낱말을 섞는다 (운영 인터뷰 사례 2/4). 막지 않는다
+FLAG_CJK_VISIBLE = (
+    "지원자에게 표시하는 글에 한자 포함 — 생성 모델이 섞은 중국어 낱말이면 한국어로 바꿔 주세요"
+)
+_COMPUTED_FLAGS = (
+    FLAG_ANSWER_LEAK,
+    FLAG_TOKEN_VISIBLE,
+    FLAG_FRAME_LEAK,
+    FLAG_CONTACT_PATTERN,
+    FLAG_CJK_VISIBLE,
+)
 # 답할 범위 초안(TARGETED_PROMPT)이 과제에서 LLM 에 다시 보내는 칸 — 초안 입력과 형식 표시가 같은 목록을 쓴다
 TARGETED_TASK_FIELDS: dict[str, Any] = {
     "scenario": True,
@@ -187,26 +198,25 @@ def seed_example_incidents(
         *incidents.values(),
         *(i for v in getattr(incidents, "alternates", {}).values() for i in v),
     ]
-    picked = sorted(
-        (
-            i
-            for i in pool
-            if i.incident_id.startswith("pub:")
-            and i.feature is not None
-            and tid in i.templates
-            and i.feature.reasons
-            and i.feature.fix_markers
-        ),
-        key=lambda i: i.incident_id,
-    )[:limit]
-    return picked
+    eligible = [
+        i
+        for i in pool
+        if i.incident_id.startswith("pub:")
+        and i.feature is not None
+        and tid in i.templates
+        and i.feature.reasons
+    ]
+    # 정답 장치 표지까지 적은 재료를 먼저 — 그런 재료가 없는 템플릿(데이터: 공개 재료 1건, 표지 없음)은 사유만 적은 재료로.
+    # 예전에는 데이터 템플릿 예시가 0건이라 '(없음)'이 갔다 (#352 M8)
+    marked = [i for i in eligible if i.feature is not None and i.feature.fix_markers]
+    return sorted(marked or eligible, key=lambda i: i.incident_id)[:limit]
 
 
 def seed_examples(
     incidents: Mapping[str, PublicIncident], template: Template, limit: int = SEED_EXAMPLES
 ) -> str:
-    """재료 생성 입력의 공개 재료 예시 JSON — 이 템플릿을 시험하고 실패 사유·정답 장치 표지를 모두 적은 공개 재료를 id 순으로 앞에서
-    limit 개. 2026-11-27 운영 회사 재료 2건이 빈 실패 사유·아홉 조건을 묶은 숨은 요구·앱을 여는 것만으로 생기는 운영 조건으로 만들어져
+    """재료 생성 입력의 공개 재료 예시 JSON — 이 템플릿을 시험하고 실패 사유·정답 장치 표지를 모두 적은 공개 재료(없으면 사유만 적은
+    재료 — seed_example_incidents)를 id 순으로 앞에서 limit 개. 2026-11-27 운영 회사 재료 2건이 빈 실패 사유·아홉 조건을 묶은 숨은 요구·앱을 여는 것만으로 생기는 운영 조건으로 만들어져
     빌드가 모두 실패했다 — 공개 재료는 사유 1~3개·조건 하나·공개 테스트가 만들지 않는 운영 조건이다. 없으면 '(없음)'."""
     picked = seed_example_incidents(incidents, template, limit)
     if not picked:
@@ -275,11 +285,28 @@ async def prepare_coding_incident(
     )
     seed, notes = fit_seed_to_template(result.parsed, manifest)
     seed = seed.model_copy(update={"reviewed": False, "starter": None, "task_shape": "code"})
+    # 입력 칸으로 보인 재료 예시도 few-shot 예시다 — provenance 에 id 를 남긴다 (CLAUDE.md 불변식 8, #352 M20). 조립기는 머리말
+    # fewshot 검색 결과만 적어 이 칸이 비어 있었다 — 베낌을 추적할 수 없었다
+    shown = (
+        example_ids(public_examples) if "public_examples" in fields else []
+    )  # v1 은 예시 칸이 없다
+    provenance = result.provenance.model_copy(
+        update={"fewshot_ids": list(dict.fromkeys([*result.provenance.fewshot_ids, *shown]))}
+    )
     return (
         incident.model_copy(update={"feature": seed, "templates": [manifest.template_id]}),
-        [result.provenance],
+        [provenance],
         notes,
     )
+
+
+def example_ids(public_examples: str) -> list[str]:
+    """seed_examples JSON 의 재료 id — '(없음)' 이면 빈 목록."""
+    try:
+        rows = json.loads(public_examples)
+    except ValueError:
+        return []
+    return [r["incident_id"] for r in rows if isinstance(r, dict) and r.get("incident_id")]
 
 
 FLAG_SEED_FIT = "기능형 재료 맞춤: "  # 코드가 템플릿에 맞춰 고친 것 (막지 않음)
@@ -492,6 +519,12 @@ def token_flags(task: TaskItem, targeted: Iterable[TargetedQuestion] = ()) -> li
     return [f"{FLAG_TOKEN_VISIBLE} ({', '.join(found[:5])})"] if found else []
 
 
+def cjk_flags(task: TaskItem, targeted: Iterable[TargetedQuestion] = ()) -> list[str]:
+    """보이는 글(짚은 질문의 답 포함)의 한자 — 칸 경로만 싣는다."""
+    found = [name for name, text in _shown(task, targeted) if has_cjk(text)]
+    return [f"{FLAG_CJK_VISIBLE} ({', '.join(found[:5])})"] if found else []
+
+
 def targeted_draft_texts(
     task: TaskItem, targeted: Iterable[TargetedQuestion]
 ) -> list[tuple[str, str]]:
@@ -541,6 +574,7 @@ def with_content_flags(
                 *token_flags(task, shown),
                 *frame_leak_flags(task, frame, incident.feature),
                 *contact_pattern_flags(task, shown),
+                *cjk_flags(task, shown),
             ]
         )
     )

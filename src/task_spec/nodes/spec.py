@@ -61,6 +61,7 @@ from task_spec.spec.feature import TASK as FEATURE_TASK
 from task_spec.spec.feature import apply_feature, draft_feature_task, uses_seed
 from task_spec.spec.incidents import feature_incident, feature_ref, incident_ref, with_incident
 from task_spec.spec.kind import choose_task_kind
+from task_spec.spec.material_rules import content_flags, structure_flags
 from task_spec.spec.questions import TASK as Q_TASK
 from task_spec.spec.questions import build_slot_verifications
 from task_spec.spec.slots import TASK as SLOT_TASK
@@ -73,6 +74,7 @@ from task_spec.spec.store import (
     replaced_common,
 )
 from task_spec.spec.summary import approval_summary
+from task_spec.starter.templates import select_template
 
 ApprovalRoute = Literal["finalize", "draft_spec", "__end__"]
 
@@ -456,6 +458,29 @@ def make_draft_spec(
                             if frame_flags:
                                 task = task.model_copy(
                                     update={"review_flags": [*task.review_flags, *frame_flags]}
+                                )
+                            if (
+                                company_case is not None
+                                and task.source_incident == company_case.incident_id
+                            ):
+                                # 공유 회사 사례 칸 점검 (#352 M13) — 인터뷰 공고의 재사용 갈래와 같은 표시. 맞춤 전 옛 재료(빈 사유 등)를
+                                # 다시 쓸 때 아무도 보지 않았다. 막지 않는다. 구조는 빌드할 재료(틀 적용본, 없으면 원 재료)로
+                                used = built.ctx.incident
+                                if used is None or used.incident_id != company_case.incident_id:
+                                    used = company_case
+                                checked = select_template(company_case.sub)
+                                case_flags = [
+                                    *content_flags(company_case),
+                                    *structure_flags(
+                                        used.feature, checked.manifest if checked else None
+                                    ),
+                                ]
+                                task = task.model_copy(
+                                    update={
+                                        "review_flags": list(
+                                            dict.fromkeys([*task.review_flags, *case_flags])
+                                        )
+                                    }
                                 )
                         else:
                             res = await draft_task(

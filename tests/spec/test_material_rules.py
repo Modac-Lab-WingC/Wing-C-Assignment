@@ -17,8 +17,11 @@ from task_spec.spec.material_rules import (
     incident_problems,
     material_problems,
     similarity_note,
+    structure_flags,
+    structure_problems,
     trapless,
 )
+from task_spec.starter.templates import select_template
 
 ROOT = Path(__file__).resolve().parents[2]
 INCIDENTS = load_incidents(ROOT / "incidents" / "public_v1")
@@ -85,7 +88,7 @@ def test_incident_rules() -> None:
             "[복구] 조치 / 다른 조치",
         ],
         symptom=f"{BASE.symptom}\n발생 조건: {BASE.hidden_terms[0]} 이 생길 때",
-        hidden_terms=["멱등(idempotent)", "마지막 요청의 응답만 반영", "idempot"],
+        hidden_terms=["멱등(재시도 안전)", "마지막 요청의 응답만 반영", "idempot"],
         root_cause=f"{BASE.root_cause} idempotent 하지 않음",
     )
     text = " ".join(incident_problems(inc))
@@ -95,7 +98,7 @@ def test_incident_rules() -> None:
     assert "잘린 영문 낱말" in text and "'idempot'" in text
     assert (
         "증상에 원인 용어" not in text
-    )  # 괄호 꼴은 증상 대조에도 걸리지 않는다 (그래서 괄호 꼴을 따로 표시)
+    )  # 나누지 못하는 괄호 꼴은 증상 대조에도 걸리지 않는다 (그래서 괄호 꼴을 따로 표시)
     plain = _inc(symptom=f"{BASE.symptom} — {BASE.hidden_terms[0]}")
     assert any("증상에 원인 용어" in p for p in incident_problems(plain))
 
@@ -190,3 +193,139 @@ def test_similarity_checks_every_example_not_only_the_closest_text() -> None:
         assert sim is not None and sim.similar and sim.example_id == "pub:sw.backend:b"
     only_a = example_similarity(seed, [ex_a])
     assert only_a is not None and only_a.naive == 0.6 and not only_a.similar
+
+
+def test_structure_problems_of_reused_company_material() -> None:
+    """#352 M13: 다시 쓰는 회사 재료의 구조 점검 — 사유 대조는 빌드(restrict_reasons)처럼 글자 그대로라 표기가 다르면 빌드에서 빠진다."""
+    java = select_template("sw.backend")
+    assert java is not None
+    manifest = java.manifest
+    # 맞는 재료(공개 재료 — 빈 사유 1건 말고 모두 통과)에는 표시가 없다
+    assert structure_problems(SEED, manifest) == []
+    assert structure_problems(_seed(reasons=[]), manifest) == [
+        "실패 사유 없음 — 함정 틀이 사유를 정하지 않으면 템플릿 사유 전체로 빌드"
+    ]
+    assert structure_problems(_seed(reasons=["lost-update"]), manifest) == [
+        "템플릿에 없는 실패 사유 — 'lost-update' (남는 사유 없음)"
+    ]
+    assert structure_problems(_seed(reasons=["lost_update", "Lost_Updates"]), manifest) == [
+        "템플릿에 없는 실패 사유 — 'Lost_Updates' (빌드에서 제외)"
+    ]
+    # harness=None 이어도 규칙의 조절값 이름은 템플릿 것 (스키마는 harness 가 있을 때만 규칙 ⊆ harness 를 본다)
+    rule = SEED.harness_rules["concurrency"]
+    typo = _seed(harness=None, harness_rules={"concurency": rule})
+    assert structure_problems(typo, manifest) == ["템플릿에 없는 조절값 — 'concurency'"]
+    assert structure_problems(_seed(harness=["concurrency", "bursts_x"]), manifest) == [
+        "템플릿에 없는 조절값 — 'bursts_x'"
+    ]
+    # 공유 대기 — 개수만
+    assert structure_problems(_seed(reasons=["nope"]), manifest, quote=False) == [
+        "템플릿에 없는 실패 사유 — 1개 (남는 사유 없음)"
+    ]
+    assert structure_flags(None, manifest) == [] and structure_flags(SEED, None) == []
+    assert structure_flags(_seed(reasons=[]), manifest) == [
+        FLAG_MATERIAL_CHECK
+        + "실패 사유 없음 — 함정 틀이 사유를 정하지 않으면 템플릿 사유 전체로 빌드"
+    ]
+
+
+def test_gloss_terms_are_split_for_matching() -> None:
+    """#352 M2: '한글(영문 풀이)' 꼴 원인 용어는 대조가 두 낱말로 나눠 본다 — 괄호째로만 찾아 '멱등하게'·'idempotent' 를 놓쳤다.
+    코드 꼴('SUM(amount)'·'count(*)')·한글끼리 괄호는 그대로 (나누면 모든 글에 걸리거나 뜻이 바뀐다)."""
+    from task_spec.spec.incidents import match_terms
+
+    terms = [
+        "멱등(idempotent)",
+        "optimistic lock(낙관적 잠금)",
+        "SUM(amount)",
+        "count(*)",
+        "멱등(재시도 안전)",
+        " ",
+        "멱등",
+    ]
+    assert match_terms(terms) == [
+        "멱등",
+        "idempotent",
+        "optimistic lock",
+        "낙관적 잠금",
+        "SUM(amount)",
+        "count(*)",
+        "멱등(재시도 안전)",
+    ]
+    # 짧은 조각(한글 한 글자·영문 두 글자)은 다른 낱말에 걸리므로 쓰지 않고 원 꼴을 함께 둔다 (반박 검토 A2-F5)
+    assert match_terms(["락(lock)", "식별자(ID)", " 멱등(재시도 안전) "]) == [
+        "lock",
+        "락(lock)",
+        "식별자",
+        "식별자(ID)",
+        "멱등(재시도 안전)",
+    ]
+    spaced = _inc(hidden_terms=[" 멱등(재시도 안전) ", "낙관적 잠금(optimistic lock)"])
+    spaced_text = " ".join(incident_problems(spaced))
+    assert (
+        "괄호 꼴 — ' 멱등(재시도 안전) '" in spaced_text
+    )  # 앞뒤 공백이 있어도 나누지 못하는 꼴은 표시
+    assert "긴 구절" not in spaced_text  # 나눈 조각은 두 낱말씩 — 원 꼴의 낱말 수로 세지 않는다
+    gloss = _inc(
+        hidden_terms=["멱등(idempotent)"],
+        symptom=f"{BASE.symptom}\n같은 요청이 멱등하게 처리되지 않음",
+    )
+    text = " ".join(incident_problems(gloss))
+    assert "괄호 꼴" not in text  # 대조가 나눠 보는 꼴은 표시하지 않는다
+    assert "증상에 원인 용어(hidden_terms) 포함 — '멱등'" in text
+
+
+def test_company_surface_items_that_are_not_swaps_are_dropped_from_generation_input() -> None:
+    """#352 M1: 회사 사례 표면 가운데 '원래 → 바꿀 것' 꼴이 아니거나 바꿀 것(화살표 뒤)에 원인 용어·재료 금지어가 든 항목은 생성
+    입력('바꿀 수 있는 표면')에서 뺀다 — 인터뷰 사례는 실제 조치를 표면으로 적었다. 화살표 앞(원래 것)의 원 사례 개념은 괜찮다.
+    공개 사례는 그대로."""
+    from task_spec.spec.company_incidents import COMPANY_PREFIX
+    from task_spec.spec.feature import seed_block
+    from task_spec.spec.incidents import _COMPANY_PREFIX, incident_block, surface_dropped
+
+    assert _COMPANY_PREFIX == COMPANY_PREFIX
+    surface = [
+        "재고 수량 → 포인트 잔액",
+        "결제 요청에 식별 키 추가",  # 조치 — 꼴이 아님
+        "차감 → lost-update 방지 차감",  # 바꿀 것에 원인 용어 (붙임표·대소문자 무시)
+        "갱신 손실 → 좌석 수 경쟁",  # 앞쪽(원래 것)의 원인 용어는 괜찮다
+    ]
+    co = _inc(incident_id="co:sw.backend:aaaaaaaaaaaa", surface=surface)
+    assert surface_dropped(co) == ["결제 요청에 식별 키 추가", "차감 → lost-update 방지 차감"]
+    kept = "바꿀 수 있는 표면: 재고 수량 → 포인트 잔액, 갱신 손실 → 좌석 수 경쟁"
+    assert kept in incident_block(co) and kept in seed_block(co)
+    assert surface_dropped(_inc(surface=surface)) == []  # 공개 사례
+    # 화살표 ⇒·=> 도 꼴로 본다, 영문 금지어는 낱말 경계로 ('race' 가 'trace' 에 걸리지 않는다 — 반박 검토 A2-F7)
+    seeded = co.model_copy(
+        update={
+            "feature": SEED.model_copy(update={"leak_terms": [*SEED.leak_terms, "race"]}),
+            "surface": ["주문 ⇒ 예약", "주문 => 좌석", "로그 → trace 기록", "주문 → race 처리"],
+        }
+    )
+    assert surface_dropped(seeded) == ["주문 → race 처리"]
+    assert "바꿀 수 있는 표면: (없음)" in incident_block(
+        co.model_copy(update={"surface": surface[1:3]})
+    )
+    text = " ".join(incident_problems(co))
+    assert (
+        "생성 입력에서 제외한 표면 — '결제 요청에 식별 키 추가', '차감 → lost-update 방지 차감'"
+        in text
+    )
+    assert [p for p in incident_problems(co, quote=False) if "표면" in p][0].startswith(
+        "생성 입력에서 제외한 표면 — 2개"
+    )
+
+
+def test_surface_check_without_material_still_uses_material_leak_terms() -> None:
+    """반박 검토 A2-F4: 재료 칸을 보지 않는 점검(material=False — 공유 대기에서 템플릿이 시험하지 못하는 재료)도 표면 판정은 실제 생성
+    입력과 같게 재료 금지어까지 본다 — 생성 입력(incident_block)은 그 항목을 빼는데 표시가 덜 세지 않게."""
+    from task_spec.spec.incidents import surface_dropped
+
+    co = _inc(
+        incident_id="co:sw.backend:bbbbbbbbbbbb",
+        hidden_terms=[],
+        surface=["재고 수량 → 포인트 잔액", f"차감 → {SEED.leak_terms[0]} 차감"],
+    )
+    assert surface_dropped(co) == [f"차감 → {SEED.leak_terms[0]} 차감"]
+    flags = content_flags(co, material=False)
+    assert any("생성 입력에서 제외한 표면" in f for f in flags), flags

@@ -35,7 +35,7 @@ from task_spec.schemas import PublicIncident, TaskItem
 from task_spec.schemas.build_record import BuildFailure, BuildTrace
 from task_spec.schemas.package import PackageHeader
 from task_spec.spec.company_incidents import CompanyIncidentReader, is_company_incident
-from task_spec.spec.incidents import incident_by_id, load_incidents, load_interfaces
+from task_spec.spec.incidents import incident_by_id, load_incidents, load_interfaces, match_terms
 from task_spec.starter.artifacts import summaries
 from task_spec.starter.contract import SpecView
 from task_spec.starter.hand_refs import load_references
@@ -222,7 +222,7 @@ class RealSteps:
             interface=interface,
             guide=guide,
             forbidden_storage=forbidden,
-            check_terms=tuple(inc.hidden_terms),
+            check_terms=tuple(match_terms(inc.hidden_terms)),
             avoid_terms=tuple(
                 inc.avoid_terms
             ),  # 계약 글(시드·fixture·공개 테스트 값)의 고유어 — 설계 검사 #332 T-F6
@@ -243,7 +243,7 @@ class RealSteps:
             guide=guide,
             avoid_terms=tuple(inc.avoid_terms),
             forbidden_storage=forbidden,
-            check_terms=tuple(inc.hidden_terms),
+            check_terms=tuple(match_terms(inc.hidden_terms)),
             adjustments=tuple(res.adjustments),
             review_flags=tuple(res.flags),
             provenance=tuple(res.provenance),

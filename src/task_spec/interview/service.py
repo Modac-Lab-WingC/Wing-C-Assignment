@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import json
 import logging
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping, Sequence
@@ -35,6 +36,7 @@ from task_spec.interview.answers import (
     check_answer,
     collect_clarifications,
     draft_answer,
+    number_source,
     set_answer_questions,
     validation_current,
 )
@@ -72,6 +74,7 @@ from task_spec.interview.incident import (
     edited_incident,
     incident_digest,
     prepare_incident,
+    substantive_quote,
     validate_incident,
 )
 from task_spec.interview.material_analysis import (
@@ -182,7 +185,11 @@ from task_spec.schemas.interview_answer import (
     TargetedAnswerDraftOutput,
 )
 from task_spec.schemas.interview_approval import InterviewApprovalDecision, InterviewApprovalResult
-from task_spec.schemas.interview_incident import IncidentInterviewInput, IncidentInterviewOutput
+from task_spec.schemas.interview_incident import (
+    IncidentFact,
+    IncidentInterviewInput,
+    IncidentInterviewOutput,
+)
 from task_spec.schemas.interview_state import (
     ANSWER_MAX,
     ChatMessage,
@@ -213,7 +220,7 @@ from task_spec.spec.company_incidents import (
 from task_spec.spec.draft import FLAG_DRAFT_FAILED, FLAG_DRAFT_INVALID, FLAG_DRAFT_INVALID_LEGACY
 from task_spec.spec.feature import trap_link_problems
 from task_spec.spec.incidents import incident_block, incident_by_id, known_cases_block
-from task_spec.spec.material_rules import content_flags
+from task_spec.spec.material_rules import cjk_chars, content_flags, structure_flags
 from task_spec.spec.store import CommonKey, CommonTaskRepo, InterviewTaskConflict, StoredCommon
 from task_spec.starter.store import BuildRepo, BuildRuleError
 from task_spec.starter.templates import Template
@@ -335,22 +342,39 @@ def _hidden_edited(old: TaskItem, new: TaskItem) -> bool:
     ] != [d.model_dump() for d in new.accepted_designs]
 
 
-def _with_trap(incident: PublicIncident, trap: TrapAnswers) -> PublicIncident:
+def _with_trap(
+    incident: PublicIncident, trap: TrapAnswers, *, written_from_trap: bool = False
+) -> PublicIncident:
     """④ 답을 사례에 넣는다 — 실제 시도면 흔한 대응·실패 이유를 답 그대로, 모름이면 비고 한 줄.
+    '모름' 비고는 한 번만 두고, 실제 시도로 바꾸면 지운다 (code review W5).
 
-    초안이 ④ 전에 있었든 ④ 뒤에 만들어졌든 같은 결과. '모름' 비고는 한 번만 두고, 실제 시도로 바꾸면 지운다 (code review W5).
+    written_from_trap: ③ 모델이 ④ 답을 보고 두 칸을 썼고 두 칸의 근거를 ④ 답에서 인용했다(_quotes_trap) — 프롬프트 지시대로 시도·관찰
+    결과·실패 이유를 반영한 모델 글을 둔다 (#352 M3: 덮어쓰면 관찰 결과가 빠지고 ④ 답의 1인칭 서술이 그대로 남았다). ④ 전에 만든 초안은
+    ④ 답을 보지 못해 지금처럼 답 그대로 넣는다 — 예전 원칙 '초안이 ④ 전이든 뒤든 같은 결과'는 비고에만 남는다.
     """
     notes = "\n".join(
         line for line in incident.notes.split("\n") if line != NOTE_TRAP_UNKNOWN
     ).strip()
     if trap.unknown:
         return incident.model_copy(update={"notes": f"{notes}\n{NOTE_TRAP_UNKNOWN}".strip()})
+    if written_from_trap:
+        return incident.model_copy(update={"notes": notes})
     return incident.model_copy(
         update={
             "naive_fix": trap.attempted_fix,
             "why_naive_fails": trap.why_failed,
             "notes": notes,
         }
+    )
+
+
+def _quotes_trap(evidence: dict[IncidentFact, list[str]], trap: TrapAnswers) -> bool:
+    """두 칸(흔한 대응·실패 이유)이 저마다 ④ 답에서 근거로 칠 인용(③ 과 같은 기준 — substantive_quote)을 하나 이상 가졌는지.
+    프로젝트 글·대화만 인용했거나 ④ 답과 겹치는 한두 글자만 인용했으면 모델 글이 실제 시도와 다를 수 있다 (반박 검토 A1-1)."""
+    text = "\n".join([trap.attempted_fix, trap.observed_result, trap.why_failed])
+    return all(
+        any(substantive_quote(q) and quote_in(q, text) for q in evidence.get(field, []))
+        for field in ("naive_fix", "why_naive_fails")
     )
 
 
@@ -846,7 +870,7 @@ class InterviewService:
             )
             # 수치는 담당자 진술 + 모델이 본 공고 줄·팀 맥락 값에서 (#351 M16 — 팀 맥락 답의 수가 거짓 503 이었다). 칸 이름의 숫자('90일')는
             # 넣지 않는다 — 모든 칸에서 '90' 을 허용하게 된다 (반박 검토 10). 비고(notes)는 생성 입력이 아니라 대조에서 뺀다 (incident.py)
-            number_source = "\n".join([source, state.jd_text, *team.values()])
+            allowed_numbers = number_source(state, source)
             evidence, _ = align_incident_evidence(result.parsed.evidence, source)
             check = self._check(mapping)
             # 근거 인용도 LLM 글이다 — 저장·응답 전에 같은 검사 (privacy-auditor L2)
@@ -857,11 +881,15 @@ class InterviewService:
                 sub=state.incident_sub,
                 source=source,
                 check=self._check(mapping),
-                number_source=number_source,
+                number_source=allowed_numbers,
             )
             if draft is not None:
                 if state.trap_answers is not None:
-                    draft = _with_trap(draft, state.trap_answers)
+                    draft = _with_trap(
+                        draft,
+                        state.trap_answers,
+                        written_from_trap=_quotes_trap(evidence, state.trap_answers),
+                    )
                 draft = attach_interview_cases(draft, state)
         except _LLM_ERRORS as exc:
             logger.warning("interview_incident_rejected type=%s", type(exc).__name__)
@@ -962,10 +990,14 @@ class InterviewService:
             answers = {k: await self._pseudonymize(v, mapping) for k, v in raw.items()}
             if not unknown and not all(answers.values()):
                 raise InterviewInvalid("처음 시도한 대응·관찰 결과·실패 이유를 모두 입력해 주세요")
-            trap = state.trap_answers = TrapAnswers(**answers, unknown=unknown)
+            trap = TrapAnswers(**answers, unknown=unknown)
+            # 같은 답을 다시 내면 초안의 두 칸을 그대로 둔다 — ④ 답을 보고 쓴 모델 글(#352 M3)을 원문으로 되돌리지 않게 (반박 검토 A1-2).
+            # 답이 바뀌었으면 모델은 새 답을 보지 못했다 — 새 답 그대로
+            unchanged = state.trap_answers == trap
+            state.trap_answers = trap
             state.reset_answers()
             if state.incident_draft is not None:
-                incident = _with_trap(state.incident_draft, trap)
+                incident = _with_trap(state.incident_draft, trap, written_from_trap=unchanged)
                 state.incident_draft = attach_interview_cases(incident, state)
                 state.stage = "success_interview"
             else:
@@ -1069,11 +1101,9 @@ class InterviewService:
                     or not all(quote_in(q, source) for q in evidence)
                 ):
                     raise OutputRejected("기준 답안의 근거를 확인할 수 없습니다")
-                # 수치는 담당자 진술 + 공고 줄·팀 맥락 값에서 — ③ 사례 칸이 받는 수와 같은 원문 (두 번째 반박 검토 6)
-                team = state.team_context.model_dump(exclude_none=True)
-                number_source = "\n".join([source, state.jd_text, *team.values()])
+                # 수치는 담당자 진술 + 공고 줄·팀 맥락 값에서 — ③ 사례 칸·⑤ 검증과 같은 원문 (두 번째 반박 검토 6, #352 M16)
                 if numbers(output.answer_text + "\n" + output.trap_answer_text) - numbers(
-                    number_source
+                    number_source(state, source)
                 ):
                     raise OutputRejected("확인되지 않은 수치가 기준 답안에 추가되었습니다")
                 normal, trap_text = check(output.answer_text), check(output.trap_answer_text)
@@ -1772,6 +1802,8 @@ class InterviewService:
                 "seed_provenance": [*checked.provenance, *framed.provenance],
                 "seed_flags": [
                     *content_flags(coding, examples=examples),
+                    # 구조 점검 (#352 M13) — 빌드할 재료로: 틀은 다른 사유를 틀 사유로 바꾼다
+                    *structure_flags(framed.framed or coding.feature, inp.coding_template.manifest),
                     *checked.flags,
                     *framed.flags,
                 ],  # 물을 담당자가 없어 빠진 정보는 표시로만 (보강 질문 없음)
@@ -1871,6 +1903,11 @@ class InterviewService:
                 else []
             )
             seed_flags = [*g.seed_flags, *([reinforced_flag(asked)] if asked else [])]
+            # 재료 단계 표시(재현 분석·함정 틀·칸 점검)를 저장하는 공통 과제에도 싣는다 — 빌드 승인 화면·평가 키트는 과제의 표시를
+            # 읽는다. 예전에는 인터뷰 승인 화면(spec)에만 있었다 (일반 파이프라인은 과제에 넣는다 — nodes/spec.py, #352 M11)
+            task = task.model_copy(
+                update={"review_flags": list(dict.fromkeys([*task.review_flags, *seed_flags]))}
+            )
             provenance = [*g.seed_provenance, *made.provenance]
             saved = await inp.common_store.save_draft(
                 CommonKey(
@@ -2069,6 +2106,11 @@ class InterviewService:
                 )
             task_json = spec.common_task.model_dump(mode="json", include=TARGETED_TASK_FIELDS)
             check = self._check(mapping)
+            seen_cjk = cjk_chars(
+                "\n".join(
+                    [text, target.hidden_condition, json.dumps(task_json, ensure_ascii=False)]
+                )
+            )
             try:
                 prompt = assemble(
                     prompts.get(TARGETED_PROMPT),
@@ -2088,6 +2130,10 @@ class InterviewService:
                         reason = "answer_copy"
                     elif len(answer) > ANSWER_MAX:
                         reason = "too_long"
+                    elif cjk_chars(answer) - seen_cjk:
+                        # 지원자가 물으면 그대로 받는 답이다 — 생성 모델이 섞은 중국어 낱말은 한 번 더 받는다 (#352 M12). 입력에 있던
+                        # 한자(담당자 질문·과제 글의 한자 표기)를 옮긴 것은 받는다 — 두 번 모두 막혀 원인 없는 503 이 되지 않게 (반박 검토 A1-4)
+                        reason = "cjk"
                     else:
                         await asyncio.to_thread(self.pseudo.save, interview_id, mapping)
                         return {"question_id": question_id, "answer": answer}

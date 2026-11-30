@@ -55,7 +55,13 @@ async def test_approve_shares_and_payload_has_no_incident_text(
     graph, store = setup
     rec = await _pending(store)
     cfg, payload = await _start(graph, rec)
-    assert payload["flags"] == ["symptom: 사람 이름으로 보이는 표현 1곳"]
+    # 개인정보 개수 + 칸 점검 — 가상 재료는 공개 재료를 빌렸다: 회사 재료에서는 사유 0개(#352 M13)·바꿀 것에 재료 금지어가 든
+    # 표면(M1)을 표시한다. 걸린 낱말은 싣지 않고 개수만
+    assert payload["flags"] == [
+        "symptom: 사람 이름으로 보이는 표현 1곳",
+        "사례 점검: 생성 입력에서 제외한 표면 — 1개. '원래 → 바꿀 것' 꼴만 사용, 원인 용어·조치는 표면에 기재하지 않음",
+        "재료 점검: 실패 사유 없음 — 함정 틀이 사유를 정하지 않으면 템플릿 사유 전체로 빌드",
+    ]
     assert "가상 담당자" not in json.dumps(
         payload, ensure_ascii=False
     )  # 체크포인트에 본문 사본 없음
