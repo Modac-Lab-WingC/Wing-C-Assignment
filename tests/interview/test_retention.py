@@ -125,6 +125,9 @@ async def test_one_unreadable_row_does_not_stop_the_sweep(session: Session, monk
     assert session.store.rows[session.interview_id].state.discard_reason == "stale"
     # 읽을 수 없는 방치 행도 30일 보관 결정대로 대응표는 지운다 (반박 검토 6) — 대응표 고리에서는 이미 없다
     assert not (session.data_dir / "interviews" / bad).exists()
+    # 다음 정리에서는 같은 행을 다시 실패로 세지 않는다 — 대응표가 이미 없으면 지난 정리가 알린 행 (브랜치 리뷰 6)
+    again = await session.service.sweep()
+    assert again["failed"] == 0
 
 
 async def test_the_sweep_stops_when_the_store_is_down(session: Session, monkeypatch) -> None:

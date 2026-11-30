@@ -917,6 +917,10 @@ async def test_targeted_answer_draft_retries_on_artifact_ids_and_copied_answers(
         "answers/q1/draft", question="갱신(更新) 결과를 꼭 확인해야 하나요?"
     )
     assert echoed.json()["answer"] == "갱신(更新) 결과 자료로 확인합니다"
+    # 두 번째에도 섞이면 막지 않고 돌려준다 — 표시만 (저장하면 ⑧ 의 한자 표시, 브랜치 리뷰 1)
+    session.backend.push(draft("저장 结果 자료"), draft("저장 结果 자료로 확인"))
+    kept = await session.post("answers/q1/draft", question=question)
+    assert kept.status_code == 200 and kept.json()["answer"] == "저장 结果 자료로 확인"
     session.backend.push(draft(ANSWER_LINE), draft(f"다시 말해 {ANSWER_LINE}"))
     failed = await session.post("answers/q1/draft", question=question)
     assert failed.status_code == 503 and failed.json()["error"]["code"] == "service_unavailable"
@@ -1549,7 +1553,9 @@ async def test_material_content_checks_reach_the_review_flags(task_session) -> N
     # #352 M11: 저장하는 공통 과제에도 실린다 — 빌드 승인 화면·평가 키트가 읽는 표시
     [row] = common.rows
     saved = row["task"].review_flags
-    assert FLAG_MATERIAL_CHECK + TRAPLESS_NOTE in saved
+    assert any(f.startswith(FLAG_MATERIAL_CHECK + "단서어(trigger_terms) 1개") for f in saved)
+    # 함정 관문 생략은 빌드가 따로 낸다 — 과제 표시에 실으면 빌드 승인에 같은 사실이 두 번 온다 (브랜치 리뷰 2). ⑧ 에는 그대로
+    assert FLAG_MATERIAL_CHECK + TRAPLESS_NOTE not in saved
     assert len(flags) == len(set(flags))  # 승인 화면 표시는 겹치지 않는다
 
 

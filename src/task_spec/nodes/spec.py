@@ -61,7 +61,7 @@ from task_spec.spec.feature import TASK as FEATURE_TASK
 from task_spec.spec.feature import apply_feature, draft_feature_task, uses_seed
 from task_spec.spec.incidents import feature_incident, feature_ref, incident_ref, with_incident
 from task_spec.spec.kind import choose_task_kind
-from task_spec.spec.material_rules import content_flags, structure_flags
+from task_spec.spec.material_rules import content_flags, structure_flags, task_side_flags
 from task_spec.spec.questions import TASK as Q_TASK
 from task_spec.spec.questions import build_slot_verifications
 from task_spec.spec.slots import TASK as SLOT_TASK
@@ -469,12 +469,14 @@ def make_draft_spec(
                                 if used is None or used.incident_id != company_case.incident_id:
                                     used = company_case
                                 checked = select_template(company_case.sub)
-                                case_flags = [
-                                    *content_flags(company_case),
-                                    *structure_flags(
-                                        used.feature, checked.manifest if checked else None
-                                    ),
-                                ]
+                                case_flags = task_side_flags(
+                                    [
+                                        *content_flags(company_case),
+                                        *structure_flags(
+                                            used.feature, checked.manifest if checked else None
+                                        ),
+                                    ]
+                                )
                                 task = task.model_copy(
                                     update={
                                         "review_flags": list(

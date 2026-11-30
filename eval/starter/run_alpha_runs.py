@@ -74,6 +74,11 @@ async def main() -> None:
         metavar="PATH[#ID]",
         help="명세가 쓴 회사 재료(co:…) — run_alpha --incident-file 과 같은 파일 (공개 재료 목록 밖이라 넣어야 찾는다)",
     )
+    ap.add_argument(
+        "--allow-incident-file",
+        action="store_true",
+        help="run_alpha 와 같게 — 평가 리포트 밖 재료 파일 하나를 받는다 (경고, 가명화된 재료만)",
+    )
     ap.add_argument("--tag", default="")
     a = ap.parse_args()
 
@@ -85,7 +90,7 @@ async def main() -> None:
     incidents = load_incidents(ROOT / "incidents" / "public_v1")
     picked: dict[str, Any] | None = None
     if a.incident_file:  # 인터뷰가 만든 회사 재료(co:…) — 명세를 만든 그 파일을 다시 넣어야 찾는다
-        material, picked = load_material(a.incident_file, sub)
+        material, picked = load_material(a.incident_file, sub, allow_file=a.allow_incident_file)
         incidents = with_incident(incidents, material)
     inc = resolve_material(incidents, task.source_incident, sub, by_posting=False)
     if inc is None or inc.feature is None:
