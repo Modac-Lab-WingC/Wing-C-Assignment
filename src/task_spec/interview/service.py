@@ -87,10 +87,18 @@ from task_spec.interview.material_analysis import (
 )
 from task_spec.interview.material_analysis import FAILED as MATERIAL_FAILED
 from task_spec.interview.material_analysis import TASK as MATERIAL_TASK
-from task_spec.interview.store import CLOSED_STAGES, InterviewRepo, InterviewRow, InterviewSummary
+from task_spec.interview.store import (
+    CLOSED_STAGES,
+    STORE_DOWN,
+    InterviewRepo,
+    InterviewRow,
+    InterviewSummary,
+    StateNotStorable,
+)
 from task_spec.interview.stream import QuestionStream
 from task_spec.interview.task import (
     FEATURE_SEED_PROMPT,
+    NO_TEMPLATE_REASON,
     TARGETED_PROMPT,
     TARGETED_TASK_FIELDS,
     CompetencyChoice,
@@ -109,6 +117,7 @@ from task_spec.interview.task import (
     pseudonymize_changes,
     questions_for,
     ready_coding_incident,
+    seed_example_incidents,
     seed_examples,
     targeted_draft_texts,
     task_frame,
@@ -204,6 +213,7 @@ from task_spec.spec.company_incidents import (
 from task_spec.spec.draft import FLAG_DRAFT_FAILED, FLAG_DRAFT_INVALID, FLAG_DRAFT_INVALID_LEGACY
 from task_spec.spec.feature import trap_link_problems
 from task_spec.spec.incidents import incident_block, incident_by_id, known_cases_block
+from task_spec.spec.material_rules import content_flags
 from task_spec.spec.store import CommonKey, CommonTaskRepo, InterviewTaskConflict, StoredCommon
 from task_spec.starter.store import BuildRepo, BuildRuleError
 from task_spec.starter.templates import Template
@@ -451,13 +461,22 @@ class InterviewService:
             and row.drafts_started_at < self.now() - self.draft_ttl
         ):
             drafts = {}  # 처음 쓴 뒤 하루 지난 원문 임시 저장은 보여주지 않는다 (정리는 sweep)
+        state = row.state
+        incident = state.incident_confirmed or state.incident_draft
         return {
             "interview_id": row.id,
             "revision": row.revision,
             "ui_drafts": drafts,
             "draft_revision": row.draft_revision,
-            **row.state.model_dump(mode="json"),
+            **state.model_dump(mode="json"),
             "generation": self._generation_summary(row),
+            # ⑥ 사례 확인 화면의 칸 점검 (#351, LLM 없음) — 담당자가 고칠 수 있을 때 README 칸 규칙을 어긴 곳을 보인다. 막지 않는다
+            "incident_checks": content_flags(incident, material=False)
+            if incident is not None
+            and state.stage not in CLOSED_STAGES
+            and state.incident_source
+            == "known_problem"  # 공개·회사 출처 사례는 담당자가 고칠 수 없다 (반박 검토 8)
+            else [],
         }
 
     def _generation_summary(self, row: InterviewRow) -> dict[str, Any] | None:
@@ -810,10 +829,11 @@ class InterviewService:
                     on_delta=on_delta,
                 )
             )
+            # 근거 인용은 담당자 진술에서만 — 공고 줄은 맥락이다 (⑤ answer_sources 와 같은 원문). 공고 줄을 인용하면 그 칸을 다시
+            # 묻는다 — 예전에는 ③ 이 공고 인용을 받아 주고 ⑤ 가 같은 503 을 되풀이했다 (#351 M15, 프롬프트도 공고를 근거로 쓰지 말라 함)
             source = "\n".join(
                 [
                     *context["project"].values(),
-                    state.jd_text,
                     *(m.text for m in state.incident_messages if m.role == "user"),
                     *(
                         v
@@ -824,6 +844,9 @@ class InterviewService:
                     ),
                 ]
             )
+            # 수치는 담당자 진술 + 모델이 본 공고 줄·팀 맥락 값에서 (#351 M16 — 팀 맥락 답의 수가 거짓 503 이었다). 칸 이름의 숫자('90일')는
+            # 넣지 않는다 — 모든 칸에서 '90' 을 허용하게 된다 (반박 검토 10). 비고(notes)는 생성 입력이 아니라 대조에서 뺀다 (incident.py)
+            number_source = "\n".join([source, state.jd_text, *team.values()])
             evidence, _ = align_incident_evidence(result.parsed.evidence, source)
             check = self._check(mapping)
             # 근거 인용도 LLM 글이다 — 저장·응답 전에 같은 검사 (privacy-auditor L2)
@@ -834,6 +857,7 @@ class InterviewService:
                 sub=state.incident_sub,
                 source=source,
                 check=self._check(mapping),
+                number_source=number_source,
             )
             if draft is not None:
                 if state.trap_answers is not None:
@@ -896,6 +920,7 @@ class InterviewService:
                 "success_interview",
                 "incident_review",
                 "competencies",
+                "task_review",  # ⑧ 에서 프로젝트로 돌아가기 (revise target=project) — 화면 명세가 허용, 예전에는 409 (#351)
             )
             mapping = self._mapping(interview_id)
             if note is not None:
@@ -1044,7 +1069,12 @@ class InterviewService:
                     or not all(quote_in(q, source) for q in evidence)
                 ):
                     raise OutputRejected("기준 답안의 근거를 확인할 수 없습니다")
-                if numbers(output.answer_text + "\n" + output.trap_answer_text) - numbers(source):
+                # 수치는 담당자 진술 + 공고 줄·팀 맥락 값에서 — ③ 사례 칸이 받는 수와 같은 원문 (두 번째 반박 검토 6)
+                team = state.team_context.model_dump(exclude_none=True)
+                number_source = "\n".join([source, state.jd_text, *team.values()])
+                if numbers(output.answer_text + "\n" + output.trap_answer_text) - numbers(
+                    number_source
+                ):
                     raise OutputRejected("확인되지 않은 수치가 기준 답안에 추가되었습니다")
                 normal, trap_text = check(output.answer_text), check(output.trap_answer_text)
                 cases = [
@@ -1414,6 +1444,9 @@ class InterviewService:
             g = state.generation
             if g is None:
                 raise InterviewConflict("이어서 할 과제 만들기가 없습니다")
+            if g.reason == NO_TEMPLATE_REASON:
+                # 템플릿이 시험할 수 있는 실패 사유가 없다는 판정 — 같은 사례로 이어서 해도 같은 재료 호출을 되풀이할 뿐이다 (#351 H7)
+                raise InterviewConflict(NO_TEMPLATE_REASON)
             await self._generation_check(state, list(g.competency_ids))
             try:
                 await runner.resume(g.thread_id)
@@ -1686,7 +1719,9 @@ class InterviewService:
             # 인터뷰 사례는 승인 때 회사 사례로 등록하므로 등록할 수 있는지 먼저 본다 (기능형과 같은 검사)
             if inp.interview:
                 self._registrable(inp.incident)
-            return {"coding_incident": inp.incident, "seed_provenance": [], "seed_flags": []}
+            # 사례 칸 점검 (#351) — 사례형은 사례가 곧 생성 입력이다. 쓰지 않는 기능형 칸은 보지 않는다
+            flags = content_flags(inp.incident, material=False) if inp.interview else []
+            return {"coding_incident": inp.incident, "seed_provenance": [], "seed_flags": flags}
         if step == "seed":
             if inp.interview:
                 parts = [incident_block(inp.incident), known_cases_block(inp.incident)]
@@ -1709,10 +1744,13 @@ class InterviewService:
                 self._registrable(coding)
                 checked = await self._material_check(coding, inp)
                 framed = await self._trap_frame(coding, inp, checked.analysis)
+                # 사례·재료 칸 점검 (#351, LLM 없음) — README 칸 규칙·함정 관문·한자·공개 예시 닮음. 막지 않고 표시만
+                examples = seed_example_incidents(self.public_incidents or {}, inp.coding_template)
+                checks = content_flags(coding, examples=examples)
                 return {
                     "coding_incident": coding,
                     "seed_provenance": [*seed_provenance, *checked.provenance, *framed.provenance],
-                    "seed_flags": [*seed_fit, *checked.flags, *framed.flags],
+                    "seed_flags": [*seed_fit, *checks, *checked.flags, *framed.flags],
                     # 보강 질문 후보 빈칸 — 재현 근거(검사 1) → 틀 → 재료 분석 순 (설계 질문은 마무리 때 틀에서 만든다)
                     "seed_gaps": list(dict.fromkeys([*framed.gaps, *checked.gaps])),
                     "trap_frame": framed.frame,
@@ -1727,10 +1765,13 @@ class InterviewService:
             checked = await self._material_check(coding, inp, shared=True)
             # 함정 틀도 공고마다 — 공용 재료는 바꾸지 않고 틀 적용 재료는 이 공고의 공통 과제 행에 둔다 (#318 D1)
             framed = await self._trap_frame(coding, inp, checked.analysis, shared=True)
+            # 다시 쓰는 회사 재료도 같은 칸 점검 (#351) — 맞춤(fit_seed_to_template) 전에 등록한 재료가 그대로 온다
+            examples = seed_example_incidents(self.public_incidents or {}, inp.coding_template)
             return {
                 "coding_incident": coding,
                 "seed_provenance": [*checked.provenance, *framed.provenance],
                 "seed_flags": [
+                    *content_flags(coding, examples=examples),
                     *checked.flags,
                     *framed.flags,
                 ],  # 물을 담당자가 없어 빠진 정보는 표시로만 (보강 질문 없음)
@@ -2516,6 +2557,11 @@ class InterviewService:
                 InterviewTaskConflict
             ) as exc:  # 교체 미명시·그 사이 다른 승인 — 메시지는 과제 id 뿐
                 return ApprovalOutcome(error=str(exc))
+            except StateNotStorable:  # 코드 결함 — 승인 노드가 실패로 멈추지 않게 대기로 돌려 알린다 (두 번째 반박 검토 3)
+                logger.error("interview_approve_state_invalid id=%s", interview_id)
+                return ApprovalOutcome(
+                    error="승인을 저장하지 못했습니다 — 인터뷰 상태 오류. 관리자에게 알려 주세요"
+                )
             except (
                 KeyError,
                 ValueError,
@@ -2787,28 +2833,70 @@ class InterviewService:
         drafts = await self.store.purge_drafts(now - self.draft_ttl)
         cutoff = now - self.mapping_ttl
         stale = 0
-        for interview_id in await self.store.stale(cutoff):
-            async with self._lock(interview_id):
-                row = await self.store.get(interview_id)
-                if row is None or row.state.stage in CLOSED_STAGES or row.updated_at >= cutoff:
-                    continue
+        failed = 0
+        orphans = 0
+        # 행 하나가 읽히지 않거나 닫히지 않아도 나머지 행은 정리한다 — 예전에는 읽을 수 없는 행 하나에서 매번 예외가 나 그 뒤 인터뷰와
+        # 주인 없는 대응표 정리가 통째로 돌지 않았다 (#351 H8). 읽을 수 없는(검증을 어긴) 방치 행은 닫을 수 없지만 30일 보관 결정대로
+        # 대응표는 지운다. 저장소가 끊기면 행마다 연결을 기다리지 않고 이번 정리를 멈춘다 (#351 반박 검토 6)
+        try:
+            for interview_id in await self.store.stale(cutoff):
                 try:
-                    await self._close(row, "stale")
-                    stale += 1
+                    async with self._lock(interview_id):
+                        try:
+                            row = await self.store.get(interview_id)
+                        except ValidationError:
+                            # 다시 읽기 검증 실패 — 닫을 수 없는 방치 행. 30일 결정대로 대응표만 지운다 (잠금 안 — 지우기 실패는 아래에서)
+                            failed += 1
+                            deleted = await asyncio.to_thread(self.pseudo.delete, interview_id)
+                            logger.error(
+                                "interview_sweep_unreadable id=%s mapping_deleted=%s",
+                                interview_id,
+                                bool(deleted),
+                            )
+                            continue
+                        if (
+                            row is None
+                            or row.state.stage in CLOSED_STAGES
+                            or row.updated_at >= cutoff
+                        ):
+                            continue
+                        await self._close(row, "stale")
+                        stale += 1
                 except InterviewConflict:
                     continue  # 그사이 누가 진행했다 — 다음 정리 때 다시 본다
-        orphans = 0
-        for interview_id in await asyncio.to_thread(self.pseudo.mapped_ids):
-            async with self._lock(interview_id):
-                row = await self.store.get(interview_id)
-                if row is None or row.state.stage in CLOSED_STAGES:
-                    if await asyncio.to_thread(self.pseudo.delete, interview_id):
-                        orphans += 1
-        if drafts or stale or orphans:
+                except STORE_DOWN:
+                    raise
+                except Exception as exc:  # noqa: BLE001 — 다음 행으로 (id·형식만 남긴다, 대응표는 두고)
+                    failed += 1
+                    logger.error(
+                        "interview_sweep_row_failed id=%s type=%s", interview_id, type(exc).__name__
+                    )
+            for interview_id in await asyncio.to_thread(self.pseudo.mapped_ids):
+                try:
+                    async with self._lock(interview_id):
+                        row = await self.store.get(interview_id)
+                        if row is None or row.state.stage in CLOSED_STAGES:
+                            if await asyncio.to_thread(self.pseudo.delete, interview_id):
+                                orphans += 1
+                except STORE_DOWN:
+                    raise
+                except Exception as exc:  # noqa: BLE001 — 다음 대응표로 (방치 여부를 모르는 행은 두고 위 고리가 맡는다)
+                    failed += 1
+                    logger.error(
+                        "interview_sweep_row_failed id=%s type=%s", interview_id, type(exc).__name__
+                    )
+        except STORE_DOWN as exc:
+            failed += 1
+            logger.error("interview_sweep_stopped type=%s", type(exc).__name__)
+        if drafts or stale or orphans or failed:
             logger.info(
-                "interview_sweep drafts=%d stale=%d orphan_mappings=%d", drafts, stale, orphans
+                "interview_sweep drafts=%d stale=%d orphan_mappings=%d failed=%d",
+                drafts,
+                stale,
+                orphans,
+                failed,
             )
-        return {"drafts": drafts, "stale": stale, "orphan_mappings": orphans}
+        return {"drafts": drafts, "stale": stale, "orphan_mappings": orphans, "failed": failed}
 
 
 async def sweep_forever(service: InterviewService, every: timedelta) -> None:

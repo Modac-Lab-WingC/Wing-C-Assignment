@@ -24,6 +24,7 @@ from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 import yaml
+from pydantic import ValidationError
 
 from task_spec.interview.errors import OutputRejected
 from task_spec.interview.frame_leaks import FLAG_FRAME_LEAK, frame_leak_flags
@@ -177,12 +178,10 @@ _EXAMPLE_FIELDS = (
 )
 
 
-def seed_examples(
+def seed_example_incidents(
     incidents: Mapping[str, PublicIncident], template: Template, limit: int = SEED_EXAMPLES
-) -> str:
-    """재료 생성 입력의 공개 재료 예시 JSON — 이 템플릿을 시험하고 실패 사유·정답 장치 표지를 모두 적은 공개 재료를 id 순으로 앞에서
-    limit 개. 2026-11-27 운영 회사 재료 2건이 빈 실패 사유·아홉 조건을 묶은 숨은 요구·앱을 여는 것만으로 생기는 운영 조건으로 만들어져
-    빌드가 모두 실패했다 — 공개 재료는 사유 1~3개·조건 하나·공개 테스트가 만들지 않는 운영 조건이다. 없으면 '(없음)'."""
+) -> list[PublicIncident]:
+    """재료 생성 입력에 보이는 공개 재료 (seed_examples) — 재료가 예시를 옮겼는지 볼 때도 같은 목록을 쓴다 (#351)."""
     tid = template.manifest.template_id
     pool = [  # 기본·추가 사례 모두 (spec.incidents.incident_by_id 와 같게 — 기능형 재료는 대부분 추가 사례)
         *incidents.values(),
@@ -200,6 +199,16 @@ def seed_examples(
         ),
         key=lambda i: i.incident_id,
     )[:limit]
+    return picked
+
+
+def seed_examples(
+    incidents: Mapping[str, PublicIncident], template: Template, limit: int = SEED_EXAMPLES
+) -> str:
+    """재료 생성 입력의 공개 재료 예시 JSON — 이 템플릿을 시험하고 실패 사유·정답 장치 표지를 모두 적은 공개 재료를 id 순으로 앞에서
+    limit 개. 2026-11-27 운영 회사 재료 2건이 빈 실패 사유·아홉 조건을 묶은 숨은 요구·앱을 여는 것만으로 생기는 운영 조건으로 만들어져
+    빌드가 모두 실패했다 — 공개 재료는 사유 1~3개·조건 하나·공개 테스트가 만들지 않는 운영 조건이다. 없으면 '(없음)'."""
+    picked = seed_example_incidents(incidents, template, limit)
     if not picked:
         return "(없음)"
     return json.dumps(
@@ -239,8 +248,9 @@ async def prepare_coding_incident(
     """확인된 사례·기준 답안 → 템플릿이 시험할 수 있는 기능형 재료와 코드가 고친 것(검토 표시). interview 는 가명화 모듈이 만든 사례 블록.
     코드가 풀 수 있는 것은 고친다 (설계 검사 #332 S-F2 — 예전에는 모두 OutputRejected 로 멈추고 '이어서 하기'가 같은 호출을 되풀이):
     템플릿 밖 실패 사유가 섞였어도 맞는 사유가 남으면 그것만, 모르는 조절값 이름은 뺀다 (템플릿 필수 조절값과 합쳐지므로 필수는 남는다).
-    맞는 사유가 하나도 없거나 조절값 칸을 비워 보내면(None = 템플릿 필수값 — 성능 사례가 아니면 풀 크기 같은 값을 잘못 요구해 계약이
-    막힌다, 2026-11-10) OutputRejected (다시 시도)."""
+    맞는 사유가 없다는 답(빈 목록)이면 TaskGenerationFailed (다른 사례), 표기만 다른 코드는 템플릿 코드로 맞추고(#351), 남은 사유가 모두
+    템플릿 밖이거나 조절값 칸을 비워 보내면(None = 템플릿 필수값 — 성능 사례가 아니면 풀 크기 같은 값을 잘못 요구해 계약이 막힌다,
+    2026-11-10) OutputRejected (다시 시도)."""
     if not incident.known_incident_cases or any(
         not case.answer_text.strip() for case in incident.known_incident_cases
     ):
@@ -280,7 +290,8 @@ def fit_seed_to_template(
     seed: FeatureSeed, manifest: TemplateManifest
 ) -> tuple[FeatureSeed, list[str]]:
     """LLM 재료를 템플릿이 시험할 수 있게 — 고칠 수 없으면 OutputRejected, 맞는 실패 사유가 없다는 답(빈 reasons)이면 TaskGenerationFailed
-    (다른 사례를 고르게). 고친 것은 검토 표시 문장으로 (prepare_coding_incident)."""
+    (다른 사례를 고르게). 고친 것은 검토 표시 문장으로 (prepare_coding_incident). 고친 재료는 스키마로 다시 검증한다 — 검증을 어긴
+    재료가 저장되면 그 인터뷰를 다시 읽지 못한다 (#351 H8)."""
     codes = {r.code for r in manifest.failure_reasons}
     params = {p.name for p in manifest.harness_params}
     update: dict[str, Any] = {}
@@ -290,16 +301,41 @@ def fit_seed_to_template(
         # 건너뛰었다 (2026-11-27 운영 co:sw.frontend 2건 — 오버레이 예약 순서·에디터 상태: 빌드 10번 모두 실패). 다시 불러도
         # 맞는 사유는 생기지 않으므로 선택을 바꾸게 한다
         raise TaskGenerationFailed(NO_TEMPLATE_REASON)
-    if outside := [r for r in seed.reasons if r not in codes]:
-        kept = [r for r in seed.reasons if r in codes]
-        if not kept:  # 비우면 '템플릿 사유 전체'가 되어 뜻이 바뀐다
+    # 표기만 다른 코드(lost-update·LOST_UPDATE·duplicate_records)는 템플릿 코드로 맞춘다 — 모델이 코드를 잘못 적은 것을 '맞는 사유가 없음'
+    # 으로 읽으면 시험할 수 있는 사례를 버리게 된다 (#351 반박 검토 1)
+    keys: dict[str, list[str]] = {}
+    for c in codes:
+        keys.setdefault(_code_key(c), []).append(c)
+    by_key = {k: v[0] for k, v in keys.items() if len(v) == 1}  # 키가 겹치는 코드는 맞추지 않는다
+    named = {
+        r: r if r in codes or not _CODE_SHAPE.fullmatch(r) else by_key.get(_code_key(r), r)
+        for r in seed.reasons
+    }
+    if spelled := {r: c for r, c in named.items() if r != c and c in codes}:
+        notes.append(
+            f"{FLAG_SEED_FIT}실패 사유 코드 표기를 템플릿에 맞춤 — "
+            + ", ".join(f"{r} → {c}" for r, c in spelled.items())
+        )
+    reasons = list(dict.fromkeys(named.values()))
+    if reasons != list(seed.reasons):
+        update["reasons"] = reasons
+    if outside := [r for r in reasons if r not in codes]:
+        kept = [r for r in reasons if r in codes]
+        if not kept:
+            # 비우면 '템플릿 사유 전체'가 되어 뜻이 바뀐다. 템플릿 밖 코드는 모델이 출력 계약을 어긴 것(맞는 사유가 없다는 답은 빈 목록 —
+            # 프롬프트 v2) — 다시 받는다
             raise OutputRejected("선택한 코딩 환경에서 검증할 수 없는 실패 조건입니다")
         update["reasons"] = kept
         notes.append(f"{FLAG_SEED_FIT}템플릿에 없는 실패 사유 {', '.join(outside)} 를 뺌")
     if seed.harness is None:
         raise OutputRejected("검증에 필요한 실행 조건을 코딩 환경과 맞춰 주세요")
     if unknown := [h for h in seed.harness if h not in params]:
-        update["harness"] = [h for h in seed.harness if h in params]
+        harness = [h for h in seed.harness if h in params]
+        update["harness"] = harness
+        # 뺀 조절값의 규칙·메모도 함께 뺀다 — 규칙이 남으면 FeatureSeed 검증(harness_rules ⊆ harness)을 어긴 채 저장돼 그 인터뷰를
+        # 다시 읽지 못했다 (Postgres 저장소는 저장 뒤 다시 읽으며 검증한다, #351 H8)
+        update["harness_rules"] = {k: v for k, v in seed.harness_rules.items() if k in harness}
+        update["harness_notes"] = {k: v for k, v in seed.harness_notes.items() if k in harness}
         notes.append(f"{FLAG_SEED_FIT}템플릿에 없는 조절값 {', '.join(unknown)} 를 뺌")
     # 공개된 업무 요구에 나온 말은 공개 쪽 금지 낱말이 될 수 없다 — 두면 명세 검사가 고칠 수 없는 재요청을 낸다 (설계 검사 #332 S-F6.
     # 프롬프트 지시만으로 막고 있었다). 낱말 목록은 이 재료를 쓰는 모든 검사가 그대로 받는다
@@ -307,6 +343,10 @@ def fit_seed_to_template(
         terms = list(getattr(seed, name))
         kept_terms = without_public(terms, seed.business_need)
         if dropped := [t for t in terms if t not in kept_terms]:
+            if name == "stage2_cause_terms" and not kept_terms:
+                # 원인 개념이 모두 업무 요구(지원자에게 보이는 1단계 상황)에 나왔다 — 업무 요구가 원인을 드러낸 재료다. 빼서 비우면 스키마를
+                # 어겨 저장한 인터뷰를 다시 읽지 못했고(#351 H8), 남겨도 명세 검사는 S-F6 예외로 그 낱말을 보지 않는다 — 다시 받는다
+                raise OutputRejected("재료의 업무 요구가 원인을 드러냅니다. 다시 시도해 주세요")
             update[name] = kept_terms
             notes.append(
                 f"{FLAG_SEED_FIT}업무 요구에 나온 말을 {name} 에서 뺌 — {', '.join(dropped)}"
@@ -317,7 +357,23 @@ def fit_seed_to_template(
     if bad_markers:
         update["fix_markers"] = markers
         notes.append(f"{FLAG_SEED_FIT}{marker_note(len(bad_markers), len(markers))}")
-    return (seed.model_copy(update=update) if update else seed), notes
+    if not update:
+        return seed, notes
+    # model_copy(update=) 는 검증하지 않는다 — 고친 재료가 스키마를 어기면 저장 전에 여기서 멈춘다 (다시 시도). 예전에는 저장 뒤 다시
+    # 읽을 때 터져 그 인터뷰의 모든 요청이 500 이 됐다 (#351 H8)
+    try:
+        return FeatureSeed.model_validate(seed.model_copy(update=update).model_dump()), notes
+    except ValidationError:
+        raise OutputRejected("재료를 코딩 환경에 맞추지 못했습니다. 다시 시도해 주세요") from None
+
+
+# 표기만 다른 코드로 볼 꼴 — 영문·숫자·구분 기호만. 'lost_update(해당 없음)'·'lost_update 아님' 같은 글은 맞추지 않는다 (두 번째 반박 검토 5)
+_CODE_SHAPE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_\-]*")
+
+
+def _code_key(code: str) -> str:
+    """사유 코드 표기 비교 — 대소문자·구분 기호·끝의 복수 s 를 무시한다."""
+    return re.sub(r"[^a-z0-9]", "", code.lower()).rstrip("s")
 
 
 def ready_coding_incident(incident: PublicIncident, template: Template) -> PublicIncident:

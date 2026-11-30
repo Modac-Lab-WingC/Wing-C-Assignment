@@ -100,8 +100,14 @@ class FeatureSeed(Schema):
     @field_validator("fix_markers")
     @classmethod
     def _markers_compile(cls, v: list[str]) -> list[str]:
-        for rx in v:
-            re.compile(rx)
+        for i, rx in enumerate(v):
+            try:
+                re.compile(rx)
+            except re.error as exc:
+                # re.error 는 ValueError 가 아니라 Pydantic 이 검증 오류로 바꾸지 않는다 — LLM 클라이언트의 형식 재시도를 지나쳐 '모델을
+                # 부르지 못했습니다'로 끝났다 (#351). 값은 싣지 않는다 (모델 출력 — 로그·오류 요약으로 간다)
+                # re.error.msg 에도 패턴 조각(그룹 이름·이스케이프)이 실린다 — 위치만 (반박 검토 9)
+                raise ValueError(f"fix_markers[{i}] 정규식이 아님 (위치 {exc.pos})") from None
         return v
 
     starter: str | None = None  # 검증된 시작 코드 예제 (data/feature_starters/<id>) — 없으면 명세만

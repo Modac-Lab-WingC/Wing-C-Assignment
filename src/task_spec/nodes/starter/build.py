@@ -478,6 +478,11 @@ class BuildOutcome:
 
 
 VARIANT_GATE = "⑩"  # 공개 테스트 변별 (#164)
+# 함정이 적힌 허용 설계가 없어 ⑪ 을 돌지 않은 빌드 (#351 H5) — README 는 함정을 '해당할 때만' 적게 해 공개 재료도 4건이 없다
+TRAPLESS_FLAG = (
+    f"숨은 테스트 함정 관문({TRAP_GATE}) 생략함 — 허용 설계 조건에 함정 문장 없음. "
+    "행동 기준의 함정을 숨은 테스트가 구별하는지 미확인"
+)
 _KEPT_PREVIOUS = (
     "다시 만들지 못해 이전 판을 유지함 —"  # 수리 회차 재생성 실패 (설계 검사 #332 T-F8)
 )
@@ -628,10 +633,16 @@ async def _trap_gate(
         return plan
     designs = list(b.task.accepted_designs)
     targets = {t.design_id: t for t in trap_targets(designs, b.plan)}
+    unread = unread_traps(designs)
     plan.flags += [
         f"숨은 테스트 함정 관문({TRAP_GATE}): 허용 설계 {d} 조건에 '함정'이 있음. 함정 문장을 해석하지 못함 — 사람 확인"
-        for d in unread_traps(designs)
+        for d in unread
     ]
+    if designs and not targets and not unread:
+        # 함정이 적힌 설계가 하나도 없으면 관문을 돌 것이 없다 — 예전에는 아무 표시 없이 끝나, 인터뷰 재료(허용 설계 함정 0/27)로 만든
+        # 과제는 행동 기준의 함정을 숨은 테스트가 가르는지 아무도 보지 않았다 (#351 H5)
+        plan.flags.append(TRAPLESS_FLAG)
+        return plan
     built = {k: o for k, o in out.overlays.items() if o.kind == "ref_accepted" and k in targets}
     if not built:
         return plan

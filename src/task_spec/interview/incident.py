@@ -21,7 +21,7 @@ from task_spec.interview.text import numbers
 from task_spec.llm.quotes import SECTION_MARKER, compact_for_quote, quote_in
 from task_spec.schemas import KnownIncidentCase, PublicIncident
 from task_spec.schemas.interview_incident import IncidentFact, IncidentInterviewOutput
-from task_spec.schemas.interview_state import InterviewState
+from task_spec.schemas.interview_state import InterviewState, TeamContext
 from task_spec.starter.templates import TEMPLATE_FOR_SUB
 
 Clean = Callable[[str], str]
@@ -150,6 +150,10 @@ def validate_incident(incident: PublicIncident, *, clean: Clean) -> PublicIncide
     return PublicIncident.model_validate(data)
 
 
+# 팀 맥락 칸 이름에 든 숫자 (expected_outcome_90_days → '90') — 모델 입력(assessment_context)의 칸 이름이라 비고에 옮겨 쓴다
+CONTEXT_LABEL_NUMBERS = frozenset(numbers(" ".join(TeamContext.model_fields)))
+
+
 def prepare_incident(
     output: IncidentInterviewOutput,
     *,
@@ -157,8 +161,10 @@ def prepare_incident(
     sub: str,
     source: str,
     check: Clean,
+    number_source: str | None = None,
 ) -> tuple[PublicIncident | None, list[IncidentFact], str]:
-    """모델 출력 → (사례 초안 | None, 빠진 칸, 다음 질문). 근거 인용이 원문에 없거나 불확실하면 그 칸을 다시 묻는다."""
+    """모델 출력 → (사례 초안 | None, 빠진 칸, 다음 질문). 근거 인용이 원문(source — 담당자 진술)에 없거나 불확실하면 그 칸을 다시
+    묻는다. 수치는 number_source(모델이 본 입력 전체 — 공고 줄·팀 맥락 포함, 없으면 source)에 있어야 한다 (#351 M16)."""
     evidence, _ = align_incident_evidence(output.evidence, source)
     missing = set(output.missing_fields)
     for field in FACT_LABELS:
@@ -187,8 +193,13 @@ def prepare_incident(
         data["feature"]["reviewed"] = False
         data["templates"] = [TEMPLATE_FOR_SUB[sub]] if sub in TEMPLATE_FOR_SUB else []
     candidate = validate_incident(PublicIncident.model_validate(data), clean=check)
-    content = json.dumps({k: getattr(candidate, k) for k in CONTENT_FIELDS}, ensure_ascii=False)
-    if numbers(content) - numbers(source):
+    # 사례 칸의 수는 원문에 있어야 한다. 비고(notes)도 재료 분석·함정 틀·⑤ 검증 LLM 입력으로 가므로 대조한다 — 다만 '제공된 맥락'을
+    # 쓰라는 지시대로 팀 맥락 칸 이름의 '90일'을 옮긴 것은 받는다 (#351 M16, 두 번째 반박 검토 1). 그 수를 다른 칸에는 허용하지 않는다
+    allowed = numbers(source if number_source is None else number_source)
+    content = json.dumps(
+        {k: getattr(candidate, k) for k in CONTENT_FIELDS if k != "notes"}, ensure_ascii=False
+    )
+    if (numbers(content) - allowed) or (numbers(candidate.notes) - allowed - CONTEXT_LABEL_NUMBERS):
         raise OutputRejected(
             "인터뷰에 근거가 없는 수치가 생성되었습니다. 답변을 보완해 다시 시도해 주세요"
         )

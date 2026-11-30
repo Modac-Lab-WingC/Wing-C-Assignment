@@ -157,3 +157,33 @@ async def test_interview_store_deletes_only_discarded_rows_at_the_revision() -> 
                 ([open_id, approved_id],),
             )
         await store.close()
+
+
+async def test_pg_store_refuses_a_state_that_would_not_read_back() -> None:
+    """#351 H8: 검증을 어긴 상태를 커밋하면 그 행을 다시 읽지 못해 인터뷰가 영구히 500 이었다 — 저장 전에 거절하고 행은 그대로 둔다."""
+    from task_spec.interview.store import StateNotStorable
+    from task_spec.spec.incidents import load_incidents
+    from tests.interview.conftest import REPO
+
+    u = _Urls().test_database_url
+    if u is None:
+        pytest.skip("TEST_DATABASE_URL 없음")
+    store = await PgInterviewStore.open(u.get_secret_value())
+    iid = f"int-{uuid.uuid4().hex}"
+    try:
+        row = await store.create(iid, _state())
+        public = load_incidents(REPO / "incidents" / "public_v1")["sw.backend"]
+        assert public.feature is not None
+        broken = public.model_copy(
+            update={"feature": public.feature.model_copy(update={"stage2_cause_terms": []})}
+        )
+        with pytest.raises(StateNotStorable):
+            await store.save(
+                iid, row.revision, row.state.model_copy(update={"incident_draft": broken})
+            )
+        again = await store.get(iid)
+        assert again is not None and again.revision == row.revision
+    finally:
+        async with store.pool.connection() as conn:
+            await conn.execute("DELETE FROM public.recruiter_interview WHERE id = %s", (iid,))
+        await store.close()
