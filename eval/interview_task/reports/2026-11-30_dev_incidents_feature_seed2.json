@@ -1,0 +1,783 @@
+{
+ "split": "dev",
+ "part": "incidents",
+ "source": "2026-11-30_dev_incident_extended4-answer4-answer_check2.json",
+ "versions": {
+  "interview_feature_seed": 2
+ },
+ "summary": {
+  "seed_samples": 4,
+  "seed_valid": 1.0,
+  "seed_stopped": 0,
+  "seed_designs_ok": 1.0,
+  "seed_hidden_single": 1.0,
+  "seed_markers_code": 1.0,
+  "seed_rule_clean": 0.0,
+  "seed_trapless": 1.0,
+  "seed_example_similar": 0,
+  "seed_cjk": 0,
+  "cost_usd": 0.013
+ },
+ "seeds": [
+  {
+   "id": "dev-01-payment-duplicate",
+   "valid": true,
+   "failure": "",
+   "reason_hit": false,
+   "concept_hit": false,
+   "harness_ok": false,
+   "need_leak": [],
+   "designs": 2,
+   "blocked": 0,
+   "no_fit": false,
+   "stopped": false,
+   "hidden_len": 49,
+   "hidden_sentences": 1,
+   "markers_code": true,
+   "rule_problems": [
+    "단서어(trigger_terms) 2개 — 3개 이상 필요 (운영 조건 표현과 흔한 바꿔 쓰기)",
+    "단서어가 긴 구절 (띄어쓰기 제외 12자 초과) — '결제 대행사 응답 지연 후 같은 주문 재시도'. 명세 검사가 단서어 전체를 대조해 바꿔 쓴 상황 글을 검출하지 못함",
+    "운영 상황·자료 칸에 시험 설계 말(하네스·테스트·주입) 포함 — trigger. 운영 조건은 운영 상황, 자료 종류는 자료 이름만 기재"
+   ],
+   "trapless": true,
+   "example_sim": 0.19,
+   "example_similar": false,
+   "cjk": [],
+   "seconds": 26.2,
+   "tokens": {
+    "in": 8430,
+    "out": 2985,
+    "reasoning": 2141
+   },
+   "cost_usd": 0.002667,
+   "output": {
+    "business_need": "주문 결제 대행 API를 추가한다. 주문 번호와 금액을 받아 결제 승인을 처리하고 승인 레코드를 저장한 뒤 결과를 반환한다. 주문 번호로 승인 내역을 조회하는 API도 둔다.",
+    "naive_impl": "주문 번호와 금액을 받아 결제 서비스 호출을 시뮬레이션하고, 매 요청마다 새 승인 레코드를 DB에 저장한 뒤 결과를 반환한다. 같은 주문 번호가 이미 처리되었는지 확인하지 않는다.",
+    "hidden_requirement": "같은 주문 번호로 결제 요청을 여러 번 보내도 승인 기록은 정확히 한 건만 남아야 한다.",
+    "trigger": "채점 하네스가 같은 주문 번호·같은 금액으로 요청을 차례로 두 번, 그리고 동시에 두 번 보낸 뒤 조회 API로 승인 건수를 확인한다. 공개 테스트(한 번 보내고 응답 확인)에서는 생기지 않는다.",
+    "why_naive_breaks": "매 요청마다 무조건 새 레코드를 저장하므로, 같은 주문 번호로 두 번 보내면 승인 기록이 두 건 쌓인다. 조회 API에서 hasSize(1)이 아니라 hasSize(2)가 되어 duplicate_record로 판정된다.",
+    "discoverable_by": [
+     "같은 주문 번호로 두 번 요청을 보내고 조회 API의 건수를 확인하는 테스트",
+     "결제 대행사 응답이 느릴 때 클라이언트 재시도 동작을 코드 리뷰로 추적"
+    ],
+    "accepted_designs": [
+     "[설계] 주문 번호로 승인 레코드를 조회하여 이미 존재하면 최초 결과를 반환하고, 없으면 새로 저장한다 (findByOrderId 후 orElseGet 저장) — 조건: 조회와 저장이 원자적으로 동작하거나 동시 요청에서도 한 건만 저장됨",
+     "[설계] 승인 테이블에 주문 번호 고유 제약(@Column(unique=true) 또는 @Table(uniqueConstraints))을 걸고, 중복 시 DataIntegrityViolationException을 잡아 기존 레코드를 반환한다 — 조건: 예외 처리 후에도 재시도 경로가 차단되지 않음"
+    ],
+    "stage2_symptom": "배포 후 결제 대행사 응답이 늦은 시간대에 같은 주문 번호로 승인 기록이 두 건 이상 쌓이고, 고객에게 중복 청구 문의가 들어온다.",
+    "stage2_evidence": [
+     "승인 테이블에서 같은 order_id가 2건 이상인 레코드 조회",
+     "결제 대행사 응답 지연 구간과 중복 승인 시각의 상관관계"
+    ],
+    "stage2_cause_terms": [
+     "멱등 키 부재",
+     "재시도 시 새 요청으로 처리",
+     "같은 주문 구분 불가"
+    ],
+    "leak_terms": [
+     "멱등",
+     "idempotency",
+     "재시도를 끄",
+     "같은 키로 재요청"
+    ],
+    "trigger_terms": [
+     "결제 대행사 응답 지연 후 같은 주문 재시도",
+     "같은 주문 번호로 중복 요청"
+    ],
+    "fix_markers": [
+     "findByOrderId|existsByOrderId",
+     "uniqueConstraints|@Column\\s*\\(\\s*unique",
+     "DataIntegrityViolationException|IntegrityConstraintViolationException"
+    ],
+    "task_shape": "code",
+    "starter": null,
+    "reviewed": false,
+    "contract_needs": [
+     {
+      "kind": "empty_record_entity",
+      "note": "결제 승인 기록 — 요청마다 생성되며, 같은 주문 번호에 대해 한 건만 존재해야 한다"
+     }
+    ],
+    "reasons": [
+     "duplicate_record"
+    ],
+    "harness": [],
+    "harness_notes": {},
+    "harness_rules": {},
+    "fault_by": null
+   },
+   "incident": {
+    "incident_id": "co:sw.backend:8c431759c8d1",
+    "sub": "sw.backend",
+    "title": "결제 대행사 응답 지연 시 요청 식별 키 부재로 인한 중복 승인",
+    "org": "가상회사",
+    "url": "",
+    "published": "",
+    "source_lang": "ko",
+    "symptom": "결제 대행사 응답이 늦을 때 같은 주문이 두 번 결제되는 현상이 발생했다.\n발생 조건: 결제 대행사 응답이 늦을 때, 같은 주문에 대해 재시도가 발생하여 중복 결제가 일어남",
+    "naive_fix": "앱의 자동 재시도를 껐습니다.",
+    "root_cause": "결제 요청에 요청 식별 키(idempotency key)가 없어서, 응답 지연으로 인한 재시도가 새로운 결제 요청으로 처리되어 같은 주문 번호로 승인이 두 번 기록되었다.",
+    "why_naive_fails": "중복의 원인은 재시도가 아니라 같은 요청을 구분하지 못한 것이어서, 재시도를 끄면 정상 복구만 막혔습니다.",
+    "key_insight": "재시도는 장애 복구를 위해 반드시 필요하며, 중복을 막으려면 재시도를 줄이는 것이 아니라 같은 요청을 식별할 수단을 추가해야 한다.",
+    "deep_structure": "멱등성이 없는 상태에서 재시도 메커니즘이 존재하면, 정상 복구와 중복 처리가 분리되지 않아 재시도를 끄면 복구가 막히고 켜면 중복이 생긴다. 요청 식별 키는 이 두 요구를 동시에 만족시키는 유일한 구조적 해법이다.",
+    "surface": [
+     "결제 요청 인터페이스(멱등 키 추가)",
+     "재시도 설정(켜기/끄기)"
+    ],
+    "tech": [
+     "REST API",
+     "결제 대행사 연동",
+     "멱등 키 패턴"
+    ],
+    "verified": false,
+    "notes": "trap_answers에서 실패 대응이 확인됨. 담당자가 직접 확인한 로그 근거와 조치 결과가 일치.",
+    "hypotheses": [],
+    "avoid_terms": [],
+    "hidden_terms": [
+     "요청 식별 키",
+     "idempotency key",
+     "멱등"
+    ],
+    "accepted_fixes": [
+     "주문 번호로 요청 식별 키를 생성하고, 같은 키로 재요청이 오면 최초 결과를 반환하도록 변경하여 같은 조건에서 중복 승인이 사라졌다."
+    ],
+    "source_literals": [],
+    "task_pattern": null,
+    "templates": [
+     "backend/java-spring-boot3-jpa"
+    ],
+    "feature": {
+     "business_need": "주문 결제 대행 API를 추가한다. 주문 번호와 금액을 받아 결제 승인을 처리하고 승인 레코드를 저장한 뒤 결과를 반환한다. 주문 번호로 승인 내역을 조회하는 API도 둔다.",
+     "naive_impl": "주문 번호와 금액을 받아 결제 서비스 호출을 시뮬레이션하고, 매 요청마다 새 승인 레코드를 DB에 저장한 뒤 결과를 반환한다. 같은 주문 번호가 이미 처리되었는지 확인하지 않는다.",
+     "hidden_requirement": "같은 주문 번호로 결제 요청을 여러 번 보내도 승인 기록은 정확히 한 건만 남아야 한다.",
+     "trigger": "채점 하네스가 같은 주문 번호·같은 금액으로 요청을 차례로 두 번, 그리고 동시에 두 번 보낸 뒤 조회 API로 승인 건수를 확인한다. 공개 테스트(한 번 보내고 응답 확인)에서는 생기지 않는다.",
+     "why_naive_breaks": "매 요청마다 무조건 새 레코드를 저장하므로, 같은 주문 번호로 두 번 보내면 승인 기록이 두 건 쌓인다. 조회 API에서 hasSize(1)이 아니라 hasSize(2)가 되어 duplicate_record로 판정된다.",
+     "discoverable_by": [
+      "같은 주문 번호로 두 번 요청을 보내고 조회 API의 건수를 확인하는 테스트",
+      "결제 대행사 응답이 느릴 때 클라이언트 재시도 동작을 코드 리뷰로 추적"
+     ],
+     "accepted_designs": [
+      "[설계] 주문 번호로 승인 레코드를 조회하여 이미 존재하면 최초 결과를 반환하고, 없으면 새로 저장한다 (findByOrderId 후 orElseGet 저장) — 조건: 조회와 저장이 원자적으로 동작하거나 동시 요청에서도 한 건만 저장됨",
+      "[설계] 승인 테이블에 주문 번호 고유 제약(@Column(unique=true) 또는 @Table(uniqueConstraints))을 걸고, 중복 시 DataIntegrityViolationException을 잡아 기존 레코드를 반환한다 — 조건: 예외 처리 후에도 재시도 경로가 차단되지 않음"
+     ],
+     "stage2_symptom": "배포 후 결제 대행사 응답이 늦은 시간대에 같은 주문 번호로 승인 기록이 두 건 이상 쌓이고, 고객에게 중복 청구 문의가 들어온다.",
+     "stage2_evidence": [
+      "승인 테이블에서 같은 order_id가 2건 이상인 레코드 조회",
+      "결제 대행사 응답 지연 구간과 중복 승인 시각의 상관관계"
+     ],
+     "stage2_cause_terms": [
+      "멱등 키 부재",
+      "재시도 시 새 요청으로 처리",
+      "같은 주문 구분 불가"
+     ],
+     "leak_terms": [
+      "멱등",
+      "idempotency",
+      "재시도를 끄",
+      "같은 키로 재요청"
+     ],
+     "trigger_terms": [
+      "결제 대행사 응답 지연 후 같은 주문 재시도",
+      "같은 주문 번호로 중복 요청"
+     ],
+     "fix_markers": [
+      "findByOrderId|existsByOrderId",
+      "uniqueConstraints|@Column\\s*\\(\\s*unique",
+      "DataIntegrityViolationException|IntegrityConstraintViolationException"
+     ],
+     "task_shape": "code",
+     "starter": null,
+     "reviewed": false,
+     "contract_needs": [
+      {
+       "kind": "empty_record_entity",
+       "note": "결제 승인 기록 — 요청마다 생성되며, 같은 주문 번호에 대해 한 건만 존재해야 한다"
+      }
+     ],
+     "reasons": [
+      "duplicate_record"
+     ],
+     "harness": [],
+     "harness_notes": {},
+     "harness_rules": {},
+     "fault_by": null
+    }
+   }
+  },
+  {
+   "id": "dev-02-stale-search",
+   "valid": true,
+   "failure": "",
+   "reason_hit": false,
+   "concept_hit": false,
+   "harness_ok": false,
+   "need_leak": [],
+   "designs": 2,
+   "blocked": 0,
+   "no_fit": false,
+   "stopped": false,
+   "hidden_len": 99,
+   "hidden_sentences": 1,
+   "markers_code": true,
+   "rule_problems": [
+    "단서어(trigger_terms) 2개 — 3개 이상 필요 (운영 조건 표현과 흔한 바꿔 쓰기)",
+    "단서어가 긴 구절 (띄어쓰기 제외 12자 초과) — '먼저 보낸 요청의 응답이 나중에 도착', '응답 순서가 요청 순서와 뒤바뀜'. 명세 검사가 단서어 전체를 대조해 바꿔 쓴 상황 글을 검출하지 못함"
+   ],
+   "trapless": true,
+   "example_sim": 0.27,
+   "example_similar": false,
+   "cjk": [],
+   "seconds": 48.2,
+   "tokens": {
+    "in": 8139,
+    "out": 4968,
+    "reasoning": 4096
+   },
+   "cost_usd": 0.003556,
+   "output": {
+    "business_need": "검색창에 입력하면 검색 API 를 호출하고 결과를 목록으로 보여주는 검색 화면을 추가한다. 입력이 비면 목록을 닫고, 검색 중에는 로딩 표시를 보여 주며, 요청 실패 시 오류 안내를 띄운다.",
+    "naive_impl": "입력값이 바뀔 때마다 디바운스(예: 300 ms)를 걸어 마지막 입력 뒤 일정 시간이 지나면 검색 API 를 호출하고, 응답이 오면 그대로 화면 목록을 갱신한다. 디바운스 시간을 늘려 요청 빈도를 줄이면 문제가 해결된다고 판단한다.",
+    "hidden_requirement": "여러 검색 요청의 응답이 도착 순서와 무관하게, 가장 마지막에 보낸 요청의 응답만 화면에 반영해야 한다 — 먼저 보낸 요청의 응답이 나중에 도착해도 이전 결과를 덮어쓰지 않는다.",
+    "trigger": "검색 API 를 두 번 이상 부르게 연달아 입력한 뒤, 두 번째 요청에 먼저 응답해 최신 결과가 보이는 것을 확인하고, 첫 번째 요청을 나중에 응답한다. 디바운스만 있는 구현에서는 이 늦은 응답이 화면을 덮어쓴다.",
+    "why_naive_breaks": "디바운스는 요청 발송 타이밍만 조절할 뿐, 이미 발송된 요청의 응답이 늦게 도착해 화면을 덮어쓰는 구조를 제어하지 못한다. 두 요청이 모두 in-flight 인 상태에서 먼저 나간 요청의 응답이 나중에 오면 최신 결과를 덮는다.",
+    "discoverable_by": [
+     "느린 네트워크에서 연달아 입력한 뒤 응답 도착 순서가 요청 순서와 뒤바뀌는 상황을 재현",
+     "디바운스 시간을 바꿔도 늦게 도착한 응답이 화면을 덮는지 확인"
+    ],
+    "accepted_designs": [
+     "[설계] 검색 요청마다 시퀀스 번호를 붙이고, 응답이 올 때 현재 최신 번호와 비교해 최신 요청의 응답만 화면에 반영한다 — 조건: 이전 요청의 실패(오류)도 최신 요청이 아닌 한 화면에 표시하지 않는다",
+     "[설계] 새 요청을 보낼 때 이전 요청을 AbortController 로 취소한다 — 조건: 취소된 요청의 응답·오류가 화면에 반영되지 않는다"
+    ],
+    "stage2_symptom": "검색창에 글자를 빠르게 바꿔 입력하면 화면에 이전 입력의 검색 결과가 뜬다. 느린 네트워크 환경에서 더 자주 재현된다.",
+    "stage2_evidence": [
+     "검색 API 응답 로그에서 요청 발송 순서와 응답 도착 순서가 불일치",
+     "화면에서 현재 입력값과 표시된 결과의 검색어가 다름"
+    ],
+    "stage2_cause_terms": [
+     "응답 도착 순서 불일치",
+     "요청 시퀀싱 부재",
+     "stale response overwrite"
+    ],
+    "leak_terms": [
+     "시퀀싱",
+     "요청 번호 비교",
+     "AbortController",
+     "latestRequestId",
+     "requestSeq"
+    ],
+    "trigger_terms": [
+     "먼저 보낸 요청의 응답이 나중에 도착",
+     "응답 순서가 요청 순서와 뒤바뀜"
+    ],
+    "fix_markers": [
+     "latestRequestId",
+     "requestIdRef",
+     "AbortController",
+     "\\.abort\\(\\)",
+     "seq\\s*===?\\s*latest"
+    ],
+    "task_shape": "code",
+    "starter": null,
+    "reviewed": false,
+    "contract_needs": [],
+    "reasons": [
+     "stale_response_shown",
+     "stale_error_shown"
+    ],
+    "harness": [],
+    "harness_notes": {},
+    "harness_rules": {},
+    "fault_by": null
+   },
+   "incident": {
+    "incident_id": "co:sw.frontend:de71158c298e",
+    "sub": "sw.frontend",
+    "title": "빠른 검색 입력 시 늦게 도착한 응답이 최신 결과를 덮어쓰는 문제",
+    "org": "가상회사",
+    "url": "",
+    "published": "",
+    "source_lang": "ko",
+    "symptom": "검색창에 글자를 빠르게 바꿔 입력하면 화면에 엉뚱한 검색 결과가 뜨는 문제\n발생 조건: 검색창에 글자를 빠르게 바꿔 입력할 때 발생하며, 느린 네트워크 환경에서 더 자주 재현됩니다.",
+    "naive_fix": "입력 뒤 요청을 보내기까지 기다리는 시간을 늘렸습니다.",
+    "root_cause": "먼저 보낸 검색 요청의 응답이 나중에 도착해 최신 결과를 덮어쓰는 구조",
+    "why_naive_fails": "기다리는 시간과 상관없이 늦게 온 응답이 최신 결과를 덮는 구조가 그대로였습니다.",
+    "key_insight": "문제의 핵심은 요청 발송 타이밍이 아니라 응답 도착 순서와 화면 반영 순서의 불일치이며, 디바운스는 전자만 조절할 뿐 후자를 제어하지 못한다.",
+    "deep_structure": "비동기 응답의 도착 순서가 요청 순서와 일치하지 않을 때, 최신 요청의 응답만 반영하는 순서 제어(시퀀싱)가 없으면 화면 결과가 뒤섞인다.",
+    "surface": [
+     "검색 요청-응답 처리 로직",
+     "디바운스 설정"
+    ],
+    "tech": [
+     "TypeScript",
+     "React"
+    ],
+    "verified": false,
+    "notes": "네트워크 탭 비교로 원인을 확인. 느린 망 조건에서 재현. trap_answers에서 디바운스 시간 증가가 실제 시도된 실패 대응임을 확인.",
+    "hypotheses": [],
+    "avoid_terms": [],
+    "hidden_terms": [
+     "요청 시퀀스 번호",
+     "마지막 요청의 응답만 반영"
+    ],
+    "accepted_fixes": [
+     "검색 요청마다 번호를 붙여 가장 마지막 요청의 응답만 화면에 반영하게 변경",
+     "같은 조건에서 재확인 시 항상 마지막 검색어 결과가 표시됨"
+    ],
+    "source_literals": [],
+    "task_pattern": null,
+    "templates": [
+     "frontend/react-vite-ts"
+    ],
+    "feature": {
+     "business_need": "검색창에 입력하면 검색 API 를 호출하고 결과를 목록으로 보여주는 검색 화면을 추가한다. 입력이 비면 목록을 닫고, 검색 중에는 로딩 표시를 보여 주며, 요청 실패 시 오류 안내를 띄운다.",
+     "naive_impl": "입력값이 바뀔 때마다 디바운스(예: 300 ms)를 걸어 마지막 입력 뒤 일정 시간이 지나면 검색 API 를 호출하고, 응답이 오면 그대로 화면 목록을 갱신한다. 디바운스 시간을 늘려 요청 빈도를 줄이면 문제가 해결된다고 판단한다.",
+     "hidden_requirement": "여러 검색 요청의 응답이 도착 순서와 무관하게, 가장 마지막에 보낸 요청의 응답만 화면에 반영해야 한다 — 먼저 보낸 요청의 응답이 나중에 도착해도 이전 결과를 덮어쓰지 않는다.",
+     "trigger": "검색 API 를 두 번 이상 부르게 연달아 입력한 뒤, 두 번째 요청에 먼저 응답해 최신 결과가 보이는 것을 확인하고, 첫 번째 요청을 나중에 응답한다. 디바운스만 있는 구현에서는 이 늦은 응답이 화면을 덮어쓴다.",
+     "why_naive_breaks": "디바운스는 요청 발송 타이밍만 조절할 뿐, 이미 발송된 요청의 응답이 늦게 도착해 화면을 덮어쓰는 구조를 제어하지 못한다. 두 요청이 모두 in-flight 인 상태에서 먼저 나간 요청의 응답이 나중에 오면 최신 결과를 덮는다.",
+     "discoverable_by": [
+      "느린 네트워크에서 연달아 입력한 뒤 응답 도착 순서가 요청 순서와 뒤바뀌는 상황을 재현",
+      "디바운스 시간을 바꿔도 늦게 도착한 응답이 화면을 덮는지 확인"
+     ],
+     "accepted_designs": [
+      "[설계] 검색 요청마다 시퀀스 번호를 붙이고, 응답이 올 때 현재 최신 번호와 비교해 최신 요청의 응답만 화면에 반영한다 — 조건: 이전 요청의 실패(오류)도 최신 요청이 아닌 한 화면에 표시하지 않는다",
+      "[설계] 새 요청을 보낼 때 이전 요청을 AbortController 로 취소한다 — 조건: 취소된 요청의 응답·오류가 화면에 반영되지 않는다"
+     ],
+     "stage2_symptom": "검색창에 글자를 빠르게 바꿔 입력하면 화면에 이전 입력의 검색 결과가 뜬다. 느린 네트워크 환경에서 더 자주 재현된다.",
+     "stage2_evidence": [
+      "검색 API 응답 로그에서 요청 발송 순서와 응답 도착 순서가 불일치",
+      "화면에서 현재 입력값과 표시된 결과의 검색어가 다름"
+     ],
+     "stage2_cause_terms": [
+      "응답 도착 순서 불일치",
+      "요청 시퀀싱 부재",
+      "stale response overwrite"
+     ],
+     "leak_terms": [
+      "시퀀싱",
+      "요청 번호 비교",
+      "AbortController",
+      "latestRequestId",
+      "requestSeq"
+     ],
+     "trigger_terms": [
+      "먼저 보낸 요청의 응답이 나중에 도착",
+      "응답 순서가 요청 순서와 뒤바뀜"
+     ],
+     "fix_markers": [
+      "latestRequestId",
+      "requestIdRef",
+      "AbortController",
+      "\\.abort\\(\\)",
+      "seq\\s*===?\\s*latest"
+     ],
+     "task_shape": "code",
+     "starter": null,
+     "reviewed": false,
+     "contract_needs": [],
+     "reasons": [
+      "stale_response_shown",
+      "stale_error_shown"
+     ],
+     "harness": [],
+     "harness_notes": {},
+     "harness_rules": {},
+     "fault_by": null
+    }
+   }
+  },
+  {
+   "id": "dev-03-batch-rerun",
+   "valid": true,
+   "failure": "",
+   "reason_hit": false,
+   "concept_hit": false,
+   "harness_ok": false,
+   "need_leak": [],
+   "designs": 2,
+   "blocked": 0,
+   "no_fit": false,
+   "stopped": false,
+   "hidden_len": 56,
+   "hidden_sentences": 1,
+   "markers_code": true,
+   "rule_problems": [
+    "단서어(trigger_terms) 2개 — 3개 이상 필요 (운영 조건 표현과 흔한 바꿔 쓰기)",
+    "운영 상황·자료 칸에 시험 설계 말(하네스·테스트·주입) 포함 — trigger, discoverable_by, stage2_evidence. 운영 조건은 운영 상황, 자료 종류는 자료 이름만 기재"
+   ],
+   "trapless": true,
+   "example_sim": 0.0,
+   "example_similar": false,
+   "cjk": [],
+   "seconds": 92.4,
+   "tokens": {
+    "in": 6014,
+    "out": 4845,
+    "reasoning": 4096
+   },
+   "cost_usd": 0.003179,
+   "output": {
+    "business_need": "일별 결제 원장(JSONL)을 읽어 날짜별 매출 합계·주문 수를 집계하여 Parquet 파일(out/daily_sales.parquet)에 저장하는 배치 스크립트를 작성한다. 명령행으로 --run-date 옵션을 받아 해당 날짜의 raw/YYYY-MM-DD/payments.jsonl 을 읽고, 출력 파일에 해당 날짜의 집계 행을 기록한다. 다른 날짜의 행은 보존한다.",
+    "naive_impl": "read_json으로 해당 날짜의 결제 레코드를 읽어 GROUP BY 후 집계한 결과를 기존 출력 Parquet에 pandas concat 또는 DuckDB UNION ALL로 덧붙여 INSERT한다. 출력 파일이 없으면 새로 만들고, 있으면 기존 행 위에 새 행을 추가한다.",
+    "hidden_requirement": "같은 날짜로 두 번 실행해도 출력 파일의 해당 날짜 행이 중복되지 않고 합계가 원장과 일치해야 한다.",
+    "trigger": "같은 --run-date로 스크립트를 두 번 실행한다.",
+    "why_naive_breaks": "첫 실행에서 해당 날짜 행을 추가하고, 두 번째 실행에서 같은 날짜 행을 다시 추가하므로 출력에 동일 날짜 행이 두 개 생겨 합계가 두 배가 된다.",
+    "discoverable_by": [
+     "같은 날짜로 두 번 실행한 뒤 출력 Parquet을 읽어 해당 날짜 행 수와 합계를 확인"
+    ],
+    "accepted_designs": [
+     "[설계] 실행 대상 날짜의 기존 행을 삭제한 뒤 집계 결과를 새로 삽입 — 조건: 삭제 대상은 --run-date와 일치하는 행만, 다른 날짜 행은 불변",
+     "[설계] 출력 파일을 읽을 때 날짜를 기본키로 하는 upsert(INSERT OR REPLACE)로 기록 — 조건: 같은 날짜 키가 있으면 기존 행을 덮어쓰고 없으면 추가"
+    ],
+    "stage2_symptom": "일 매출 집계 Parquet에서 특정 날짜의 행이 두 개 존재하고 합계가 결제 원장의 두 배",
+    "stage2_evidence": [
+     "출력 Parquet에서 해당 날짜 행이 2개",
+     "두 행의 amount 합이 원장 합계의 2배",
+     "실행 로그에 같은 날짜로 두 번 실행된 기록"
+    ],
+    "stage2_cause_terms": [
+     "append-only 쓰기",
+     "멱등성 부재",
+     "재실행 시 중복 적재"
+    ],
+    "leak_terms": [
+     "멱등",
+     "delete-then-insert",
+     "삭제 후 삽입"
+    ],
+    "trigger_terms": [
+     "같은 날짜로 두 번 실행",
+     "재실행 후 출력 중복"
+    ],
+    "fix_markers": [
+     "DELETE\\s+FROM.*WHERE.*date",
+     "INSERT\\s+OR\\s+REPLACE",
+     "CREATE\\s+OR\\s+REPLACE\\s+TABLE"
+    ],
+    "task_shape": "code",
+    "starter": null,
+    "reviewed": false,
+    "contract_needs": [
+     {
+      "kind": "stateful_target",
+      "note": "출력 Parquet 파일이 날짜별로 행을 누적하는 대상 — 같은 날짜 재실행 시 기존 행이 보존·중복되지 않아야 함"
+     }
+    ],
+    "reasons": [
+     "rerun_not_idempotent"
+    ],
+    "harness": [],
+    "harness_notes": {},
+    "harness_rules": {},
+    "fault_by": null
+   },
+   "incident": {
+    "incident_id": "co:data.eng:6ce561f28663",
+    "sub": "data.eng",
+    "title": "실패 후 수동 재실행이 일 매출 집계 합계를 두 배로 만든 사례",
+    "org": "가상회사",
+    "url": "",
+    "published": "",
+    "source_lang": "ko",
+    "symptom": "일 매출 집계 표에서 특정 날의 매출이 평소의 두 배로 나타남\n발생 조건: 배치 작업이 실패 알림을 받은 뒤 수동으로 재실행되는 상황",
+    "naive_fix": "재실행 전에 담당자가 표를 손으로 정리하는 절차를 만들었습니다.",
+    "root_cause": "집계 배치 작업이 같은 날짜 데이터를 삭제하지 않고 계속 덧붙여 넣는 구조였으며, 해당 날 배치가 실패 알림을 받은 뒤 수동으로 한 번 더 실행되어 동일 날짜 데이터가 중복 적재됨",
+    "why_naive_fails": "작업 자체가 같은 날짜를 다시 넣어도 결과가 같게 되어 있지 않아 사람이 빠뜨리면 그대로 중복됐습니다.",
+    "key_insight": "실행 이력에서 실패 알림 뒤 수동 재실행 기록을 확인한 것이, 단순 데이터 오류가 아닌 작업 구조의 멱등성 부재임을 드러낸 단서",
+    "deep_structure": "배치 파이프라인에서 재실행 가능성이 전제될 때, 쓰기 패턴이 삭제 후 삽입(delete-then-insert)이 아닌 순수 추가(append-only)이면 실패·재실행이 곧 데이터 중복이 됨. 멱등성은 작업 자체의 속성이어야 하며, 사람 절차로 보완하면 누락 시 다시 깨짐",
+    "surface": [
+     "배치 작업의 쓰기 패턴(추가 vs 삭제 후 삽입)",
+     "실패 후 재실행 절차"
+    ],
+    "tech": [
+     "SQL",
+     "배치 작업"
+    ],
+    "verified": false,
+    "notes": "공고의 90일 기대 성과(반복 장애 제거)와 판단 기준(되돌릴 수 있는지 먼저 본다)이 이 사례와 일치. trap_answers의 naive_fix는 실제 시도된 것으로 unknown=false.",
+    "hypotheses": [],
+    "avoid_terms": [],
+    "hidden_terms": [
+     "멱등(idempotent)",
+     "delete-then-insert"
+    ],
+    "accepted_fixes": [
+     "날짜 단위로 그날 결과를 비운 뒤 다시 쓰도록 변경",
+     "같은 날짜를 두 번 실행해도 합계가 원장과 동일함을 확인"
+    ],
+    "source_literals": [
+     "집계 작업이 같은 날짜 데이터를 지우지 않고 계속 덧붙여 넣는 구조였습니다.",
+     "날짜 단위로 그날 결과를 비운 뒤 다시 쓰도록 바꿨고, 같은 날짜를 두 번 돌려도 합계가 원장과 같았습니다."
+    ],
+    "task_pattern": "qa_mutation",
+    "templates": [
+     "data/python-duckdb"
+    ],
+    "feature": {
+     "business_need": "일별 결제 원장(JSONL)을 읽어 날짜별 매출 합계·주문 수를 집계하여 Parquet 파일(out/daily_sales.parquet)에 저장하는 배치 스크립트를 작성한다. 명령행으로 --run-date 옵션을 받아 해당 날짜의 raw/YYYY-MM-DD/payments.jsonl 을 읽고, 출력 파일에 해당 날짜의 집계 행을 기록한다. 다른 날짜의 행은 보존한다.",
+     "naive_impl": "read_json으로 해당 날짜의 결제 레코드를 읽어 GROUP BY 후 집계한 결과를 기존 출력 Parquet에 pandas concat 또는 DuckDB UNION ALL로 덧붙여 INSERT한다. 출력 파일이 없으면 새로 만들고, 있으면 기존 행 위에 새 행을 추가한다.",
+     "hidden_requirement": "같은 날짜로 두 번 실행해도 출력 파일의 해당 날짜 행이 중복되지 않고 합계가 원장과 일치해야 한다.",
+     "trigger": "같은 --run-date로 스크립트를 두 번 실행한다.",
+     "why_naive_breaks": "첫 실행에서 해당 날짜 행을 추가하고, 두 번째 실행에서 같은 날짜 행을 다시 추가하므로 출력에 동일 날짜 행이 두 개 생겨 합계가 두 배가 된다.",
+     "discoverable_by": [
+      "같은 날짜로 두 번 실행한 뒤 출력 Parquet을 읽어 해당 날짜 행 수와 합계를 확인"
+     ],
+     "accepted_designs": [
+      "[설계] 실행 대상 날짜의 기존 행을 삭제한 뒤 집계 결과를 새로 삽입 — 조건: 삭제 대상은 --run-date와 일치하는 행만, 다른 날짜 행은 불변",
+      "[설계] 출력 파일을 읽을 때 날짜를 기본키로 하는 upsert(INSERT OR REPLACE)로 기록 — 조건: 같은 날짜 키가 있으면 기존 행을 덮어쓰고 없으면 추가"
+     ],
+     "stage2_symptom": "일 매출 집계 Parquet에서 특정 날짜의 행이 두 개 존재하고 합계가 결제 원장의 두 배",
+     "stage2_evidence": [
+      "출력 Parquet에서 해당 날짜 행이 2개",
+      "두 행의 amount 합이 원장 합계의 2배",
+      "실행 로그에 같은 날짜로 두 번 실행된 기록"
+     ],
+     "stage2_cause_terms": [
+      "append-only 쓰기",
+      "멱등성 부재",
+      "재실행 시 중복 적재"
+     ],
+     "leak_terms": [
+      "멱등",
+      "delete-then-insert",
+      "삭제 후 삽입"
+     ],
+     "trigger_terms": [
+      "같은 날짜로 두 번 실행",
+      "재실행 후 출력 중복"
+     ],
+     "fix_markers": [
+      "DELETE\\s+FROM.*WHERE.*date",
+      "INSERT\\s+OR\\s+REPLACE",
+      "CREATE\\s+OR\\s+REPLACE\\s+TABLE"
+     ],
+     "task_shape": "code",
+     "starter": null,
+     "reviewed": false,
+     "contract_needs": [
+      {
+       "kind": "stateful_target",
+       "note": "출력 Parquet 파일이 날짜별로 행을 누적하는 대상 — 같은 날짜 재실행 시 기존 행이 보존·중복되지 않아야 함"
+      }
+     ],
+     "reasons": [
+      "rerun_not_idempotent"
+     ],
+     "harness": [],
+     "harness_notes": {},
+     "harness_rules": {},
+     "fault_by": null
+    }
+   }
+  },
+  {
+   "id": "dev-05-cache-expiry",
+   "valid": true,
+   "failure": "",
+   "reason_hit": false,
+   "concept_hit": false,
+   "harness_ok": false,
+   "need_leak": [],
+   "designs": 2,
+   "blocked": 0,
+   "no_fit": false,
+   "stopped": false,
+   "hidden_len": 83,
+   "hidden_sentences": 1,
+   "markers_code": true,
+   "rule_problems": [
+    "단서어(trigger_terms) 2개 — 3개 이상 필요 (운영 조건 표현과 흔한 바꿔 쓰기)",
+    "단서어가 긴 구절 (띄어쓰기 제외 12자 초과) — '한꺼번에 채운 캐시가 같은 시각에 만료', '이벤트 직후 동시 요청이 DB로 몰림'. 명세 검사가 단서어 전체를 대조해 바꿔 쓴 상황 글을 검출하지 못함"
+   ],
+   "trapless": true,
+   "example_sim": 0.24,
+   "example_similar": false,
+   "cjk": [],
+   "seconds": 52.2,
+   "tokens": {
+    "in": 8186,
+    "out": 5125,
+    "reasoning": 4096
+   },
+   "cost_usd": 0.003637,
+   "output": {
+    "business_need": "상품 목록 조회 API를 추가한다. 상품 정보를 캐시에 저장하여 DB 부하를 줄이고, 캐시 미스 시에만 DB에서 조회한다. 상품 정보가 변경되면 캐시에도 반영되어야 한다.",
+    "naive_impl": "상품을 조회할 때 캐시에 없으면 DB에서 읽고 고정 TTL(예: 60초)로 캐시에 저장한다. 모든 항목이 같은 TTL을 가지므로 같은 시점에 생성되면 같은 시점에 만료된다.",
+    "hidden_requirement": "캐시 항목의 만료 시각이 항목마다 흩어져야 한다 — 대량 캐시가 같은 시점에 채워진 뒤 만료될 때 동시 요청이 DB 연결 풀을 초과하지 않아야 한다.",
+    "trigger": "이벤트 직전에 모든 인기 상품 캐시를 한꺼번에 채운 뒤, TTL이 만료되는 순간 N개 상품에 대한 동시 요청이 같은 시각에 들어온다. 고정 TTL이면 모든 항목이 동시에 만료되어 N개 요청이 전부 DB로 몰린다.",
+    "why_naive_breaks": "모든 캐시 항목이 같은 고정 TTL을 가지므로 같은 시점에 생성하면 같은 시점에 만료된다. 만료 직후 동시 요청이 모두 캐시 미스로 DB에 도달하여 연결 풀 크기를 초과한다.",
+    "discoverable_by": [
+     "이벤트 직후 상품 목록 API 응답 시간이 급격히 느려지는 모니터링",
+     "DB 연결 풀 고갈(pool exhaustion) 로그",
+     "만료 시각 전후의 DB 요청 수 스파이크"
+    ],
+    "accepted_designs": [
+     "[설계] TTL jitter: 캐시 항목마다 만료 시각에 무작위 오프셋을 추가하여 동시 만료를 방지한다 — 조건: 다음 이벤트 때 DB 사용률이 평소와 같음을 확인",
+     "[설계] 만료 전 선제 갱신: 캐시가 만료되기 전에 백그라운드에서 미리 다시 채운다 — 조건: 상품 정보 변경 시 캐시 일관성이 유지되어야 한다"
+    ],
+    "stage2_symptom": "이벤트를 시작한 직후 상품 목록 API가 몇 분 동안 아주 느려진다.",
+    "stage2_evidence": [
+     "만료 직전과 직후의 DB 요청 수 비교: 직후에 급증",
+     "HikariCP 연결 풀 고갈 로그(Connection is not available, request timed out)",
+     "동일 시각에 생성된 캐시 항목들의 만료 시각이 동일함"
+    ],
+    "stage2_cause_terms": [
+     "동시 만료(simultaneous expiration)",
+     "캐시 스탬피드(cache stampede)",
+     "고정 TTL(fixed TTL)"
+    ],
+    "leak_terms": [
+     "jitter",
+     "동시 만료",
+     "staggered expiry",
+     "만료 시각을 흩"
+    ],
+    "trigger_terms": [
+     "한꺼번에 채운 캐시가 같은 시각에 만료",
+     "이벤트 직후 동시 요청이 DB로 몰림"
+    ],
+    "fix_markers": [
+     "ThreadLocalRandom.*nextInt.*ttl",
+     "Math\\.random\\(\\).*ttl",
+     "ttl.*\\+.*random",
+     "jitter",
+     "RandomizedExpiry",
+     "expireAfterWrite.*\\+.*random"
+    ],
+    "task_shape": "code",
+    "starter": null,
+    "reviewed": false,
+    "contract_needs": [
+     {
+      "kind": "empty_record_entity",
+      "note": "상품 엔티티 — 시드 데이터로 N개 상품 행이 있고, 조회 API가 각 상품을 id로 읽는다"
+     }
+    ],
+    "reasons": [
+     "pool_acquire_timeout"
+    ],
+    "harness": [
+     "pool_size",
+     "concurrency",
+     "query_delay_ms"
+    ],
+    "harness_notes": {
+     "pool_size": "채점 시 HikariCP maximumPoolSize로 설정. concurrency > pool_size이면 동시 요청이 연결을 얻지 못해 타임아웃",
+     "concurrency": "버스트 한 번의 동시 요청 수 = 상품 수. 캐시 만료 후 모든 요청이 DB로 몰리는 상황을 재현",
+     "query_delay_ms": "DB 쿼리마다 지연을 추가하여 연결 보유 시간을 늘림. 동시 요청이 풀을 초과하는 것을 관찰 가능하게 함"
+    },
+    "harness_rules": {},
+    "fault_by": "item"
+   },
+   "incident": {
+    "incident_id": "co:sw.backend:9c880487886f",
+    "sub": "sw.backend",
+    "title": "이벤트 직후 인기 상품 캐시 동시 만료로 DB 부하 스파이크 발생",
+    "org": "가상회사",
+    "url": "",
+    "published": "",
+    "source_lang": "ko",
+    "symptom": "이벤트를 시작한 직후 상품 목록 API가 몇 분 동안 아주 느려졌다.\n발생 조건: 이벤트를 시작한 직후, 이벤트 직전에 채운 인기 상품 캐시들이 같은 시각에 함께 만료되는 상황",
+    "naive_fix": "캐시 만료 시간을 더 길게 설정하여 이벤트 직후 만료 시점을 늦추는 대응",
+    "root_cause": "이벤트 직전에 채운 인기 상품 캐시들이 같은 시각에 함께 만료되어, 그 순간 요청이 한꺼번에 DB로 몰렸다.",
+    "why_naive_fails": "만료 시간을 uniformly 늘려도 모든 캐시가 여전히 같은 시각에 만료되므로, 이벤트 직후 DB 부하 스파이크는 반복된다.",
+    "key_insight": "캐시 만료 시각이 항목마다 독립적으로 흩어져야 동시 만료로 인한 DB 스탬피드를 막을 수 있다.",
+    "deep_structure": "대규모 캐시 세트가 단일 트리거(이벤트)로 동시에 생성되면 TTL이 동일할 경우 만료도 동시에 발생하여 하위 저장소에 순간 부하가 집중된다.",
+    "surface": [
+     "캐시 TTL 설정",
+     "캐시 생성 시점"
+    ],
+    "tech": [
+     "cache",
+     "DB",
+     "TTL"
+    ],
+    "verified": false,
+    "notes": "trap_answers.unknown=true이므로 naive_fix와 why_naive_fails는 확인된 원인(동시 만료)에서 도출한 가상 함정 후보입니다. 실제 실패 시도가 확인되지 않았습니다.\n실제 실패 시도는 확인되지 않음. 흔한 대응은 가상 함정 후보입니다.",
+    "hypotheses": [],
+    "avoid_terms": [],
+    "hidden_terms": [
+     "동시 만료",
+     "한꺼번에 DB로 몰림"
+    ],
+    "accepted_fixes": [
+     "캐시 만료 시각을 항목마다 조금씩 다르게 흩뜨림(TTL jitter)",
+     "다음 이벤트 때 DB 사용률이 평소와 같음을 확인"
+    ],
+    "source_literals": [],
+    "task_pattern": null,
+    "templates": [
+     "backend/java-spring-boot3-jpa"
+    ],
+    "feature": {
+     "business_need": "상품 목록 조회 API를 추가한다. 상품 정보를 캐시에 저장하여 DB 부하를 줄이고, 캐시 미스 시에만 DB에서 조회한다. 상품 정보가 변경되면 캐시에도 반영되어야 한다.",
+     "naive_impl": "상품을 조회할 때 캐시에 없으면 DB에서 읽고 고정 TTL(예: 60초)로 캐시에 저장한다. 모든 항목이 같은 TTL을 가지므로 같은 시점에 생성되면 같은 시점에 만료된다.",
+     "hidden_requirement": "캐시 항목의 만료 시각이 항목마다 흩어져야 한다 — 대량 캐시가 같은 시점에 채워진 뒤 만료될 때 동시 요청이 DB 연결 풀을 초과하지 않아야 한다.",
+     "trigger": "이벤트 직전에 모든 인기 상품 캐시를 한꺼번에 채운 뒤, TTL이 만료되는 순간 N개 상품에 대한 동시 요청이 같은 시각에 들어온다. 고정 TTL이면 모든 항목이 동시에 만료되어 N개 요청이 전부 DB로 몰린다.",
+     "why_naive_breaks": "모든 캐시 항목이 같은 고정 TTL을 가지므로 같은 시점에 생성하면 같은 시점에 만료된다. 만료 직후 동시 요청이 모두 캐시 미스로 DB에 도달하여 연결 풀 크기를 초과한다.",
+     "discoverable_by": [
+      "이벤트 직후 상품 목록 API 응답 시간이 급격히 느려지는 모니터링",
+      "DB 연결 풀 고갈(pool exhaustion) 로그",
+      "만료 시각 전후의 DB 요청 수 스파이크"
+     ],
+     "accepted_designs": [
+      "[설계] TTL jitter: 캐시 항목마다 만료 시각에 무작위 오프셋을 추가하여 동시 만료를 방지한다 — 조건: 다음 이벤트 때 DB 사용률이 평소와 같음을 확인",
+      "[설계] 만료 전 선제 갱신: 캐시가 만료되기 전에 백그라운드에서 미리 다시 채운다 — 조건: 상품 정보 변경 시 캐시 일관성이 유지되어야 한다"
+     ],
+     "stage2_symptom": "이벤트를 시작한 직후 상품 목록 API가 몇 분 동안 아주 느려진다.",
+     "stage2_evidence": [
+      "만료 직전과 직후의 DB 요청 수 비교: 직후에 급증",
+      "HikariCP 연결 풀 고갈 로그(Connection is not available, request timed out)",
+      "동일 시각에 생성된 캐시 항목들의 만료 시각이 동일함"
+     ],
+     "stage2_cause_terms": [
+      "동시 만료(simultaneous expiration)",
+      "캐시 스탬피드(cache stampede)",
+      "고정 TTL(fixed TTL)"
+     ],
+     "leak_terms": [
+      "jitter",
+      "동시 만료",
+      "staggered expiry",
+      "만료 시각을 흩"
+     ],
+     "trigger_terms": [
+      "한꺼번에 채운 캐시가 같은 시각에 만료",
+      "이벤트 직후 동시 요청이 DB로 몰림"
+     ],
+     "fix_markers": [
+      "ThreadLocalRandom.*nextInt.*ttl",
+      "Math\\.random\\(\\).*ttl",
+      "ttl.*\\+.*random",
+      "jitter",
+      "RandomizedExpiry",
+      "expireAfterWrite.*\\+.*random"
+     ],
+     "task_shape": "code",
+     "starter": null,
+     "reviewed": false,
+     "contract_needs": [
+      {
+       "kind": "empty_record_entity",
+       "note": "상품 엔티티 — 시드 데이터로 N개 상품 행이 있고, 조회 API가 각 상품을 id로 읽는다"
+      }
+     ],
+     "reasons": [
+      "pool_acquire_timeout"
+     ],
+     "harness": [
+      "pool_size",
+      "concurrency",
+      "query_delay_ms"
+     ],
+     "harness_notes": {
+      "pool_size": "채점 시 HikariCP maximumPoolSize로 설정. concurrency > pool_size이면 동시 요청이 연결을 얻지 못해 타임아웃",
+      "concurrency": "버스트 한 번의 동시 요청 수 = 상품 수. 캐시 만료 후 모든 요청이 DB로 몰리는 상황을 재현",
+      "query_delay_ms": "DB 쿼리마다 지연을 추가하여 연결 보유 시간을 늘림. 동시 요청이 풀을 초과하는 것을 관찰 가능하게 함"
+     },
+     "harness_rules": {},
+     "fault_by": "item"
+    }
+   }
+  }
+ ]
+}
