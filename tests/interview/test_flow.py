@@ -481,6 +481,36 @@ async def test_discard_deletes_mapping_and_closes_the_interview(session: Session
     assert viewed.status_code == 200 and viewed.json()["stage"] == "discarded"
 
 
+async def test_case_draft_with_new_hanja_is_asked_again_then_blocked(session: Session) -> None:
+    """2026-11-30 사용자 '한자는 막는다' (llm/hanja): 입력에 없던 한자가 든 ③ 출력은 칸 위치를 알려 한 번 더 받고, 또 섞이면 그 턴을
+    저장하지 않고 다시 시도 안내(503) — 표시만 하던 #352 M12 를 바꿨다."""
+    import json
+
+    await session.start()
+    clean = complete_output().model_dump(mode="json")
+    mixed = copy.deepcopy(clean)
+    mixed["incident"]["root_cause"] += " 并发 요청"
+    revision = session.revision
+    session.backend.push(
+        Completion(json.dumps(mixed, ensure_ascii=False)),
+        Completion(json.dumps(mixed, ensure_ascii=False)),
+    )
+    blocked = await session.post("project", text=PROJECT)
+    assert blocked.status_code == 503 and blocked.json()["error"]["code"] == "service_unavailable"
+    assert session.revision == revision
+
+    session.backend.push(
+        Completion(json.dumps(mixed, ensure_ascii=False)),
+        Completion(json.dumps(clean, ensure_ascii=False)),
+    )
+    reply = await session.post("project", text=PROJECT)
+    assert reply.status_code == 200, reply.text
+    assert len(session.backend.prompts) == 4
+    # 재요청 문구는 칸 위치만 — 섞인 글자(모델 출력 조각)는 싣지 않는다
+    assert "한자가 섞인 칸 incident.root_cause" in session.backend.prompts[-1]
+    assert "并发" not in json.dumps(reply.json()["incident_draft"], ensure_ascii=False)
+
+
 async def test_case_interview_drops_material_fields_it_does_not_use(session: Session) -> None:
     """#352 M5: ③ 출력의 쓰지 않는 칸(기능형 재료·템플릿·기준 답안)은 검증 전에 버린다 — 예전에는 재료 칸의 형식 오류(허용 설계
     1개)가 형식 재시도 뒤 그 턴을 503 으로 만들었다. 재료는 ⑧ 이 새로 만들고, 담당자는 그 칸을 고칠 수 없다."""

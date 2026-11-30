@@ -29,6 +29,7 @@ from pydantic import ValidationError
 from task_spec.interview.errors import OutputRejected
 from task_spec.interview.frame_leaks import FLAG_FRAME_LEAK, frame_leak_flags
 from task_spec.llm import LLMClient
+from task_spec.llm.hanja import call_korean
 from task_spec.nodes.pseudonymize.detectors import TOKEN_RE
 from task_spec.nodes.pseudonymize.interview import has_contact_pattern
 from task_spec.ontology.queries import evidence
@@ -275,7 +276,8 @@ async def prepare_coding_incident(
         "public_examples": public_examples,
     }
     fields = prompt.input_model.model_fields
-    result = await llm.call(
+    result = await call_korean(
+        llm,
         assemble(
             prompt,
             prompt.input_model.model_validate({k: v for k, v in given.items() if k in fields}),

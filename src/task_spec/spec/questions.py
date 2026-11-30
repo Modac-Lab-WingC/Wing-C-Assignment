@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 
 from task_spec.llm import LLMClient
 from task_spec.llm.client import EmptyResponse, SchemaViolation, TransientLLMError
+from task_spec.llm.hanja import call_korean
 from task_spec.nodes.pseudonymize import load_claim_texts
 from task_spec.ontology.relatedness import Relatedness
 from task_spec.prompting import PromptRegistry, assemble
@@ -93,7 +94,7 @@ async def make_questions(
         )
         prompt = assemble(template, payload, ontology_version=ontology_version)
         try:
-            r = await llm.call(prompt, SlotQuestionsOutput)
+            r = await call_korean(llm, prompt, SlotQuestionsOutput)
         except (SchemaViolation, EmptyResponse, TransientLLMError) as exc:
             res.errors.append(
                 NodeError(

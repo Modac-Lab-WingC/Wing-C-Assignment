@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import asyncio
 import copy
-import json
 import logging
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping, Sequence
@@ -157,6 +156,7 @@ from task_spec.interview.trap_frame import TASK as TRAP_TASK
 from task_spec.llm import LLMClient, SchemaViolation, TransientLLMError
 from task_spec.llm.backend import TextCallback
 from task_spec.llm.client import EmptyResponse
+from task_spec.llm.hanja import call_korean
 from task_spec.llm.quotes import quote_in
 from task_spec.nodes.pseudonymize import (
     InterviewMappingGone,
@@ -221,7 +221,6 @@ from task_spec.spec.draft import FLAG_DRAFT_FAILED, FLAG_DRAFT_INVALID, FLAG_DRA
 from task_spec.spec.feature import trap_link_problems
 from task_spec.spec.incidents import incident_block, incident_by_id, known_cases_block
 from task_spec.spec.material_rules import (
-    cjk_chars,
     content_flags,
     structure_flags,
     task_side_flags,
@@ -844,7 +843,8 @@ class InterviewService:
             state.incident_id = new_incident_id(state.incident_sub)
         try:
             result = await self._llm(
-                llm.call(
+                call_korean(
+                    llm,
                     assemble(
                         prompts.get(INCIDENT_PROMPT),
                         IncidentInterviewInput(
@@ -2115,11 +2115,6 @@ class InterviewService:
                 )
             task_json = spec.common_task.model_dump(mode="json", include=TARGETED_TASK_FIELDS)
             check = self._check(mapping)
-            seen_cjk = cjk_chars(
-                "\n".join(
-                    [text, target.hidden_condition, json.dumps(task_json, ensure_ascii=False)]
-                )
-            )
             try:
                 prompt = assemble(
                     prompts.get(TARGETED_PROMPT),
@@ -2130,8 +2125,10 @@ class InterviewService:
                     ),
                     ontology_version=spec.ontology_version,
                 )
-                for attempt in range(2):
-                    result = await self._llm(llm.call(prompt, TargetedAnswerDraftOutput))
+                for _ in range(2):
+                    # 지원자가 물으면 그대로 받는 답이다 — 입력에 없던 한자(생성 모델이 섞은 중국어 낱말)는 형식 재요청, 또 섞이면 실패
+                    # (llm/hanja, 2026-11-30 사용자 '한자는 막는다'). 입력의 한자(담당자 질문·과제 글의 한자 표기)를 옮긴 것은 받는다
+                    result = await self._llm(call_korean(llm, prompt, TargetedAnswerDraftOutput))
                     answer = check(result.parsed.answer)
                     if mentions_artifact_id(answer):
                         reason = "artifact_id"
@@ -2139,11 +2136,6 @@ class InterviewService:
                         reason = "answer_copy"
                     elif len(answer) > ANSWER_MAX:
                         reason = "too_long"
-                    elif attempt == 0 and cjk_chars(answer) - seen_cjk:
-                        # 지원자가 물으면 그대로 받는 답이다 — 생성 모델이 섞은 중국어 낱말은 한 번 더 받는다 (#352 M12). 입력에 있던
-                        # 한자(담당자 질문·과제 글의 한자 표기)를 옮긴 것은 받는다 (반박 검토 A1-4). 두 번째에도 섞이면 막지 않고 돌려준다 —
-                        # 표시만 한다는 결정대로, 답을 저장하면 ⑧ 의 한자 표시(cjk_flags)로 보인다 (브랜치 리뷰 1)
-                        reason = "cjk"
                     else:
                         await asyncio.to_thread(self.pseudo.save, interview_id, mapping)
                         return {"question_id": question_id, "answer": answer}

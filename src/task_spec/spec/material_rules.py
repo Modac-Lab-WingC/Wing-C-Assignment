@@ -16,6 +16,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from task_spec.llm.hanja import CJK
 from task_spec.schemas import FeatureSeed, PublicIncident
 from task_spec.schemas.template import TemplateManifest
 from task_spec.spec.draft import _phrase
@@ -44,9 +45,7 @@ _TEST_PROCEDURE = re.compile(
     r"두\s*번\s*실행(하고|하여|해|하면|한\s)|실행한\s*뒤|보낸\s*뒤|넣은\s*뒤"
 )
 _PROCEDURE_FIELDS = ("discoverable_by", "stage2_evidence")
-_CJK = re.compile(
-    r"[㐀-䶿一-鿿豈-﫿]"
-)  # 한자 — 한국어 출력에 섞인 중국어 낱말 (운영 인터뷰 사례 2/4)
+_CJK = CJK  # 한자 — 한국어 출력에 섞인 중국어 낱말 (운영 인터뷰 사례 2/4). 생성 단계 막기(llm/hanja)와 같은 범위
 # 한자 점검에서 보지 않는 칸 — 출처 칸과 기준 답안(known_incident_cases — 등록 때 지운다)
 _NOT_READ = frozenset(
     {"incident_id", "url", "org", "published", "source_lang", "templates", "known_incident_cases"}
@@ -269,13 +268,8 @@ def incident_problems(
 
 
 def has_cjk(text: str) -> bool:
-    """한자가 섞였는지 — 지원자에게 보이는 과제 글·답 초안도 같은 기준 (#352 M12)."""
+    """한자가 섞였는지 — 지원자에게 보이는 과제 글·답 초안도 같은 기준 (#352 M12). 사람이 고친 글은 표시로 남는다 (생성 단계는 llm/hanja 가 막는다)."""
     return bool(_CJK.search(text))
-
-
-def cjk_chars(text: str) -> set[str]:
-    """글에 든 한자 낱자 — 입력에 있던 한자를 옮긴 것과 모델이 새로 섞은 것을 가른다 (답할 범위 초안 재요청)."""
-    return set(_CJK.findall(text))
 
 
 def cjk_fields(incident: PublicIncident) -> list[str]:
