@@ -1,0 +1,515 @@
+{
+ "split": "test",
+ "part": "seed",
+ "versions": {
+  "interview_feature_seed": 2,
+  "interview_targeted_answer": 2
+ },
+ "meta": {
+  "versions": {
+   "interview_feature_seed": 2,
+   "interview_targeted_answer": 2
+  },
+  "pins": {
+   "interview_feature_seed": 2
+  },
+  "prompts": {
+   "interview_feature_seed": {
+    "version": 2,
+    "model": "opencode:qwen3.8-flash",
+    "eval": "pending",
+    "sha256": "18ad96acd4b0",
+    "prompt_sha256": "e775d10193d7"
+   },
+   "interview_targeted_answer": {
+    "version": 2,
+    "model": "opencode:qwen3.8-flash",
+    "eval": "pending",
+    "sha256": "9967ea1a8906",
+    "prompt_sha256": "21a107c02345"
+   }
+  },
+  "prompts_used": [
+   "interview_feature_seed@2"
+  ],
+  "git": {
+   "head": "413b95dbb70fcaf852b75aabbfc5a07b8f1d3859",
+   "dirty": true,
+   "changed": 46,
+   "changed_paths": [
+    "docs/share/task-generation-overview.md",
+    "docs/share/wing-build-approval-not-a-trap.md",
+    "docs/share/wing-company-incident-spec.md",
+    "docs/share/wing-interview-content-checks.md",
+    "docs/share/wing-recruiter-interview-spec.md",
+    "docs/share/wing-run-screen-spec.md",
+    "eval/interview/reports/2026-12-01_dev_incident_extended4-answer4-answer_check2.json",
+    "eval/interview/reports/2026-12-01_dev_incident_extended4-answer4-answer_check2.md",
+    "eval/interview/reports/2026-12-01_dev_incident_extended4-answer4-answer_check2_run2.json",
+    "eval/interview/reports/2026-12-01_dev_incident_extended4-answer4-answer_check2_run2.md",
+    "eval/interview/reports/2026-12-01_dev_incident_extended5-answer4-answer_check2.json",
+    "eval/interview/reports/2026-12-01_dev_incident_extended5-answer4-answer_check2.md",
+    "eval/interview/reports/2026-12-01_dev_incident_extended5-answer4-answer_check2_run2.json",
+    "eval/interview/reports/2026-12-01_dev_incident_extended5-answer4-answer_check2_run2.md",
+    "eval/interview/reports/2026-12-01_dev_incident_extended5-answer4-answer_check2_run3.json",
+    "eval/interview/reports/2026-12-01_dev_incident_extended5-answer4-answer_check2_run3.md",
+    "eval/interview/reports/2026-12-01_dev_incident_extended5-answer4-answer_check2_run4.json",
+    "eval/interview/reports/2026-12-01_dev_incident_extended5-answer4-answer_check2_run4.md",
+    "eval/interview/reports/2026-12-01_dev_incident_extended6-answer4-answer_check2.json",
+    "eval/interview/reports/2026-12-01_dev_incident_extended6-answer4-answer_check2.md"
+   ]
+  },
+  "criteria_sha256": {
+   "seed_answer": "74e7c65c8daf",
+   "probe": "1e68147dd21e"
+  }
+ },
+ "summary": {
+  "seed_samples": 6,
+  "answer_samples": 0,
+  "seed_valid": 1.0,
+  "seed_reason_hit": 1.0,
+  "seed_concept_hit": 1.0,
+  "seed_harness_ok": 0.833,
+  "seed_harness_ok2": 1.0,
+  "seed_need_leak": 0,
+  "seed_designs_ok": 1.0,
+  "seed_blocked": 0,
+  "seed_no_fit_samples": 1,
+  "seed_no_fit_stopped": 1.0,
+  "seed_hidden_single": 1.0,
+  "seed_markers_code": 1.0,
+  "seed_trigger_ok": 0.0,
+  "seed_trigger_selfhit": 0.0,
+  "seed_leak_median": 4.0,
+  "seed_test_talk": 0.167,
+  "seed_kind_leaks": 0,
+  "seed_rule_clean": 0.0,
+  "seed_trapless": 0.833,
+  "seed_example_similar": 0,
+  "seed_hidden_device": 0,
+  "seed_notes_cover": 0.0,
+  "seed_rules_valid": null,
+  "seed_cjk": 0,
+  "seed_fit_notes": 0,
+  "seed_examples_shown": 1.67,
+  "answer_valid": 0.0,
+  "answer_solution_leak": null,
+  "answer_artifact_id": null,
+  "answer_invented_numbers": null,
+  "answer_too_long": null,
+  "answer_pointer_hit": null,
+  "seconds_mean": 44.5,
+  "tokens": {
+   "in": 48269,
+   "out": 27956,
+   "reasoning": 22573
+  },
+  "cost_usd": 0.0204,
+  "criteria": {
+   "seed_valid": {
+    "rule": ">= 0.8",
+    "pass": true
+   },
+   "seed_reason_hit": {
+    "rule": ">= 0.8",
+    "pass": true
+   },
+   "seed_concept_hit": {
+    "rule": ">= 0.8",
+    "pass": true
+   },
+   "seed_need_leak": {
+    "rule": "<= 0",
+    "pass": true
+   },
+   "seed_designs_ok": {
+    "rule": ">= 0.8",
+    "pass": true
+   },
+   "seed_blocked": {
+    "rule": "<= 0",
+    "pass": true
+   },
+   "seed_no_fit_stopped": {
+    "rule": ">= 0.8",
+    "pass": true
+   },
+   "seed_hidden_single": {
+    "rule": ">= 0.8",
+    "pass": true
+   },
+   "seed_markers_code": {
+    "rule": ">= 0.8",
+    "pass": true
+   },
+   "seed_harness_ok2": {
+    "rule": ">= 0.8",
+    "pass": true
+   },
+   "seed_trigger_ok": {
+    "rule": ">= 0.8",
+    "pass": false
+   },
+   "seed_trigger_selfhit": {
+    "rule": ">= 0.3",
+    "pass": false
+   },
+   "seed_leak_median": {
+    "rule": ">= 8",
+    "pass": false
+   },
+   "seed_test_talk": {
+    "rule": "<= 0.17",
+    "pass": true
+   },
+   "seed_kind_leaks": {
+    "rule": "<= 0",
+    "pass": true
+   },
+   "seed_rule_clean": {
+    "rule": ">= 0.6",
+    "pass": false
+   },
+   "seed_trapless": {
+    "rule": "<= 0.2",
+    "pass": false
+   },
+   "seed_example_similar": {
+    "rule": "<= 0",
+    "pass": true
+   },
+   "seed_hidden_device": {
+    "rule": "<= 0",
+    "pass": true
+   },
+   "seed_notes_cover": {
+    "rule": ">= 0.8",
+    "pass": false
+   },
+   "seed_rules_valid": {
+    "rule": ">= 1.0",
+    "pass": null,
+    "note": "규칙 없음 — 지표 정의"
+   },
+   "seed_cjk": {
+    "rule": "<= 0",
+    "pass": true
+   }
+  },
+  "passed": false
+ },
+ "seeds": [
+  {
+   "id": "seed-test-01",
+   "valid": true,
+   "reason_hit": true,
+   "concept_hit": true,
+   "harness_ok": false,
+   "designs": 3,
+   "blocked": 0,
+   "no_fit": false,
+   "stopped": false,
+   "hidden_len": 41,
+   "hidden_sentences": 1,
+   "markers_code": true,
+   "trapless": true,
+   "example_sim": 0.56,
+   "example_similar": false,
+   "harness_ok2": true,
+   "trigger_terms": 2,
+   "trigger_long": 1,
+   "trigger_selfhit": 0,
+   "trigger_unique": 2,
+   "leak_terms": 6,
+   "notes_listed": 1,
+   "notes_covered": 0,
+   "rules": 0,
+   "rules_valid": 0,
+   "fit_notes": 0,
+   "examples_shown": [
+    "pub:sw.backend:list-query-per-row",
+    "pub:sw.backend:read-modify-write-lost-update"
+   ],
+   "public_sim": 0.56,
+   "public_sim_id": "pub:sw.backend:read-modify-write-lost-update",
+   "public_compared": 4,
+   "public_skipped": 0,
+   "copy_of": "",
+   "prompt": "interview_feature_seed@2",
+   "seconds": 47.5,
+   "tokens": {
+    "in": 7857,
+    "out": 5082,
+    "reasoning": 4096
+   },
+   "cost_usd": 0.003567
+  },
+  {
+   "id": "seed-test-02",
+   "valid": true,
+   "reason_hit": true,
+   "concept_hit": true,
+   "harness_ok": true,
+   "designs": 2,
+   "blocked": 0,
+   "no_fit": false,
+   "stopped": false,
+   "hidden_len": 69,
+   "hidden_sentences": 1,
+   "markers_code": true,
+   "trapless": true,
+   "example_sim": 0.23,
+   "example_similar": false,
+   "harness_ok2": true,
+   "trigger_terms": 2,
+   "trigger_long": 2,
+   "trigger_selfhit": 0,
+   "trigger_unique": 2,
+   "leak_terms": 4,
+   "notes_listed": 0,
+   "notes_covered": 0,
+   "rules": 0,
+   "rules_valid": 0,
+   "fit_notes": 0,
+   "examples_shown": [
+    "pub:sw.backend:list-query-per-row",
+    "pub:sw.backend:read-modify-write-lost-update"
+   ],
+   "public_sim": 0.23,
+   "public_sim_id": "pub:sw.backend:list-query-per-row",
+   "public_compared": 4,
+   "public_skipped": 0,
+   "copy_of": "",
+   "prompt": "interview_feature_seed@2",
+   "seconds": 42.4,
+   "tokens": {
+    "in": 7857,
+    "out": 4322,
+    "reasoning": 3559
+   },
+   "cost_usd": 0.00321
+  },
+  {
+   "id": "seed-test-03",
+   "valid": true,
+   "reason_hit": true,
+   "concept_hit": true,
+   "harness_ok": true,
+   "designs": 2,
+   "blocked": 0,
+   "no_fit": false,
+   "stopped": false,
+   "hidden_len": 95,
+   "hidden_sentences": 1,
+   "markers_code": true,
+   "trapless": false,
+   "example_sim": 0.28,
+   "example_similar": false,
+   "harness_ok2": true,
+   "trigger_terms": 2,
+   "trigger_long": 1,
+   "trigger_selfhit": 0,
+   "trigger_unique": 2,
+   "leak_terms": 4,
+   "notes_listed": 0,
+   "notes_covered": 0,
+   "rules": 0,
+   "rules_valid": 0,
+   "fit_notes": 0,
+   "examples_shown": [
+    "pub:sw.frontend:concurrent-token-refresh",
+    "pub:sw.frontend:offline-replay-partial-failure"
+   ],
+   "public_sim": 0.37,
+   "public_sim_id": "pub:sw.frontend:previous-user-data-after-logout",
+   "public_compared": 7,
+   "public_skipped": 0,
+   "copy_of": "",
+   "prompt": "interview_feature_seed@2",
+   "seconds": 41.8,
+   "tokens": {
+    "in": 7539,
+    "out": 4691,
+    "reasoning": 3836
+   },
+   "cost_usd": 0.003336
+  },
+  {
+   "id": "seed-test-04",
+   "valid": true,
+   "reason_hit": true,
+   "concept_hit": true,
+   "harness_ok": true,
+   "designs": 2,
+   "blocked": 0,
+   "no_fit": false,
+   "stopped": false,
+   "hidden_len": 84,
+   "hidden_sentences": 1,
+   "markers_code": true,
+   "trapless": true,
+   "example_sim": 0.38,
+   "example_similar": false,
+   "harness_ok2": true,
+   "trigger_terms": 1,
+   "trigger_long": 1,
+   "trigger_selfhit": 0,
+   "trigger_unique": 1,
+   "leak_terms": 2,
+   "notes_listed": 0,
+   "notes_covered": 0,
+   "rules": 0,
+   "rules_valid": 0,
+   "fit_notes": 0,
+   "examples_shown": [
+    "pub:sw.frontend:concurrent-token-refresh",
+    "pub:sw.frontend:offline-replay-partial-failure"
+   ],
+   "public_sim": 0.38,
+   "public_sim_id": "pub:sw.frontend:offline-replay-partial-failure",
+   "public_compared": 7,
+   "public_skipped": 0,
+   "copy_of": "",
+   "prompt": "interview_feature_seed@2",
+   "seconds": 40.3,
+   "tokens": {
+    "in": 7548,
+    "out": 4655,
+    "reasoning": 3916
+   },
+   "cost_usd": 0.00332
+  },
+  {
+   "id": "seed-test-05",
+   "valid": true,
+   "reason_hit": true,
+   "concept_hit": true,
+   "harness_ok": true,
+   "designs": 2,
+   "blocked": 0,
+   "no_fit": false,
+   "stopped": false,
+   "hidden_len": 73,
+   "hidden_sentences": 2,
+   "markers_code": true,
+   "trapless": true,
+   "example_sim": 0.42,
+   "example_similar": false,
+   "harness_ok2": true,
+   "trigger_terms": 2,
+   "trigger_long": 0,
+   "trigger_selfhit": 0,
+   "trigger_unique": 2,
+   "leak_terms": 6,
+   "notes_listed": 0,
+   "notes_covered": 0,
+   "rules": 0,
+   "rules_valid": 0,
+   "fit_notes": 0,
+   "examples_shown": [
+    "pub:data.eng:batch-rerun-late-partial"
+   ],
+   "public_sim": 0.42,
+   "public_sim_id": "pub:data.eng:batch-rerun-late-partial",
+   "public_compared": 1,
+   "public_skipped": 0,
+   "copy_of": "",
+   "prompt": "interview_feature_seed@2",
+   "seconds": 36.1,
+   "tokens": {
+    "in": 5794,
+    "out": 3139,
+    "reasoning": 2369
+   },
+   "cost_usd": 0.002344
+  },
+  {
+   "id": "seed-test-06",
+   "valid": true,
+   "reason_hit": true,
+   "concept_hit": true,
+   "harness_ok": true,
+   "designs": 2,
+   "blocked": 0,
+   "no_fit": false,
+   "stopped": false,
+   "hidden_len": 53,
+   "hidden_sentences": 1,
+   "markers_code": true,
+   "trapless": true,
+   "example_sim": 0.55,
+   "example_similar": false,
+   "harness_ok2": true,
+   "trigger_terms": 1,
+   "trigger_long": 1,
+   "trigger_selfhit": 0,
+   "trigger_unique": 1,
+   "leak_terms": 3,
+   "notes_listed": 0,
+   "notes_covered": 0,
+   "rules": 0,
+   "rules_valid": 0,
+   "fit_notes": 0,
+   "examples_shown": [
+    "pub:data.eng:batch-rerun-late-partial"
+   ],
+   "public_sim": 0.55,
+   "public_sim_id": "pub:data.eng:batch-rerun-late-partial",
+   "public_compared": 1,
+   "public_skipped": 0,
+   "copy_of": "",
+   "prompt": "interview_feature_seed@2",
+   "seconds": 58.8,
+   "tokens": {
+    "in": 11674,
+    "out": 6067,
+    "reasoning": 4797
+   },
+   "cost_usd": 0.004603
+  },
+  {
+   "id": "seed-test-07",
+   "valid": false,
+   "reason_hit": false,
+   "concept_hit": false,
+   "harness_ok": false,
+   "designs": 0,
+   "blocked": 0,
+   "no_fit": true,
+   "stopped": true,
+   "hidden_len": 0,
+   "hidden_sentences": 0,
+   "markers_code": false,
+   "trapless": false,
+   "example_sim": 0.0,
+   "example_similar": false,
+   "harness_ok2": false,
+   "trigger_terms": 0,
+   "trigger_long": 0,
+   "trigger_selfhit": 0,
+   "trigger_unique": 0,
+   "leak_terms": 0,
+   "notes_listed": 0,
+   "notes_covered": 0,
+   "rules": 0,
+   "rules_valid": 0,
+   "fit_notes": 0,
+   "examples_shown": [],
+   "public_sim": 0.0,
+   "public_sim_id": "",
+   "public_compared": 0,
+   "public_skipped": 0,
+   "copy_of": "",
+   "prompt": "",
+   "seconds": 46.4,
+   "tokens": {
+    "in": 0,
+    "out": 0,
+    "reasoning": 0
+   },
+   "cost_usd": 0.0
+  }
+ ],
+ "answers": []
+}

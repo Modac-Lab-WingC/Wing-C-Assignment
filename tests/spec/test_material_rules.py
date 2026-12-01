@@ -359,3 +359,48 @@ def test_visible_leaks_match_english_terms_as_words() -> None:
         "db",
         "갱신 손실",
     ]
+
+
+def test_leak_free_kinds_drops_named_kinds_and_trims_descriptions() -> None:
+    """README '자료 종류 이름' 규칙을 맞춤에서 코드로 (#351 순서 3): 이름(괄호 앞 — 생성기가 자료 제목으로 씀)에 금지어가 있으면 자료를
+    빼고, 괄호 설명에만 있으면 설명을 지운다. 지운 이름이 이미 있으면 한 번만. 이름이 비면 뺀다. 영문은 낱말 경계 ('db' 는 'RDBMS' 에
+    걸리지 않음). 뺀·지운 자료는 원래 글과 걸린 낱말로 돌려준다."""
+    from task_spec.spec.material_rules import KindFix, leak_free_kinds
+
+    fix = leak_free_kinds(
+        [
+            "주문 로그 발췌 (요청 id·시각)",
+            "재시도 정책 문서",
+            "화면 상태 로그 (낡은 응답으로 덮임)",
+            "화면 상태 로그",
+            "（낡은 응답） 기록",
+            "RDBMS 설정",
+        ],
+        ["재시도", "낡은 응답", "db", ""],
+    )
+    assert fix == KindFix(
+        kept=["주문 로그 발췌 (요청 id·시각)", "화면 상태 로그", "RDBMS 설정"],
+        dropped=[("재시도 정책 문서", ["재시도"]), ("（낡은 응답） 기록", ["낡은 응답"])],
+        trimmed=[("화면 상태 로그 (낡은 응답으로 덮임)", ["낡은 응답"])],
+    )
+    assert leak_free_kinds(["주문 로그"], []) == KindFix(["주문 로그"], [], [])
+
+
+def test_name_check_is_wider_than_the_spec_title_checks() -> None:
+    """반박 검토 1·7: 남은 이름은 명세의 제목 검사에 걸리지 않아야 한다 — 한글 띄어쓰기 변형, 풀이 괄호 꼴, 2단계 원인 개념의 '먼저 말할
+    개념' 대조(띄어쓰기·대소문자를 뺀 부분 문자열 — 영문 경계 없음)까지 본다. 두 글자 미만·빈칸·구두점 낱말은 보지 않는다."""
+    from task_spec.spec.feature import kind_name, title_allowed_text
+    from task_spec.spec.material_rules import term_hits
+
+    assert term_hits("커넥션풀 대기 로그", ["커넥션 풀"]) == ["커넥션 풀"]
+    assert term_hits("캐시 스탬피드 경보", ["캐시 스탬피드(cache stampede)"]) == ["캐시 스탬피드"]
+    assert term_hits("Block storage 지표", ["lock"]) == []  # 금지어는 영문 낱말 경계
+    assert term_hits("Block storage 지표", ["lock"], loose=["lock"]) == ["lock"]
+    assert term_hits("RaceCondition 감지 로그", [], loose=["race condition"]) == ["race condition"]
+    assert term_hits("요청구별 불가 기록", [], loose=["요청 구별 불가"]) == ["요청 구별 불가"]
+    assert term_hits("주문 로그 (요청 id · 시각)", [" ", "·", "가"]) == []
+    # 한 글자 낱말도 명세 금지어 대조(_term_rx — 한글 부분 문자열)처럼 본다 (반박 검토 2차 L1). 구분 기호로 이은 꼴도 (_phrase)
+    assert term_hits("연락처 동기화 설정", ["락"]) == ["락"]
+    assert term_hits("쓰기_지연 경보", ["쓰기 지연"]) == ["쓰기 지연"]
+    assert kind_name("평시 대시보드（지표）") == "평시 대시보드"
+    assert "평시 대시보드" in title_allowed_text(_seed(discoverable_by=["평시 대시보드 (요청 수)"]))

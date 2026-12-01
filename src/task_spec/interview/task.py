@@ -21,7 +21,7 @@ import json
 import logging
 import os
 import re
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol, cast
@@ -29,7 +29,7 @@ from typing import Any, Protocol, cast
 import yaml
 from pydantic import ValidationError
 
-from task_spec.interview.errors import OutputRejected
+from task_spec.interview.errors import KindNamesRejected, OutputRejected
 from task_spec.interview.frame_leaks import FLAG_FRAME_LEAK, frame_leak_flags
 from task_spec.interview.incident import none_like
 from task_spec.llm import LLMClient
@@ -66,14 +66,19 @@ from task_spec.spec.common import (
 from task_spec.spec.draft import DraftContext, apply, draft_task
 from task_spec.spec.feature import (
     DESIGN_REST_MAX,
+    STAGE2_CONCEPT_TERMS,
     _design,
+    _in_text,
     apply_feature,
     draft_feature_task,
+    find_terms,
+    kind_name,
+    title_allowed_text,
     without_public,
 )
 from task_spec.spec.fix_markers import marker_note, split_markers
 from task_spec.spec.incidents import IncidentCatalog, load_incidents, match_terms, mentions
-from task_spec.spec.material_rules import has_cjk
+from task_spec.spec.material_rules import KindFix, has_cjk, leak_free_kinds
 from task_spec.spec.slots import build_slots
 from task_spec.starter.material_fit import (
     FLAG_MATERIAL_FIT,
@@ -461,7 +466,7 @@ async def prepare_coding_incident(
     else:
         result = await call_korean(llm, assembled, FeatureSeed)
         raw, made = result.parsed, result.provenance
-    seed, fitted = fit_seed_to_template(raw, manifest)
+    seed, fitted = fit_seed_to_template(raw, manifest, hidden_terms=incident.hidden_terms)
     notes = [*converted, *fitted]
     seed = seed.model_copy(update={"reviewed": False, "starter": None, "task_shape": "code"})
     # 입력 칸으로 보인 재료 예시도 few-shot 예시다 — provenance 에 id 를 남긴다 (CLAUDE.md 불변식 8, #352 M20). 조립기는 머리말
@@ -681,6 +686,90 @@ def _fit_template_fields(
         raise OutputRejected("재료를 코딩 환경에 맞추지 못했습니다. 다시 시도해 주세요") from None
 
 
+def fit_kind_names(
+    seed: FeatureSeed, hidden_terms: Sequence[str] = ()
+) -> tuple[FeatureSeed, list[str]]:
+    """맞춘 재료의 자료 종류 이름(discoverable_by·stage2_evidence)에서 금지 낱말을 걷어낸다 (#351 순서 3) — README 규칙인데 프롬프트 지시만으로
+    막고 있었다 (공개 재료는 test_seed_artifact_kinds_have_no_leak_terms). 이름에 있으면 그 자료를 빼고, 괄호 설명에만 있으면 설명을
+    지운다 (spec.material_rules.leak_free_kinds — 명세 검사보다 넓은 대조). 낱말은 맞춤이 업무 요구에 나온 말을 뺀 목록(without_public)
+    — 금지어와 2단계 원인 개념, 앞 STAGE2_CONCEPT_TERMS 개는 명세의 '먼저 말할 개념' 대조처럼 띄어쓰기를 무시해 본다. 원 사례 원인 용어
+    (hidden_terms)는 제목에 허용되는 말(title_allowed_text — 업무 요구와 남은 1단계 이름)을 빼고, 2단계 이름과 1단계 괄호 설명에서 본다
+    (명세 검사는 1단계 이름에 나온 원인 용어만 제목에 허용한다 — 반박 검토 A2-F6).
+    다시 받으면 같은 출력이 되풀이될 수 있어 빼고 표시한다. 목록이 비면(스키마 최소 1개) 또는 2단계 핵심 증거(첫 항목)를 빼야 하면
+    KindNamesRejected (다시 시도) — 코드가 새 핵심 증거를 고를 수 없다 (stage2_kinds_in_stage1 이 첫 항목을 핵심으로 본다).
+    표시에는 자료 이름 대신 걸린 낱말을 싣는다 — 뺀 이름은 저장 재료에 없어 등록 검사(_registrable)를 거치지 않는다."""
+    terms = [*seed.leak_terms, *seed.stage2_cause_terms]
+    concepts = seed.stage2_cause_terms[:STAGE2_CONCEPT_TERMS]
+    stage1 = leak_free_kinds(seed.discoverable_by, terms, loose=concepts)
+    allowed = title_allowed_text(seed.model_copy(update={"discoverable_by": stage1.kept}))
+    hidden = without_public(match_terms(hidden_terms), allowed)
+    if hidden:  # 남은 1단계 이름에 나온 원인 용어는 allowed 라 빠졌다 — 여기서는 괄호 설명만 지운다
+        more = leak_free_kinds(stage1.kept, hidden)
+        stage1 = KindFix(
+            more.kept, [*stage1.dropped, *more.dropped], [*stage1.trimmed, *more.trimmed]
+        )
+    update: dict[str, Any] = {}
+    out: list[str] = []
+    if stage1.dropped or stage1.trimmed:
+        if not stage1.kept:
+            raise KindNamesRejected("재료의 자료 이름이 원인을 드러냅니다. 다시 시도해 주세요")
+        update["discoverable_by"] = stage1.kept
+        out += _kind_notes("1단계 자료", stage1)
+        if clue := _lost_clues(seed, stage1):
+            out.append(clue)
+    stage2 = leak_free_kinds(seed.stage2_evidence, [*terms, *hidden], loose=concepts)
+    if stage2.dropped or stage2.trimmed:
+        key = seed.stage2_evidence[0]
+        if not stage2.kept or any(kind == key for kind, _ in stage2.dropped):
+            raise KindNamesRejected(
+                "재료의 2단계 핵심 증거 이름이 원인을 드러냅니다. 다시 시도해 주세요"
+            )
+        update["stage2_evidence"] = stage2.kept
+        out += _kind_notes("2단계 자료", stage2)
+    if not update:
+        return seed, out
+    try:
+        return FeatureSeed.model_validate(seed.model_copy(update=update).model_dump()), out
+    except ValidationError:
+        raise KindNamesRejected(
+            "재료의 자료 이름이 원인을 드러냅니다. 다시 시도해 주세요"
+        ) from None
+
+
+def _kind_notes(label: str, fix: KindFix) -> list[str]:
+    """자료 이름 검사의 검토 표시 — 걸린 낱말만 (낱말 목록은 저장 재료라 등록 검사를 거친다)."""
+    out: list[str] = []
+    for what, items in (("제외 — 이름에", fix.dropped), ("괄호 설명 삭제 — 설명에", fix.trimmed)):
+        if items:
+            hits = [t for _, ts in items for t in ts]
+            out.append(
+                f"{FLAG_SEED_FIT}{label} {len(items)}개 {what} 금지어·원인 용어 포함 ({_clip_terms(hits)})"
+            )
+    return out
+
+
+def _lost_clues(seed: FeatureSeed, fix: KindFix) -> str | None:
+    """뺀 1단계 자료·지운 설명에 운영 조건 단서가 있었으면 검토 표시 (반박 검토 5) — 단서어(trigger_terms)가 들었거나 자료 이름이 운영
+    조건 문장(trigger)에 나온다. 금지어가 운영 조건과 겹친 재료라 코드가 고칠 수 없다 — 1단계 자료로 조건을 찾을 수 있는지 사람이 본다."""
+    lost = [t for kind, _ in fix.dropped for t in find_terms(seed.trigger_terms, kind)]
+    lost += [
+        t
+        for kind, _ in fix.trimmed
+        for t in find_terms(seed.trigger_terms, kind[len(kind_name(kind)) :])
+    ]
+    named = any(
+        len(name := kind_name(kind).strip()) >= 2 and _in_text(name, seed.trigger)
+        for kind, _ in fix.dropped
+    )
+    if not lost and not named:
+        return None
+    clues = f" {_clip_terms(lost)}" if lost else ""
+    return (
+        f"{FLAG_SEED_FIT}1단계 단서 자료 변경 — 운영 조건 단서{clues} 포함 자료 제외·설명 삭제. "
+        "1단계 자료로 조건을 찾을 수 있는지 확인 필요"
+    )
+
+
 def _fit_harness_notes_rules(seed: FeatureSeed, update: dict[str, Any]) -> list[str]:
     """조절값 메모·근거 규칙 정리 (#351 순서 3, v2·v3 모두) — 고친 칸은 update 에 넣고 검토 표시 문장을 돌려준다. 앞 단계가 고친 값
     (update)을 이어 받는다.
@@ -717,15 +806,24 @@ def _clip_terms(items: Iterable[str], limit: int = 3) -> str:
     return shown + (f" 외 {len(seen) - limit}개" if len(seen) > limit else "")
 
 
-def fit_seed_to_template(
-    seed: FeatureSeed, manifest: TemplateManifest
-) -> tuple[FeatureSeed, list[str]]:
+def fit_seed_fields(seed: FeatureSeed, manifest: TemplateManifest) -> tuple[FeatureSeed, list[str]]:
     """LLM 재료를 템플릿이 시험할 수 있게 (_fit_template_fields) — 끝으로 이 템플릿의 채점 장치가 다룰 수 없는 칸(숨은 장치 나열·항목별
-    실패 지정)을 뺀다 (starter.material_fit, #352 S-F14). 고친 것은 검토 표시 문장으로."""
+    실패 지정)을 뺀다 (starter.material_fit, #352 S-F14). 고친 것은 검토 표시 문장으로. 자료 이름 검사(fit_kind_names) 앞까지 — 평가가
+    이름 검사로 다시 받은 표본을 검사 전처럼 잴 때도 쓴다 (eval/interview_task/run_eval.py)."""
     fitted, notes = _fit_template_fields(seed, manifest)
     fitted, dropped = fit_capability(fitted, manifest)
     # 머리말은 계약 입력(plan_contract)과 같게 — 같은 문장이면 빌드 승인 표시가 하나로 합쳐진다 (반박 검토 L4)
     return fitted, [*notes, *(FLAG_MATERIAL_FIT + n for n in dropped)]
+
+
+def fit_seed_to_template(
+    seed: FeatureSeed, manifest: TemplateManifest, *, hidden_terms: Sequence[str] = ()
+) -> tuple[FeatureSeed, list[str]]:
+    """LLM 재료 맞춤 — 템플릿 맞춤(fit_seed_fields) 뒤 자료 이름 검사(fit_kind_names, 원 사례 원인 용어 hidden_terms). 고친 것은 검토
+    표시 문장으로. 자료 이름이 원인을 드러내 고칠 수 없으면 KindNamesRejected (다시 시도)."""
+    fitted, notes = fit_seed_fields(seed, manifest)
+    fitted, named = fit_kind_names(fitted, hidden_terms)
+    return fitted, [*notes, *named]
 
 
 # 표기만 다른 코드로 볼 꼴 — 영문·숫자·구분 기호만. 'lost_update(해당 없음)'·'lost_update 아님' 같은 글은 맞추지 않는다 (두 번째 반박 검토 5)
