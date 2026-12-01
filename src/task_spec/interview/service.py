@@ -71,8 +71,10 @@ from task_spec.interview.generation import thread_id as generation_thread_id
 from task_spec.interview.incident import (
     align_incident_evidence,
     attach_interview_cases,
+    cleanup_output_model,
     conditions_told,
     edited_incident,
+    fill_cleanup_draft,
     fix_output_model,
     incident_digest,
     incident_output,
@@ -879,6 +881,7 @@ class InterviewService:
         context: dict[str, Any],
         source: str,
         on_delta: TextCallback | None = None,
+        base: PublicIncident | None = None,
     ) -> _IncidentDraft:
         """사례 프롬프트 한 번 — 대화 전체와 맥락을 보내 사례 초안(또는 빠진 칸·다음 질문)을 받는다. ③ 턴과 ⑤ 정리 턴이 같이 쓴다.
 
@@ -900,16 +903,32 @@ class InterviewService:
                     ),
                     ontology_version=self.ontology_version,
                 ),
-                # v5 — 정답 조치를 README 꼴로 바꿀 수 있는지도 출력 검증에서 (빈 조치 글은 형식 재요청)
-                fix_output_model(template.output_model),
+                # v5 — 정답 조치를 README 꼴로 바꿀 수 있는지도 출력 검증에서 (빈 조치 글은 형식 재요청). ⑤ 정리 턴(base)은 정답 조치
+                # 밖 칸을 비워도 받는다 (cleanup_output_model — 비운 칸은 지금 초안에서 채운다)
+                fix_output_model(
+                    cleanup_output_model(template.output_model)
+                    if base is not None
+                    else template.output_model
+                ),
                 on_delta=on_delta,
             )
         )
-        output = incident_output(result.parsed)
+        parsed = fill_cleanup_draft(result.parsed, base) if base is not None else result.parsed
+        output = incident_output(parsed)
         evidence, _ = align_incident_evidence(output.evidence, source)
         check = self._check(mapping)
         # 근거 인용도 LLM 글이다 — 저장·응답 전에 같은 검사 (privacy-auditor L2)
         evidence = {field: [check(q) for q in quotes] for field, quotes in evidence.items()}
+        if base is not None:
+            # ⑤ 정리 턴 — 정리 턴이 바꾸지 않는 칸의 근거는 지금 상태의 근거로 (모델은 정답 조치 근거만 인용하고 나머지를 빼곤 해 '미완성'
+            # 으로 정리 턴 3/10 이 실패했다, 2026-12-01 dev). 정리 턴이 바꾸는 칸은 모델 근거가 있으면 그것, 없으면 지금 근거.
+            # 발생 조건 요약(완성 판정에만)이 비면 지금 근거 인용으로 — 정리 턴은 발생 조건을 바꾸지 않는다
+            evidence = state.incident_evidence | {
+                k: v for k, v in evidence.items() if v and k in _CLEANUP_FIELDS
+            }
+            if not output.conditions.strip():
+                told = " / ".join(state.incident_evidence.get("conditions", []))
+                output = output.model_copy(update={"conditions": told})
         draft, missing, question = prepare_incident(
             output.model_copy(update={"evidence": evidence}),
             incident_id=incident_id,
@@ -1115,7 +1134,12 @@ class InterviewService:
         turn: _IncidentDraft | None = None
         try:
             turn = await self._incident_draft(
-                state, mapping, incident_id=before.incident_id, context=context, source=source
+                state,
+                mapping,
+                incident_id=before.incident_id,
+                context=context,
+                source=source,
+                base=before,
             )
             if turn.draft is None:
                 logger.warning(

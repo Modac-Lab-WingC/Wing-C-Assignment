@@ -710,3 +710,18 @@ def test_none_like_trap_and_condition_are_empty(none: str) -> None:
 
     line = design_line(DesignDraft(summary="요청 키로 한 번만 처리", condition=none, trap=none))
     assert line == "[설계] 요청 키로 한 번만 처리" and design_trap(line or "") is None
+
+
+def test_v3_examples_skip_a_material_whose_operating_words_appear_in_the_case() -> None:
+    """2026-12-01 dev 베끼기 표본: 담당자 사례 글은 원인·정답 낱말보다 운영 상황('수백 건'·'왕복')으로 말한다 — 금지어·원인 개념만
+    보면 같은 주제 예시가 보여 v3 가 0.9 넘게 닮게 옮겼다. 단서어·숨은 용어도 같은 주제로 본다."""
+    pool = {
+        i.incident_id: i
+        for i in [*CATALOG.values(), *(x for v in CATALOG.alternates.values() for x in v)]
+    }
+    listing = pool[LIST_QUERY]
+    assert listing.feature is not None
+    word = next(t for t in listing.feature.trigger_terms if len(t) >= 2)
+    case = f"가상 사례 — 목록 화면을 열 때 {word} 문제가 보였다"
+    ids = {i.incident_id for i in seed_example_incidents_v3(CATALOG, java(), case)}
+    assert LIST_QUERY not in ids

@@ -29,6 +29,7 @@ from task_spec.llm.quotes import SECTION_MARKER, compact_for_quote, quote_in
 from task_spec.schemas import KnownIncidentCase, PublicIncident
 from task_spec.schemas.interview_incident import (
     FixDraft,
+    IncidentDraftV5,
     IncidentFact,
     IncidentInterviewOutput,
     IncidentInterviewOutputV5,
@@ -274,6 +275,52 @@ def fix_output_model(model: type[M]) -> type[M]:
 
     Readme.__name__ = Readme.__qualname__ = model.__name__
     return Readme
+
+
+class _CleanupDraftV5(IncidentDraftV5):
+    """⑤ 정리 턴의 검증 모델 — 정답 조치 밖 칸은 비어도 받는다 (정리 턴은 정답 조치·흔한 처방·실패 이유만 쓰고 나머지는 지금 초안 그대로라,
+    2026-12-01 dev: 정리 모드에서 모델이 흔한 처방·실패 이유를 비워 형식 오류로 정리 턴 2/10 이 실패했다). 비운 칸은 fill_cleanup_draft 가
+    지금 초안에서 채운다. 렌더된 출력 스키마는 v5 그대로 (이 모델은 검증에만)."""
+
+    title: str = ""
+    symptom: str = ""
+    root_cause: str = ""
+    naive_fix: str = ""
+    why_naive_fails: str = ""
+    key_insight: str = ""
+    deep_structure: str = ""
+
+
+def cleanup_output_model(model: type[M]) -> type[M]:
+    """⑤ 정리 턴의 llm.call 검증 모델 — v5 출력에서 incident 를 _CleanupDraftV5 로 (정답 조치는 그대로 필수, README 꼴 검사도 —
+    fix_output_model 과 함께 쓴다). v4 는 정리 턴이 없다 — 그대로."""
+    if not issubclass(model, IncidentInterviewOutputV5):
+        return model
+
+    class Cleanup(model):  # type: ignore[valid-type,misc]
+        incident: _CleanupDraftV5 | None = None
+
+    Cleanup.__name__ = Cleanup.__qualname__ = model.__name__
+    return Cleanup
+
+
+def fill_cleanup_draft(parsed: BaseModel, base: PublicIncident) -> BaseModel:
+    """정리 턴 출력의 비운 사례 칸을 지금 초안(base)에서 채우고(정답 조치 밖), 모델의 '빠진 칸'·질문은 버린다 — 정리 턴은 대화를 마친
+    사례를 정리하는 단계라 되묻지 않는다. 채운 뒤 IncidentDraftV5 로 다시 검증한다 (v4 꼴 변환 incident_output 이 읽는 모델)."""
+    if not isinstance(parsed, IncidentInterviewOutputV5) or parsed.incident is None:
+        return parsed
+    data = parsed.incident.model_dump()
+    for key in IncidentDraftV5.model_fields:
+        if key != "accepted_fixes" and data.get(key) in ("", None, []) and hasattr(base, key):
+            data[key] = getattr(base, key)
+    filled = IncidentDraftV5.model_validate(data)
+    return IncidentInterviewOutputV5(
+        question="",
+        conditions=parsed.conditions,
+        evidence=parsed.evidence,
+        missing_fields=[],
+        incident=filled,
+    )
 
 
 def incident_output(parsed: BaseModel) -> IncidentInterviewOutput:
