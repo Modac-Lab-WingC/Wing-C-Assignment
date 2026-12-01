@@ -22,7 +22,7 @@ from typing import Any
 from pydantic import ValidationError
 
 from task_spec.interview.approval import blocked_findings
-from task_spec.schemas import PublicIncident, TrapFrame
+from task_spec.schemas import MaterialInterface, PublicIncident, TrapFrame
 from task_spec.spec.company_incidents import is_company_incident
 from task_spec.spec.incidents import feature_incident, incident_by_id
 
@@ -66,6 +66,18 @@ def load_frame(ref: str) -> TrapFrame | None:
     entry = next((s for s in data["seeds"] if isinstance(s, dict) and s.get("id") == sample), None)
     raw = entry.get("frame") if entry is not None else None
     return TrapFrame.model_validate(raw) if raw else None
+
+
+def load_interface(ref: str) -> MaterialInterface | None:
+    """`--incident-file PATH#ID` 가 평가 리포트 표본이고 그 표본에 재료 인터페이스가 있으면 그것 — 인터뷰 과제 만들기 평가가 데이터 회사
+    재료(co:)에 만들어 남긴다 (결정 6). 운영 빌더는 공통 과제 행(common_task.interface)의 것을 쓴다. 없으면 None."""
+    path, sample = split_ref(ref)
+    data = json.loads(path.read_bytes())
+    if sample is None or not (isinstance(data, dict) and isinstance(data.get("seeds"), list)):
+        return None
+    entry = next((s for s in data["seeds"] if isinstance(s, dict) and s.get("id") == sample), None)
+    raw = entry.get("interface") if entry is not None else None
+    return MaterialInterface.model_validate(raw) if raw else None
 
 
 def split_ref(ref: str) -> tuple[Path, str | None]:

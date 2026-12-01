@@ -36,7 +36,7 @@ from typing import Any
 
 from eval.spec.run_feature import ModelOverride, make_client, run_one, sample_md
 from eval.spec.run_feature_frame import SIGNED_WITH_MEMORY, frame_run, session_material
-from eval.starter.materials import load_frame, load_material, resolve_material
+from eval.starter.materials import load_frame, load_interface, load_material, resolve_material
 from eval.starter.run_generate import PinnedVersions, _run_row, usage_by_prompt, write_rejected
 from eval.starter.run_plan_contract import JAVA
 from task_spec.config import Settings
@@ -332,6 +332,12 @@ async def main() -> None:
     if inc is None or inc.feature is None:
         raise SystemExit(f"기능형 재료가 없는 직군: {p.sub}")
     interface = load_interfaces(s.incidents_dir).get(inc.incident_id)  # #256 재료 인터페이스
+    if a.incident_file and interface is None:
+        # 인터뷰 과제 만들기 평가가 남긴 재료 인터페이스 (결정 6) — 운영 빌더는 common_task.interface 를 쓴다
+        file_iface = load_interface(a.incident_file)
+        if file_iface is not None and file_iface.incident_id == inc.incident_id:
+            interface = file_iface
+            report["interface_from_file"] = True
     # 같은 프롬프트 판이라도 재료 인터페이스 파일이 바뀌면 계약 입력이 달라진다 — 어느 판으로 돌렸는지 남긴다
     report["interface"] = (
         {"incident_id": interface.incident_id, "sha256": interface_ref(interface)}

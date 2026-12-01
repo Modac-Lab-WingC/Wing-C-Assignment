@@ -265,3 +265,32 @@ async def test_store_keeps_the_framed_material_with_the_draft() -> None:
                 "DELETE FROM public.common_task WHERE posting_id = %s", (key.posting_id,)
             )
         await store.close()
+
+
+async def test_store_keeps_the_material_interface_with_the_draft() -> None:
+    """결정 6: 데이터 회사 재료의 인터페이스는 공통 과제 행의 interface 칸에 — 빌더 저장소도 같은 칸을 읽는다. 없으면 NULL."""
+    from task_spec.starter.store import PgBuildStore
+    from tests.builder.test_interface_build import _stored
+
+    u = _Urls().test_database_url
+    if u is None:
+        pytest.skip("TEST_DATABASE_URL 없음")
+    store = await CommonTaskStore.open(u.get_secret_value())
+    key = CommonKey(f"test-{uuid.uuid4().hex[:8]}", "onto-test", "interview:int-test")
+    iface = _stored("co:data.eng:aaaaaaaaaaaa")
+    try:
+        r = await store.save_draft(key, _task(), [], interface=iface)
+        plain = await store.save_draft(key, _task(), [])
+        assert await store.interface(r.id) == iface and await store.interface(plain.id) is None
+        builds = await PgBuildStore.open(u.get_secret_value(), ddl=False)
+        try:
+            assert await builds.interface(r.id) == iface
+            assert await builds.interface(plain.id) is None
+        finally:
+            await builds.close()
+    finally:
+        async with store._pool.connection() as conn:
+            await conn.execute(
+                "DELETE FROM public.common_task WHERE posting_id = %s", (key.posting_id,)
+            )
+        await store.close()

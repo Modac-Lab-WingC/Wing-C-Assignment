@@ -205,7 +205,13 @@ class RealSteps:
         if framed is not None:
             # 함정 틀 (#318 D1) — 이 공고의 틀 적용 재료로 (숨은 요구·사유·필요 요소·금지 낱말). 공용 재료는 그대로 두었다
             inc = inc.model_copy(update={"feature": framed.seed})
-        interface = self.interfaces.get(inc.incident_id)
+        # 재료 인터페이스 — 공개 재료는 레포 파일, 인터뷰가 만든 회사 재료는 그 공고의 공통 과제 행 (결정 6). 다른 재료의 것이면 쓰지 않는다
+        stored = (
+            job.interface
+            if job.interface is not None and job.interface.incident_id == inc.incident_id
+            else None
+        )
+        interface = stored or self.interfaces.get(inc.incident_id)
         guide = self.guides.get(inc.incident_id)
         if guide is not None and (bad := guide_problems(guide, inc)):
             # 재료 데이터 결함 — 다른 재료의 빌드는 그대로 돈다. 안내 없이 만들면 틀린 안내로 조용히 빌드된다

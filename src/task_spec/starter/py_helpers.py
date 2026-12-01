@@ -75,13 +75,14 @@ def _option_param(f: ContractField) -> str:
     )
 
 
-# 계약 형식 해석의 종류 → 하네스 write_parquet 열 형식 (string·int·float·bool·date·timestamp)
+# 계약 형식 해석의 종류 → 하네스 write_parquet 열 형식 (string·int·float·bool·date·timestamp). 날짜·시각은 글자(string)로 쓴다 — 도우미의
+# 행 타입(_PY)이 str(ISO 글자)이라 테스트가 글자를 넘기는데, date·timestamp 로 고정하면 pyarrow 가 글자를 바꾸지 못해 그 도우미를 쓰는 모든
+# 테스트가 실패했다 (2026-12-01 인터뷰 데이터 재료 seed-dev-05 알파 — 공개 재료는 입력이 jsonl·csv 라 이 길을 지나지 않았다). 다른 입력
+# 형식(jsonl·csv — 템플릿 read_rows 가 값 그대로 준다)과 같게 날짜·시각은 글자로 읽힌다
 _PARQUET = {
     "integer": "int",
     "number": "float",
     "boolean": "bool",
-    "date": "date",
-    "datetime": "timestamp",
 }
 _SLOT = re.compile(r"\{(\w+)\}")
 _PARTITION = re.compile(r"^(\w+)=")

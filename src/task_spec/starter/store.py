@@ -68,6 +68,7 @@ from task_spec.schemas.build_record import (
     next_stage_log,
 )
 from task_spec.schemas.domain import TaskItem
+from task_spec.schemas.incident import MaterialInterface
 from task_spec.schemas.package import (
     BUILD_ID,
     NOT_A_TRAP,
@@ -555,6 +556,10 @@ class BuildRepo(Protocol):
         """그 공통 과제의 틀 적용 재료와 틀 (#318 D1 — common_task.framed). 없으면 None — 빌드 계약 단계는 원 재료를 쓴다."""
         ...
 
+    async def interface(self, common_id: str) -> MaterialInterface | None:
+        """그 공통 과제의 재료 인터페이스 (결정 6 — common_task.interface). 없으면 None — 공개 재료 파일이나 LLM 이 정한다."""
+        ...
+
     async def set_status(self, build_id: str, status: BuildStatus) -> BuildRecord: ...
 
     async def reopen(self, build_id: str) -> list[BuildArtifact]: ...
@@ -691,6 +696,9 @@ class InMemoryBuildStore:
         self.labels: dict[str, TaskLabel] = {}  # 공통 과제 행 대신 (테스트가 채움)
         self.tasks: dict[str, TaskItem] = {}  # 공통 과제 명세 (테스트가 채움)
         self.framed_materials: dict[str, FramedMaterial] = {}  # 함정 틀 (테스트가 채움, #318)
+        self.material_interfaces: dict[
+            str, MaterialInterface
+        ] = {}  # 재료 인터페이스 (테스트가 채움, 결정 6)
         self.commons: dict[str, CommonRef] = {}  # 공통 과제 상태·유형 (테스트가 채움)
         self._builds: dict[str, BuildRecord] = {}
         self._files: dict[tuple[str, str, str, str], StarterFile] = {}
@@ -757,6 +765,9 @@ class InMemoryBuildStore:
 
     async def framed(self, common_id: str) -> FramedMaterial | None:
         return self.framed_materials.get(common_id)
+
+    async def interface(self, common_id: str) -> MaterialInterface | None:
+        return self.material_interfaces.get(common_id)
 
     async def set_status(self, build_id: str, status: BuildStatus) -> BuildRecord:
         build = _require(self._builds.get(build_id), build_id)
@@ -1353,6 +1364,20 @@ class PgBuildStore:
         if row is None or row["framed"] is None:
             return None
         return FramedMaterial.model_validate(row["framed"])
+
+    async def interface(self, common_id: str) -> MaterialInterface | None:
+        """칸이 아직 없으면(task-api 가 DDL 을 돌리기 전 builder 만 먼저 올린 배포) None — framed 와 같다."""
+        try:
+            async with self._pool.connection() as conn, conn.cursor(row_factory=dict_row) as cur:
+                await cur.execute(
+                    "SELECT interface FROM public.common_task WHERE id = %s", (common_id,)
+                )
+                row = await cur.fetchone()
+        except errors.UndefinedColumn:
+            return None
+        if row is None or row["interface"] is None:
+            return None
+        return MaterialInterface.model_validate(row["interface"])
 
     async def set_status(self, build_id: str, status: BuildStatus) -> BuildRecord:
         async with (

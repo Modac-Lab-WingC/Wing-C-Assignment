@@ -65,6 +65,11 @@ def load_interfaces(root: Path) -> dict[str, MaterialInterface]:
         return out
     for f in sorted(folder.glob("*.yaml")):
         spec = MaterialInterface.model_validate(yaml.safe_load(f.read_text("utf-8")))
+        if not spec.incident_id.startswith("pub:"):
+            # 레포 파일은 공개 사례만 — 회사 사례(co:)의 내부 정보를 레포로 옮기지 않는다 (회사 재료 인터페이스는 common_task.interface)
+            raise ValueError(
+                f"인터페이스 파일 {f.name} 의 재료가 공개 사례가 아님: {spec.incident_id}"
+            )
         if spec.incident_id in out:
             raise ValueError(f"재료 {spec.incident_id} 의 인터페이스가 둘 이상입니다: {f.name}")
         out[spec.incident_id] = spec

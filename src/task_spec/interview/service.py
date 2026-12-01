@@ -76,6 +76,16 @@ from task_spec.interview.incident import (
     substantive_quote,
     validate_incident,
 )
+from task_spec.interview.interface import (
+    FLAG_INTERFACE_FAILED,
+    INTERFACE_PROMPT,
+    InterfaceResult,
+    draft_interface,
+    public_examples,
+    refresh_spec_flags,
+    spec_text,
+    wanted,
+)
 from task_spec.interview.material_analysis import (
     DESIGN_CHOICES,
     analysis_flags,
@@ -219,7 +229,7 @@ from task_spec.spec.company_incidents import (
     new_incident_id,
 )
 from task_spec.spec.draft import FLAG_DRAFT_FAILED, FLAG_DRAFT_INVALID, FLAG_DRAFT_INVALID_LEGACY
-from task_spec.spec.feature import trap_link_problems
+from task_spec.spec.feature import seed_block, trap_link_problems
 from task_spec.spec.incidents import incident_block, incident_by_id, known_cases_block
 from task_spec.spec.material_rules import (
     content_flags,
@@ -227,6 +237,7 @@ from task_spec.spec.material_rules import (
     task_side_flags,
 )
 from task_spec.spec.store import CommonKey, CommonTaskRepo, InterviewTaskConflict, StoredCommon
+from task_spec.starter.interface import FLAG_NO_INTERFACE
 from task_spec.starter.material_fit import FLAG_MATERIAL_FIT, fit_capability
 from task_spec.starter.store import BuildRepo, BuildRuleError
 from task_spec.starter.templates import Template
@@ -1877,8 +1888,65 @@ class InterviewService:
             await self._save(row, row.revision, state, None, keep_generation=True)
         return True
 
+    async def _material_interface(
+        self, interview_id: str, thread_id: str
+    ) -> InterfaceResult | None:
+        """데이터 과제 재료 인터페이스 (결정 6) — 잠금 밖에서 (LLM). 회사 재료(co:)의 데이터 기능형 과제만, 프롬프트 CURRENT 가 있을 때만
+        (평가를 통과한 뒤). 완성된 명세(g.task)와 틀 적용 재료를 본다 — 마무리가 같은 thread 의 같은 명세로 저장한다."""
+        if (
+            self.llm is None
+            or self.prompts is None
+            or not self.prompts.has_current(INTERFACE_PROMPT)
+        ):
+            return None
+        try:
+            row = await self.store.get(interview_id)
+            g = self._own_generation(row, thread_id)
+            if row is None or g is None or g.task is None or g.coding_incident is None:
+                return None
+            inp = await self._generation_inputs(interview_id, row.state, g)
+            coding = self._framed(g)
+            if not wanted(inp.template, coding):
+                return None
+            assert inp.template is not None
+            mapping = inp.mapping
+            if inp.interview:
+                material = self.pseudo.stored(seed_block(coding), mapping)
+                spec = self.pseudo.stored(spec_text(g.task), mapping)
+                clean = self._check(mapping)
+            else:
+                # 공유 승인된 회사 사례를 다시 쓴 공고 — 재료 분석·함정 틀과 같은 길(_guarded_material): 등록 규칙으로 다시 보고, 재료에
+                # 있던 등록 인터뷰의 토큰까지만 더 허용한다 (명세·출력도 같은 집합 — 그 재료로 만든 글이다)
+                if await asyncio.to_thread(blocked_findings, coding, self.detect):
+                    raise InterviewTextRejected(
+                        "공유 재료의 LLM 입력 칸에 연락처·링크 형식이 있습니다"
+                    )
+                material, tokens = self.pseudo.shared_text(seed_block(coding), mapping)
+                spec, _ = self.pseudo.shared_text(spec_text(g.task), mapping, tokens)
+                clean = partial(self.pseudo.derived, mapping=mapping, shared=tokens)
+            return await draft_interface(
+                coding,
+                material=material,
+                spec=spec,
+                task=g.task,
+                template=inp.template,
+                examples=public_examples(getattr(self.public_incidents, "interfaces", {}) or {}),
+                llm=self.llm,
+                prompts=self.prompts,
+                ontology_version=inp.profile.ontology_version,
+                clean=clean,
+                frame=g.trap_frame,
+            )
+        except Exception as exc:  # noqa: BLE001 — 선택 단계라 막지 않는다 (4xx·조회 오류도): 인터페이스 없이 예전처럼
+            # LLM·가명화 거절은 경고, 그 밖(조립·타입 회귀 등)은 오류로 — 표시는 같아도 로그에서 가른다
+            log = logger.warning if isinstance(exc, _LLM_ERRORS) else logger.error
+            log("interview_interface_rejected type=%s", type(exc).__name__)
+            return InterfaceResult(flags=[FLAG_INTERFACE_FAILED])
+
     async def _finish_generation(self, interview_id: str, thread_id: str) -> bool:
-        """질문을 만들고 공통 과제 초안·과제를 저장한다 (잠금 안에서) — 생성 표시를 비우고 과제 검토 단계로."""
+        """질문을 만들고 공통 과제 초안·과제를 저장한다 (잠금 안에서) — 생성 표시를 비우고 과제 검토 단계로. 데이터 과제 재료 인터페이스는
+        잠금 밖에서 먼저 만든다 (결정 6 — LLM 호출 동안 그 인터뷰의 다른 요청을 막지 않게)."""
+        made_interface = await self._material_interface(interview_id, thread_id)
         async with self._lock(interview_id):
             row = await self.store.get(interview_id)
             g = self._own_generation(row, thread_id)
@@ -1923,6 +1991,19 @@ class InterviewService:
                 else []
             )
             seed_flags = [*g.seed_flags, *([reinforced_flag(asked)] if asked else [])]
+            interface = (
+                made_interface.interface
+                if made_interface is not None
+                and made_interface.interface is not None
+                and made_interface.interface.incident_id == coding_incident.incident_id
+                else None
+            )
+            if made_interface is not None:
+                # 만들었으면 '인터페이스 없음' 대신 확인용 요약 (못 만들면 실패 표시가 덧붙는다)
+                kept_flags = (
+                    [f for f in seed_flags if f != FLAG_NO_INTERFACE] if interface else seed_flags
+                )
+                seed_flags = [*kept_flags, *made_interface.flags]
             # 재료 단계 표시(재현 분석·함정 틀·칸 점검)를 저장하는 공통 과제에도 싣는다 — 빌드 승인 화면·평가 키트는 과제의 표시를
             # 읽는다. 예전에는 인터뷰 승인 화면(spec)에만 있었다 (일반 파이프라인은 과제에 넣는다 — nodes/spec.py, #352 M11)
             task = task.model_copy(
@@ -1932,7 +2013,11 @@ class InterviewService:
                     )
                 }
             )
-            provenance = [*g.seed_provenance, *made.provenance]
+            provenance = [
+                *g.seed_provenance,
+                *made.provenance,
+                *(made_interface.provenance if made_interface is not None else []),
+            ]
             saved = await inp.common_store.save_draft(
                 CommonKey(
                     state.posting_id, inp.profile.ontology_version, f"interview:{interview_id}"
@@ -1943,6 +2028,7 @@ class InterviewService:
                 framed=FramedMaterial(seed=g.framed_seed, frame=g.trap_frame)
                 if g.framed_seed is not None and g.trap_frame is not None
                 else None,
+                interface=interface,  # 재료 인터페이스 (결정 6) — 빌드 계약 단계가 공개 재료 파일 대신 쓴다
             )
             task = saved.task
             state.spec = InterviewSpec(
@@ -2218,11 +2304,16 @@ class InterviewService:
             # 함정 틀은 재료·템플릿에서 정해지고 글 고치기로 바뀌지 않는다 (#318 D1) — 틀 적용 재료를 새 판이 이어받는다.
             # 승인은 최신 판을 승인한 뒤 다른 초안 판을 지우므로, 여기서 옮기지 않으면 틀을 가진 생성 판과 함께 사라진다 (설계 검사 S-F1)
             framed = await common_store.framed(old.task_id)
+            # 재료 인터페이스도 (결정 6) — 승인은 최신 판을 승인한 뒤 다른 초안 판을 지운다. 인터페이스는 그대로 두고 고친 글로
+            # 명세 ↔ 인터페이스 표시(없는 형식·칸 이름)를 다시 계산한다
+            interface = await common_store.interface(old.task_id)
+            edited = refresh_spec_flags(edited, interface)
             saved = await common_store.save_draft(
                 CommonKey(spec.posting_id, spec.ontology_version, f"interview:{interview_id}"),
                 edited,
                 spec.generation_provenance,
                 framed=framed,
+                interface=interface,
             )
             new_task = saved.task
             old_flags = {*old.review_flags, *(f for slot in old.slots for f in slot.review_flags)}
