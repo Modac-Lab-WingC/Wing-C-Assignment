@@ -102,21 +102,18 @@ def term_hits(text: str, terms: Iterable[str], *, loose: Iterable[str] = ()) -> 
     """text 에 나온 낱말 — 명세 검사의 제목 대조보다 넓게 (재료 맞춤의 자료 이름 검사). 풀이 괄호 꼴은 나눠 보고(match_terms), 글자·숫자가
     없는 낱말(빈칸·구두점)은 보지 않는다 — 모든 이름에 걸린다. 한 글자 낱말도 본다 (명세의 금지어 대조 _term_rx 가 그렇게 잰다). 한글은
     띄어쓰기를 무시하고 영문은 낱말 경계로(_in_text), 구분 기호로 이은 꼴도(_phrase — 원 사례 원인 용어의 제목 대조) 본다. loose 의
-    낱말은 띄어쓰기·대소문자를 뺀 부분 문자열로도 본다 — 명세의 '먼저 말할 개념' 대조(2단계 원인 개념 앞 STAGE2_CONCEPT_TERMS 개,
-    spec.feature._concepts)가 그렇게 잰다 ('lock' 은 'Block' 에도 걸린다)."""
-    loose_terms = match_terms(loose)
-    loose_set = set(loose_terms)
+    낱말은 나누지 않은 원래 값 그대로 띄어쓰기·대소문자를 뺀 부분 문자열로도 본다 — 명세의 '먼저 말할 개념' 대조(2단계 원인 개념 앞
+    STAGE2_CONCEPT_TERMS 개, spec.feature._concepts — 두 글자 이상)가 그렇게 잰다 ('lock' 은 'Block' 에도 걸린다). 나눈 조각은 경계
+    없이 보지 않는다 — 'ACK(확인 응답)' 의 'ACK' 가 'rollback' 에 걸려 하지 않아도 될 거절이 났다 (반박 검토 3차 1)."""
+    whole = list(dict.fromkeys(t for t in loose if t))
     flat = _norm(text)
-    return [
+    hits = [
         t
-        for t in match_terms([*terms, *loose_terms])
-        if _WORD.search(t)
-        and (
-            _in_text(t, text)
-            or bool(_phrase(t).search(text))
-            or (t in loose_set and _norm(t) in flat)
-        )
+        for t in match_terms([*terms, *whole])
+        if _WORD.search(t) and (_in_text(t, text) or bool(_phrase(t).search(text)))
     ]
+    hits += [t for t in whole if len(_norm(t)) >= 2 and _norm(t) in flat and t not in hits]
+    return hits
 
 
 _WORD = re.compile(r"[^\W_]")  # 글자·숫자 하나 이상
@@ -132,26 +129,36 @@ class KindFix:
 
 
 def leak_free_kinds(
-    kinds: Sequence[str], terms: Sequence[str], *, loose: Sequence[str] = ()
+    kinds: Sequence[str],
+    terms: Sequence[str],
+    *,
+    loose: Sequence[str] = (),
+    names_only: Sequence[str] = (),
 ) -> KindFix:
-    """자료 종류 목록에서 금지 낱말(terms·loose)을 걷어낸 것 — README '자료 종류 이름' 규칙을 재료 맞춤에서 코드로 지킨다
-    (interview.task._fit_kind_names). 이름(괄호 앞 — kind_name)에 있으면 그 자료를 뺀다 — 생성기가 이름을 제목으로 써 제목 검사가
-    고칠 수 없는 재요청을 낸다. 설명에만 있으면 설명을 지운다 — 설명은 1단계 본문 값이 되는데 본문은 숨은 말 검사를 하지 않아 지원자에게
-    보인다. 대조는 term_hits (명세 검사보다 넓다 — 남은 이름은 제목 검사에 걸리지 않는다). 지운 이름이 이미 있으면 한 번만."""
+    """자료 종류 목록에서 금지 낱말을 걷어낸 것 — README '자료 종류 이름' 규칙을 재료 맞춤에서 코드로 지킨다
+    (interview.task.fit_kind_names). 이름(괄호 앞 — kind_name)에 terms·loose·names_only 가 있으면 그 자료를 뺀다 — 생성기가 이름을
+    제목으로 써 제목 검사가 고칠 수 없는 재요청을 낸다. 괄호 설명에만 terms·loose 가 있으면 설명을 지운다 — 설명은 본문 값이 되는데
+    1단계 본문은 숨은 말 검사를 하지 않아 지원자에게 보인다. names_only 는 이름만 본다 (2단계 원 사례 원인 용어 — 명세는 2단계 본문에서
+    그 말을 보지 않는다). 대조는 term_hits (명세 검사보다 넓다). 지운 이름이 이미 있으면 한 번만."""
     kept: list[str] = []
     dropped: list[tuple[str, list[str]]] = []
     trimmed: list[tuple[str, list[str]]] = []
     for kind in kinds:
-        hits = term_hits(kind, terms, loose=loose)
-        if not hits:
-            kept.append(kind)
-            continue
         name = kind_name(kind).strip()
-        if name and not term_hits(name, terms, loose=loose):
+        named = list(
+            dict.fromkeys([*term_hits(name, terms, loose=loose), *term_hits(name, names_only)])
+        )
+        if named:
+            dropped.append((kind, named))
+            continue
+        described = term_hits(kind, terms, loose=loose)
+        if not described:
+            kept.append(kind)
+        elif name:
             kept.append(name)
-            trimmed.append((kind, hits))
+            trimmed.append((kind, described))
         else:
-            dropped.append((kind, hits))
+            dropped.append((kind, described))
     return KindFix(list(dict.fromkeys(kept)), dropped, trimmed)
 
 
