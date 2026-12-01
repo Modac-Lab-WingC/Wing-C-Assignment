@@ -145,9 +145,9 @@
   "sha256": "5dc2a1c3a97a825028f88642e0fd10bd23cb7f0741c424e0a3894754a18d7285"
  },
  "interview_feature_seed": {
-  "output_schema": "FeatureSeed",
-  "schema_style": "json",
-  "sha256": "3b412e502cb34a5902c42968e9bde81aa47ce74dde198294bd0f0f51005a20c6"
+  "output_schema": "FeatureSeedDraftV3",
+  "schema_style": "compact",
+  "sha256": "7a71a55c60791d1296b17ce2bc273aaeb3b5499b9085ab80326664b04d48c8ee"
  },
  "interview_incident_extended": {
   "output_schema": "IncidentInterviewOutputV5",
