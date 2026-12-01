@@ -102,7 +102,12 @@ async def test_followup_then_confirmation_and_invalidation(session: Session) -> 
         "co:sw.backend:"
     )
     assert draft.org == "[ORG_1]" and draft.url == draft.published == "" and not draft.verified
-    assert FACTS["conditions"] in draft.symptom
+    # 발생 조건은 증상에 붙이지 않고 확인된 사례 인터뷰 글에 담당자 말 그대로 (H1, #351 순서 3)
+    assert FACTS["conditions"] not in draft.symptom
+    assert (
+        f"발생 조건(담당자 진술): {FACTS['conditions']}"
+        in draft.known_incident_cases[0].interview_text
+    )
     assert [c.is_trap for c in draft.known_incident_cases] == [False, True]
     assert all(c.answer_text for c in draft.known_incident_cases)
     assert len(state["incident_provenance"]) == 2

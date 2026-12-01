@@ -160,13 +160,35 @@ def incident_by_id(
     return next((i for i in pool if i.incident_id == incident_id), None)
 
 
+# 인터뷰가 회사 사례 증상 끝에 붙였던 발생 조건 꼬리 — interview/incident.prepare_incident 가 0fcce95(11-19)부터 묶음 C(#351 순서 3) 전까지
+# `symptom += "\n발생 조건: " + 모델 요약` 으로 붙였다 (H1). 지금은 붙이지 않고 사례 인터뷰 글에 담당자 말로 둔다
+_CONDITION_TAIL = "\n발생 조건: "
+
+
+def condition_tail(inc: PublicIncident) -> tuple[str, str]:
+    """(겉 증상, 발생 조건) — 회사 사례(co:) 증상에 코드가 붙인 꼬리가 있으면 떼어 나눈다. 꼬리는 첫 꼬리 표지부터 끝까지 (모델 요약이 여러
+    줄이어도 한 줄로 모은다). 공개 사례(pub:)·꼬리 없는 증상·꼬리만 있는 증상은 증상 그대로와 빈 조건."""
+    if not inc.incident_id.startswith(_COMPANY_PREFIX):
+        return inc.symptom, ""
+    head, found, tail = inc.symptom.partition(_CONDITION_TAIL)
+    conditions = " ".join(tail.split())
+    if not found or not head.strip() or not conditions:
+        return inc.symptom, ""
+    return head.rstrip(), conditions
+
+
 def incident_block(inc: PublicIncident | None) -> str:
-    """프롬프트에 넣는 사례 블록 — 원리만. 조직명·제목·URL·원문 수치는 넣지 않는다."""
+    """프롬프트에 넣는 사례 블록 — 원리만. 조직명·제목·URL·원문 수치는 넣지 않는다.
+
+    옛 회사 사례의 증상 꼬리(condition_tail)는 '겉 증상' 에서 떼어 따로 적는다 — 사례 JSON(지문 incident_ref)은 그대로라 승인된 공통
+    과제는 그대로 다시 쓰고, 다음 생성부터만 바뀐다."""
     if inc is None:
         return NONE
+    symptom, conditions = condition_tail(inc)
     lines = [
         f"원리(유지할 심층 구조): {inc.deep_structure}",
-        f"겉 증상: {inc.symptom}",
+        f"겉 증상: {symptom}",
+        *([f"발생 조건 (지원자 상황 글에 그대로 쓰지 않음): {conditions}"] if conditions else []),
         f"실제 원인: {inc.root_cause}",
         f"흔한 처방(함정 후보): {inc.naive_fix}",
         f"흔한 처방이 틀리는 이유: {inc.why_naive_fails}",

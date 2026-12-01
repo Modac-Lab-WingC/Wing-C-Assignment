@@ -181,16 +181,24 @@ def check_output(
     )
 
 
-def prompts_with_current(tmp: Path) -> PromptRegistry:
-    """인터뷰 프롬프트 판 파일 + CURRENT (레포에는 평가 전이라 CURRENT 가 없다)."""
+def prompts_with_current(tmp: Path, pins: dict[str, int] | None = None) -> PromptRegistry:
+    """인터뷰 프롬프트 판 파일 + CURRENT — 레포에 CURRENT 가 있으면 그 판, 없으면(평가 전 새 작업) 가장 높은 판. pins 로 판을 고른다
+    (묶음 C: 평가 전인 새 판 interview_feature_seed v3·interview_incident_extended v5 를 시험할 때 — 판 파일이 있다고 CURRENT 로 보지 않는다)."""
     root = tmp / "prompts"
     for task in PROMPTS:
         src, dst = REPO / "prompts" / task, root / task
-        dst.mkdir(parents=True)
+        dst.mkdir(parents=True, exist_ok=True)
         versions = sorted(src.glob("v*.md"))
         for f in versions:
             shutil.copy(f, dst / f.name)
-        (dst / "CURRENT").write_text(f"v{max(int(f.stem[1:]) for f in versions)}\n")
+        repo_current = src / "CURRENT"
+        if pins and task in pins:
+            current = f"v{pins[task]}"
+        elif repo_current.is_file():
+            current = repo_current.read_text().strip()
+        else:
+            current = f"v{max(int(f.stem[1:]) for f in versions)}"
+        (dst / "CURRENT").write_text(f"{current}\n")
     return PromptRegistry(root)
 
 
