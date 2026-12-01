@@ -13,6 +13,7 @@ from collections.abc import Callable
 from typing import Any, Protocol, get_args
 
 from task_spec.interview.errors import OutputRejected
+from task_spec.interview.incident import told_conditions
 from task_spec.interview.text import numbers
 from task_spec.llm import LLMClient
 from task_spec.llm.hanja import call_korean
@@ -143,12 +144,17 @@ async def draft_answer(
     ontology_version: str,
     stored_json: StoredJson,
 ) -> tuple[InterviewAnswerGroundedOutput, Provenance]:
-    """성공 조건·처음 시도한 대응 → 기준 답안 초안 (또는 보충 질문)."""
+    """성공 조건·처음 시도한 대응 → 기준 답안 초안 (또는 보충 질문).
+
+    사례 요약에 발생 조건을 담당자 말 그대로(③ 근거 인용) 따로 둔다 — 증상에 붙이던 꼬리를 없앤 뒤(H1, #351 순서 3)에도 ⑤ 가 보던
+    사실이다. ⑤ 검증(check_answer)은 사례 인터뷰 글의 발생 조건 줄(attach_interview_cases)로 본다."""
     assert state.success_answers is not None and state.trap_answers is not None
-    facts = {
+    facts: dict[str, Any] = {"symptom": incident.symptom}
+    if told := told_conditions(state.incident_evidence):
+        facts["conditions"] = told
+    facts |= {
         k: getattr(incident, k)
         for k in (
-            "symptom",
             "root_cause",
             "accepted_fixes",
             "naive_fix",

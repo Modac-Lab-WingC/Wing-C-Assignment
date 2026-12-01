@@ -229,6 +229,9 @@ def frame_public_text(frame: TrapFrame | None) -> str:
     return "\n".join(lines) or NO_FRAME
 
 
+DESIGN_REST_MAX = 600  # 허용 설계 한 줄의 나머지(조건·함정) 길이 — 재료 v3 변환(interview.task.design_line)이 같은 값으로 조건을 줄인다
+
+
 def _design(i: int, text: str) -> AcceptedDesign:
     """'[설계] 요약 — 조건: … — 함정: …' → 요약 / 나머지(조건·함정)."""
     body = text.split("] ", 1)[1] if text.startswith("[") and "] " in text else text
@@ -236,7 +239,7 @@ def _design(i: int, text: str) -> AcceptedDesign:
     return AcceptedDesign(
         design_id=f"d{i}",
         summary=summary.strip()[:300],
-        conditions=(rest.strip() or "조건 없음")[:600],
+        conditions=(rest.strip() or "조건 없음")[:DESIGN_REST_MAX],
         trap_ids=[SEED_TRAP],
     )
 

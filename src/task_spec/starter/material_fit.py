@@ -7,17 +7,33 @@
   도우미(failHcN)는 TypeScript 숨은 테스트에만 있다 (starter/hidden_helpers.render_contract_case).
 새 인터뷰 재료(interview.task.fit_seed_to_template)·다시 쓰는 회사 재료(인터뷰 재사용·일반 파이프라인)·계약 입력(nodes/starter/
 plan_contract) 이 같은 판정을 쓴다 — 계약 입력에서 거르면 이미 등록된 재료·승인된 명세도 걸러진다. 막지 않고 뺀 것을 표시로 남긴다.
+
+재료 v3 (#351 순서 3) 도우미도 여기 둔다 — 템플릿에서 결정적으로 계산하는 조절값 역할(harness_roles, 재료 생성 입력)과 재료 근거
+규칙(harness_rules)의 알려진 표기 검사(unknown_rule_terms, 새 인터뷰 재료 맞춤).
 """
 
 from __future__ import annotations
 
+import re
+
 from task_spec.schemas import FeatureSeed, TaskItem
+from task_spec.schemas.incident import HarnessRule
 from task_spec.schemas.template import TemplateManifest
+from task_spec.starter.contract import param_unit
 from task_spec.starter.feasibility import names as condition_names
 from task_spec.starter.interface import FLAG_NO_INTERFACE
 from task_spec.starter.templates import is_java, is_python
 
 FLAG_MATERIAL_FIT = "재료 거름: "  # 계약 입력·일반 파이프라인 회사 사례의 검토 표시 머리 (인터뷰 맞춤은 '기능형 재료 맞춤: ')
+
+# 조절값 역할 (재료 v3 입력 harness_roles) — 프롬프트 v3 가 이 말로 나열할 것(운영 값·고른 사유의 성립 조건 값)과 나열하지 않을 것(채점
+# 장치·빌드 실험값·숨김 값)을 가른다 (prompts/interview_feature_seed/v3.md). 말을 바꾸면 v3.md 지시와 어긋난다 — 새 판과 함께 바꾼다
+ROLE_DEVICE = "채점 장치 — 나열 금지"
+ROLE_VISIBLE = "운영 값"
+ROLE_CONDITION = "성립 조건 값"
+ROLE_TUNE = "빌드 실험값"
+ROLE_HIDDEN = "숨김 값"
+NO_PARAMS = "(없음)"
 
 
 def hidden_devices(m: TemplateManifest) -> set[str]:
@@ -32,6 +48,42 @@ def unused_devices(m: TemplateManifest) -> set[str]:
         n for r in m.failure_reasons for n in r.tunes
     }
     return hidden_devices(m) - used
+
+
+def param_roles(m: TemplateManifest) -> dict[str, list[str]]:
+    """조절값마다 역할 (LLM 0, 템플릿 조절값 순서). 한 이름에 여럿이면 운영 값 → 성립 조건 값 → 빌드 실험값 순으로 함께 둔다.
+    - 채점 장치: 어느 사유도 쓰지 않는 숨은 장치 (unused_devices — 재료 거름이 뺀다). 다른 역할이 붙지 않는다
+    - 운영 값: 지원자에게 보이는 값 (visible — 계약이 명세 자료의 근거로 값을 확인한다)
+    - 성립 조건 값(<사유>): 그 사유의 성립 조건(feasible.when)에 나오는 이름
+    - 빌드 실험값(<사유>): 그 사유를 재현하려고 빌드가 실험으로 맞추는 값 (tunes — 계약이 넣으면 코드가 뺀다, #301)
+    - 숨김 값: 그 밖
+    재료가 숨은 채점 장치·실험값을 지원자가 찾을 운영 수치로 나열해 계약이 멈췄다 (S-F14 Java bursts·query_delay_ms —
+    data/eval/analysis/2026-11-30-interview-quality/gap_java_harness.md §5·§6-a). 사유별로 필요한 운영 값 메타(M17)는 템플릿에 없어
+    역할로 근사한다 — 갱신 손실의 concurrency 처럼 성립 조건 밖 운영 값은 '운영 값' 으로만 보인다."""
+    devices = unused_devices(m)
+    out: dict[str, list[str]] = {}
+    for p in m.harness_params:
+        if p.name in devices:
+            out[p.name] = [ROLE_DEVICE]
+            continue
+        roles = [ROLE_VISIBLE] if p.visible else []
+        conditions = [
+            r.code
+            for r in m.failure_reasons
+            if any(p.name in condition_names(f.when) for f in r.feasible)
+        ]
+        if conditions:
+            roles.append(f"{ROLE_CONDITION}({', '.join(conditions)})")
+        if tunes := [r.code for r in m.failure_reasons if p.name in r.tunes]:
+            roles.append(f"{ROLE_TUNE}({', '.join(tunes)})")
+        out[p.name] = roles or [ROLE_HIDDEN]
+    return out
+
+
+def harness_roles(m: TemplateManifest) -> str:
+    """재료 v3 입력 칸 harness_roles — 조절값마다 '- 이름: 역할 · 역할' 한 줄. 조절값이 없는 템플릿(React)은 '(없음)'."""
+    lines = [f"- {name}: {' · '.join(roles)}" for name, roles in param_roles(m).items()]
+    return "\n".join(lines) or NO_PARAMS
 
 
 def supports_item_faults(m: TemplateManifest) -> bool:
@@ -88,3 +140,53 @@ def without_item_faults(task: TaskItem, m: TemplateManifest) -> tuple[TaskItem, 
         h.model_copy(update={"faults": []}) if h.faults else h for h in task.acceptance_hidden
     ]
     return task.model_copy(update={"acceptance_hidden": hidden}), dropped
+
+
+# 재료 근거 규칙(harness_rules)의 알려진 표기 (#351 순서 3) — LLM 이 쓴 규칙은 계약 검사가 그 규칙으로만 값을 대조하는 엄격한 제약이다.
+# 단위 하나를 틀리면 계약이 세 번 다 막힌다 (gap_java_harness.md §6-a: 지표 이름만 있는 '피크 동시 요청 95' 에 units ['건']). 그 표기가
+# 명세 자료에 나올지는 재료 단계에서 알 수 없어, 근거가 있는 표기만 받고 밖이면 규칙을 뺀다 — 빼면 계약 검사는 규칙 없이 근거 인용 속
+# 값 하나를 대조한다 (막히지 않는다). 고정 목록의 근거:
+# - 개수 조절값 단위 '건' — 공개 재료 규칙(pub:sw.backend:read-modify-write-lost-update 의 concurrency)과 Java 템플릿 표기 패턴
+#   ('동시 요청 … N건'). 계약 검사가 개수 단위로 읽는 그 밖의 말(starter/contract._COUNT_UNITS — 개·명·회·번·행…)은 공개 재료·템플릿
+#   표기에 쓰인 적이 없어 넣지 않는다
+# - 시간 조절값(이름 끝 _ms·_s — contract.param_unit) 단위 — 계약 검사의 시간 단위 낱말(contract._TIME_WORDS). 조절값 단위로 환산된다.
+#   Java 표기 패턴 '연결 획득 대기 … N ms' 도 이 안이다. 공개 재료의 시간 규칙은 단위를 비웠다
+# - 이름표 — 계약 검사가 값 앞에서 찾는 통계 이름표(contract._RULE_STAT: 백분위 pNN·평균·중앙값·최댓값·최솟값·최대·최소·avg·mean·
+#   median·max·min, 대소문자 무시). 공개 재료 규칙의 이름표(pub:sw.backend:list-query-per-row 의 query_delay_ms: p50·중앙값·평균)도 이 안이다
+# 목록이 계약 검사의 낱말 안에 있는지는 테스트가 본다 (tests/interview/test_seed_v3.py)
+RULE_COUNT_UNITS = ("건",)
+RULE_TIME_UNITS = ("ms", "밀리초", "초", "s", "sec", "분", "min")
+RULE_LABELS = (
+    "평균",
+    "중앙값",
+    "최댓값",
+    "최솟값",
+    "최대",
+    "최소",
+    "avg",
+    "mean",
+    "median",
+    "max",
+    "min",
+)
+_PERCENTILE = re.compile(r"[pP]\d{2,3}(?:\.\d)?")
+_TERM_SHOWN = 20  # 표시에 싣는 낱말 길이 상한 (LLM 출력 조각)
+
+
+def unknown_rule_terms(name: str, rule: HarnessRule) -> list[str]:
+    """규칙의 단위·이름표 가운데 알려진 목록 밖인 것 ("단위 'TPS'"·"이름표 '피크'" 꼴) — 비면 받는 규칙. 단위는 조절값 종류(시간·개수)
+    마다 따로 본다 (개수 조절값에 'ms' 규칙이 있으면 계약 검사가 개수 값을 모두 다른 단위로 보아 막힌다). pick·round 는 스키마가 이미
+    열거값으로 막는다."""
+    time_param = param_unit(name) is not None
+    out = [
+        f"단위 '{u[:_TERM_SHOWN]}'"
+        for u in rule.units
+        if (u.lower() not in RULE_TIME_UNITS if time_param else u not in RULE_COUNT_UNITS)
+    ]
+    labels = {x.casefold() for x in RULE_LABELS}
+    out += [
+        f"이름표 '{lb[:_TERM_SHOWN]}'"
+        for lb in rule.labels
+        if lb.casefold() not in labels and not _PERCENTILE.fullmatch(lb)
+    ]
+    return out
