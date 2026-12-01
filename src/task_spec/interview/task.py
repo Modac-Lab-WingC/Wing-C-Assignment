@@ -303,12 +303,23 @@ def public_catalog() -> IncidentCatalog:
     return catalog
 
 
-def _same_topic(seed: FeatureSeed, text: str) -> bool:
-    """예시 재료의 금지어·2단계 원인 개념이 이번 사례 블록에 하나라도 나오는가 — 같은 주제로 본다. 괄호 풀이 꼴('멱등(idempotent)')은
-    나눠 대조한다 (match_terms).
-    한계: 낱말이 글자로 나올 때만 잡는다 — 같은 원인을 다른 말로 쓴 사례(바꿔 쓴 표기)는 놓쳐 같은 주제 예시가 보일 수 있다. 그 경우의
-    베낌은 평가의 '같은 템플릿 공개 재료 전체와 닮음' 지표가 잡는다 (계획서 §2.4). 고른·뺀 예시 id 는 debug 로그로 남는다."""
-    return any(mentions(t, text) for t in match_terms([*seed.leak_terms, *seed.stage2_cause_terms]))
+def _same_topic(incident: PublicIncident, text: str) -> bool:
+    """예시 재료의 금지어·2단계 원인 개념·단서어(운영 상황)·숨은 원인 용어가 이번 사례 블록에 하나라도 나오는가 — 같은 주제로 본다.
+    괄호 풀이 꼴('멱등(idempotent)')은 나눠 대조한다 (match_terms).
+    단서어·숨은 용어를 함께 보는 까닭 (2026-12-01 dev 베끼기 표본): 담당자 사례 글은 원인·정답 낱말보다 운영 상황('수백 건'·'왕복'·
+    '이미 쓴 갱신 토큰')으로 말한다 — 금지어·원인 개념만 보면 같은 주제 예시 3건 중 2건이 보였고 v3 가 0.9 넘게 닮게 옮겼다.
+    한계: 낱말이 글자로 나올 때만 잡는다 — 남는 베낌은 평가의 '같은 템플릿 공개 재료 전체와 닮음' 지표가 잡는다 (계획서 §2.4).
+    고른·뺀 예시 id 는 debug 로그로 남는다."""
+    seed = incident.feature
+    if seed is None:
+        return False
+    words = [
+        *seed.leak_terms,
+        *seed.stage2_cause_terms,
+        *seed.trigger_terms,
+        *incident.hidden_terms,
+    ]
+    return any(mentions(t, text) for t in match_terms(words))
 
 
 def seed_example_incidents_v3(
@@ -333,11 +344,7 @@ def seed_example_incidents_v3(
         and tid in i.templates
         and i.feature.reasons
     ]
-    same = {
-        i.incident_id
-        for i in eligible
-        if i.feature is not None and _same_topic(i.feature, interview)
-    }
+    same = {i.incident_id for i in eligible if i.feature is not None and _same_topic(i, interview)}
     far = [i for i in eligible if i.incident_id not in same]
     marked = [i for i in far if i.feature is not None and i.feature.fix_markers]
     picked = sorted(marked or far, key=lambda i: i.incident_id)[:limit]

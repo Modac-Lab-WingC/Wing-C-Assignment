@@ -751,3 +751,35 @@ def test_none_like_fix_parts_are_empty_like_the_material_designs(none: str) -> N
         FixDraft(tag="복구", action="재고 없음 상태를 막음", trap="재고 없음 상태를 무시")
     )
     assert design_trap(kept) == "재고 없음 상태를 무시"
+
+
+async def test_cleanup_accepts_an_answer_that_only_rewrites_the_fixes(v5: Session) -> None:
+    """2026-12-01 dev: 정리 모드의 모델이 흔한 처방·실패 이유를 비우거나(형식 오류) 정답 조치 근거만 인용해(미완성) 정리 턴 5/10 이
+    실패했다. 정리 턴은 정답 조치·흔한 처방·실패 이유만 바꾸므로 — 비운 칸은 지금 초안에서, 다른 칸 근거는 지금 상태에서 채워 받는다."""
+    before = (await to_success(v5))["incident_draft"]
+    sparse = {
+        "question": "",
+        "conditions": "",
+        "evidence": {"accepted_fixes": [FACTS["accepted_fixes"], ALT_QUOTE]},
+        "missing_fields": ["symptom"],  # 모델의 '빠진 칸' 표시는 정리 턴에서 무시한다
+        "incident": {
+            "title": "",
+            "symptom": "",
+            "root_cause": "",
+            "naive_fix": "",
+            "why_naive_fails": "",
+            "key_insight": "",
+            "deep_structure": "",
+            "accepted_fixes": [
+                FIX.model_dump(),
+                {"tag": "재발 방지", "action": ALT_ACTION, "trap": "재시도를 막기만 함"},
+            ],
+        },
+    }
+    state = await succeed(v5, Completion(json.dumps(sparse, ensure_ascii=False)))
+    draft = state["incident_draft"]
+    assert any(ALT_ACTION in f for f in draft["accepted_fixes"])  # 대안이 정답 조치로
+    for key in ("title", "symptom", "root_cause", "key_insight", "deep_structure"):
+        assert draft[key] == before[key]
+    assert draft["naive_fix"] and draft["why_naive_fails"]
+    assert state["answer_validation"]["incident_sha256"] == digest(draft)
