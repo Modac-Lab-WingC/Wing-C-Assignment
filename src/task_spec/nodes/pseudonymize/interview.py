@@ -203,6 +203,19 @@ class InterviewPseudonymizer:
         shared = frozenset(m.group(0) for text in _texts(value) for m in TOKEN_RE.finditer(text))
         return self._json(value, mapping, shared=shared), shared
 
+    def shared_text(
+        self, text: str, mapping: RunMapping, shared: Collection[str] | None = None
+    ) -> tuple[PseudonymizedText, frozenset[str]]:
+        """`shared_json` 의 글 하나 판 — 공유 승인된 회사 사례 재료로 만든 글(기능형 재료 블록 등)을 다른 인터뷰의 LLM 입력으로.
+        허용 토큰은 그 글에 실제로 있는 토큰과 이 인터뷰 토큰의 합. shared 를 주면 그 집합 — 같은 재료에서 나온 다른 글(그 재료로 만든
+        명세)을 재료의 허용 범위로 볼 때만 (부르는 쪽이 재료 글의 집합을 넘긴다). 부르는 쪽 몫은 shared_json 과 같다 (등록 규칙 재검사)."""
+        allowed = (
+            frozenset(shared)
+            if shared is not None
+            else frozenset(m.group(0) for m in TOKEN_RE.finditer(text))
+        )
+        return PseudonymizedText(self.derived(text, mapping, allowed), _token=_MINT), allowed
+
     def _json(
         self,
         value: Any,

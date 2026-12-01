@@ -223,3 +223,29 @@ def test_frame_is_read_from_a_generation_report_sample(tmp_path: Path) -> None:
     assert load_frame(f"{f}#gen-2") is None
     one = write(tmp_path / "one.json", company().model_dump(mode="json"))
     assert load_frame(str(one)) is None
+
+
+def test_interface_is_read_from_a_generation_report_sample(tmp_path: Path) -> None:
+    """결정 6: 인터뷰 과제 만들기 평가가 데이터 회사 재료에 만든 인터페이스 — 운영 빌더가 공통 과제 행의 것을 쓰듯 알파도 쓴다.
+    재료 파일 하나·인터페이스 없는 표본은 None."""
+    from eval.starter.materials import load_interface
+    from tests.builder.test_interface_build import _stored
+
+    iface = _stored("co:data.eng:aaaaaaaaaaaa")
+    f = write(
+        tmp_path / "materials.json",
+        {
+            "seeds": [
+                {
+                    "id": "gen-1",
+                    "incident": company().model_dump(mode="json"),
+                    "interface": iface.model_dump(mode="json"),
+                },
+                {"id": "gen-2", "incident": company().model_dump(mode="json"), "interface": None},
+            ]
+        },
+    )
+    assert load_interface(f"{f}#gen-1") == iface
+    assert load_interface(f"{f}#gen-2") is None
+    one = write(tmp_path / "one.json", company().model_dump(mode="json"))
+    assert load_interface(str(one)) is None

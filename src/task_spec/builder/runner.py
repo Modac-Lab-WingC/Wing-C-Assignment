@@ -82,6 +82,9 @@ class Job:
     work: Path  # 이 빌드의 작업 폴더 (절대 경로)
     # 함정 틀 (#318 D1) — 그 공고의 틀 적용 재료와 틀 (common_task.framed). 있으면 계약 단계가 원 재료 대신 쓴다
     framed: FramedMaterial | None = None
+    # 재료 인터페이스 (결정 6) — 인터뷰가 만든 회사 재료(co:) 데이터 과제의 명령·입출력 파일·엔티티 (common_task.interface).
+    # 있으면 계약 단계가 공개 재료 파일 대신 쓴다
+    interface: MaterialInterface | None = None
 
 
 @dataclass(frozen=True)
@@ -242,6 +245,7 @@ async def run_job(
             label=label,
             work=work,
             framed=await store.framed(build.common_id),
+            interface=await store.interface(build.common_id),
         )
 
         await run.enter("contract")

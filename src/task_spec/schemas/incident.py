@@ -270,7 +270,9 @@ class InterfaceEntity(Schema):
 class MaterialInterface(Schema):
     """재료가 정한 공개 인터페이스 — 이 재료로 만드는 계약의 명령·입출력 파일·엔티티 (#256 1단계, 데이터 재료)."""
 
-    incident_id: str = Field(pattern=r"^pub:[a-z_.]+:[a-z0-9-]+$")
+    # 공개 재료는 레포 파일(incidents/public_v1/interfaces — 로더가 pub: 만 받는다), 회사 재료(co:)는 인터뷰 ⑧ 이 만들어 그 공고의
+    # 공통 과제 행(common_task.interface)에 둔다 (결정 6 [확정: 2026-12-01 사용자])
+    incident_id: str = Field(pattern=r"^(?:pub|co):[a-z_.]+:[a-z0-9-]+$")
     commands: list[InterfaceCommand] = Field(min_length=1)
     files: list[InterfaceFile] = Field(min_length=1)
     entities: list[InterfaceEntity] = Field(min_length=1)

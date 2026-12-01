@@ -12,7 +12,7 @@ from typing import Any, Literal
 from pydantic import Field, model_validator
 
 from task_spec.schemas.base import Schema
-from task_spec.schemas.incident import PublicIncident
+from task_spec.schemas.incident import InterfaceField, PublicIncident
 from task_spec.schemas.pseudo_text import PseudoTextField
 
 IncidentFact = Literal[
@@ -69,3 +69,40 @@ class IncidentInterviewOutput(Schema):
             dropped: dict[str, Any] = {"feature": None, "templates": [], "known_incident_cases": []}
             return {**data, "incident": incident.model_copy(update=dropped)}
         return data
+
+
+class InterviewInterfaceInput(Schema):
+    """⑧ 마무리 — 인터뷰가 만든 회사 재료(co:)의 데이터 과제 재료 인터페이스 (결정 6 [확정: 2026-12-01 사용자]). material·spec 은 가명화
+    모듈이 만든 글(재료 블록·명세의 보이는 글), template_json·public_examples·fix_note 는 코드·레포 글."""
+
+    material: PseudoTextField
+    spec: PseudoTextField
+    template_json: str
+    public_examples: str = Field(min_length=1)
+    fix_note: str = Field(min_length=1)  # 앞 답의 결정적 검사 문제 — 첫 호출은 '(없음)'
+
+
+class InterfaceFileDraft(Schema):
+    """입출력 파일 하나 (fixture_id 는 코드가 매긴다 — schemas/incident.InterfaceFile)."""
+
+    role: Literal["input", "output"]
+    path: str = Field(min_length=1, max_length=200)
+    format: Literal["jsonl", "csv", "parquet"]
+    entity: str = Field(min_length=1, max_length=60)
+    summary: str = Field(min_length=1, max_length=200)
+    content: str = Field(default="", max_length=2000)
+
+
+class InterfaceEntityDraft(Schema):
+    """행 엔티티 하나 (entity_id 는 코드가 매긴다 — schemas/incident.InterfaceEntity)."""
+
+    name: str = Field(min_length=1, max_length=60)
+    fields: list[InterfaceField] = Field(min_length=1, max_length=20)
+
+
+class InterviewInterfaceOutput(Schema):
+    """재료 인터페이스 초안 — 명령 뼈대(pipeline/run.py --date --raw --out)는 코드가 템플릿에서 채우고 설명 한 줄만 받는다."""
+
+    command_summary: str = Field(min_length=1, max_length=200)
+    files: list[InterfaceFileDraft] = Field(min_length=2, max_length=6)
+    entities: list[InterfaceEntityDraft] = Field(min_length=1, max_length=6)

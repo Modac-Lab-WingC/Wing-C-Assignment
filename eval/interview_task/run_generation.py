@@ -45,6 +45,7 @@ from task_spec.graph.interview_generate import interview_generate_graph
 from task_spec.interview.answers import answer_sources, digest
 from task_spec.interview.frame_leaks import FLAG_FRAME_LEAK
 from task_spec.interview.incident import incident_digest
+from task_spec.interview.interface import INTERFACE_PROMPT
 from task_spec.interview.material_analysis import TASK as MATERIAL_TASK
 from task_spec.interview.postings import PostingSource
 from task_spec.interview.service import InterviewService
@@ -62,7 +63,7 @@ from task_spec.llm.factory import build_llm_client
 from task_spec.nodes.pseudonymize import InterviewPseudonymizer, RulePseudonymizer
 from task_spec.ontology.repository import OntologyRepository
 from task_spec.prompting import PromptRegistry
-from task_spec.schemas import PublicIncident
+from task_spec.schemas import MaterialInterface, PublicIncident
 from task_spec.schemas.interview_answer import (
     AnswerCheckTopic,
     AnswerClaimCheck,
@@ -87,6 +88,22 @@ from task_spec.spec.material_rules import FLAG_INCIDENT_CHECK, FLAG_MATERIAL_CHE
 from task_spec.spec.questions import TASK as QUESTIONS_TASK
 from task_spec.spec.slots import TASK as SLOT_TASK
 from task_spec.spec.store import InMemoryCommonStore
+
+
+class PinnedRegistry(PromptRegistry):
+    """평가에서만 판을 고정한다 — CURRENT 가 없는 새 작업(예: interview_material_interface v1)도 그 판으로 '준비됨'으로 본다.
+    레포 CURRENT 는 바꾸지 않는다 (CURRENT 는 평가를 통과한 뒤 사람이 올린다)."""
+
+    def __init__(self, root: Path, pins: dict[str, int]) -> None:
+        super().__init__(root)
+        self.pins = dict(pins)
+
+    def has_current(self, task: str) -> bool:
+        return task in self.pins or super().has_current(task)
+
+    def current_version(self, task: str) -> int:
+        return self.pins[task] if task in self.pins else super().current_version(task)
+
 
 HERE = Path(__file__).parent
 REPO = HERE.parents[1]
@@ -128,6 +145,7 @@ class GenResult:
     material_checks: int = 0
     trapless: bool = False
     framed: bool = False  # 함정 틀 적용 재료가 저장됐는가
+    interface: bool = False  # 재료 인터페이스가 저장됐는가 (결정 6 — 데이터 회사 재료)
     flag_heads: list[str] = field(
         default_factory=list
     )  # 표시 머리말만 (본문 없음 — 리포트는 git 에 남는다)
@@ -269,14 +287,18 @@ def _head(flag: str) -> str:
     return f"{head}: {rest[:24]}" if sep and len(head) <= 12 else flag[:30]
 
 
-def build_material(spec_incident: PublicIncident, framed: Any) -> dict[str, Any]:
-    """빌드에 넣을 재료 — 운영 빌더처럼 틀 적용 재료(있으면)와 틀. 기준 답안은 뺀다 (회사 사례 등록과 같게)."""
+def build_material(
+    spec_incident: PublicIncident, framed: Any, interface: MaterialInterface | None = None
+) -> dict[str, Any]:
+    """빌드에 넣을 재료 — 운영 빌더처럼 틀 적용 재료(있으면)와 틀, 재료 인터페이스(결정 6 — 데이터 회사 재료). 기준 답안은 뺀다
+    (회사 사례 등록과 같게)."""
     inc = spec_incident.model_copy(update={"known_incident_cases": []})
     if framed is not None:
         inc = inc.model_copy(update={"feature": framed.seed})
     return {
         "incident": inc.model_dump(mode="json"),
         "frame": framed.frame.model_dump(mode="json") if framed is not None else None,
+        "interface": interface.model_dump(mode="json") if interface is not None else None,
     }
 
 
@@ -319,14 +341,16 @@ async def run_case(
         assert done is not None
         spec = done.state.spec
         framed = await common.framed(spec.common_task.task_id) if spec is not None else None
+        interface = await common.interface(spec.common_task.task_id) if spec is not None else None
         score(r, done.state, framed is not None)
+        r.interface = interface is not None
         out = None
         if spec is not None:
             out = {
                 "id": case.id,
                 "posting": posting,
                 "task": spec.common_task.model_dump(mode="json"),
-                **build_material(spec.coding_incident, framed),
+                **build_material(spec.coding_incident, framed, interface),
             }
     except Exception as exc:  # noqa: BLE001 — 하네스 오류는 표본마다 적고 다음 표본으로
         r.error = f"{type(exc).__name__}: {str(exc)[:200]}"
@@ -356,6 +380,7 @@ def summarize(results: Sequence[GenResult]) -> dict[str, Any]:
         "draft_failed": sum(r.draft_failed for r in done),
         "trapless": sum(r.trapless for r in done),
         "framed": sum(r.framed for r in done),
+        "interface": sum(r.interface for r in done),
         "incident_checks_mean": round(sum(r.incident_checks for r in done) / len(done), 2)
         if done
         else None,
@@ -400,11 +425,15 @@ def render(split: str, summary: dict[str, Any], results: Sequence[GenResult]) ->
 
 
 async def evaluate(
-    split: Split, env_file: str, concurrency: int, only: set[str] | None = None
+    split: Split,
+    env_file: str,
+    concurrency: int,
+    only: set[str] | None = None,
+    pins: dict[str, int] | None = None,
 ) -> tuple[list[GenResult], list[dict[str, Any]], dict[str, Any]]:
     settings = Settings(_env_file=env_file)  # type: ignore[call-arg]
     llm = build_llm_client(settings)
-    prompts = PromptRegistry(REPO / "prompts")
+    prompts = PinnedRegistry(REPO / "prompts", pins or {})
     repo = await OntologyRepository.open(settings.database_url.get_secret_value(), "dev")
     public = load_incidents(settings.incidents_dir)
     cases = [c for c in seed_cases(split) if only is None or c.id in only]
@@ -451,6 +480,7 @@ async def evaluate(
 # 과제 만들기가 부르는 프롬프트 — 리포트에 판을 남긴다
 _PROMPTS = (
     FEATURE_SEED_PROMPT,
+    INTERFACE_PROMPT,
     MATERIAL_TASK,
     FRAME_TASK,
     FEATURE_TASK,
@@ -468,12 +498,19 @@ def main() -> None:
     )
     ap.add_argument("--concurrency", type=int, default=2)
     ap.add_argument("--only", default=None, help="표본 id 쉼표 목록 (예: seed-dev-01,seed-dev-04)")
+    ap.add_argument(
+        "--pin",
+        action="append",
+        default=[],
+        help="판 고정 task=N (CURRENT 가 없는 새 작업도 — 예: interview_material_interface=1)",
+    )
     ap.add_argument("--save", action="store_true")
     a = ap.parse_args()
     if a.split == "test" and not a.save:
         raise SystemExit("test 세트는 출력을 보지 않고 저장만 한다 (--save)")
     only = {x.strip() for x in a.only.split(",")} if a.only else None
-    results, outputs, meta = asyncio.run(evaluate(a.split, a.env_file, a.concurrency, only))
+    pins = {k: int(v) for k, _, v in (x.partition("=") for x in a.pin)}
+    results, outputs, meta = asyncio.run(evaluate(a.split, a.env_file, a.concurrency, only, pins))
     summary = summarize(results)
     md = render(a.split, summary, results)
     if a.split == "dev":
@@ -510,8 +547,7 @@ def main() -> None:
         )
     # eval.starter.materials.load_material 이 읽는 리포트 표본 꼴 (seeds[].id·incident) + 틀
     seeds = [
-        {"id": o["id"], "posting": o["posting"], "incident": o["incident"], "frame": o["frame"]}
-        for o in outputs
+        {k: o[k] for k in ("id", "posting", "incident", "frame", "interface")} for o in outputs
     ]
     (out / "materials.json").write_text(
         json.dumps(

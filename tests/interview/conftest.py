@@ -45,6 +45,7 @@ PROMPTS = (
     "interview_answer_check",
     "interview_feature_seed",
     "interview_targeted_answer",
+    "interview_material_interface",  # 결정 6 — 데이터 회사 재료에만 부른다 (다른 직군 테스트는 호출 없음)
 )
 POSTING_ID = "prov-0123456789ab"
 TEAM_LINES = [
