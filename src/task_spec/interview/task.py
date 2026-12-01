@@ -694,20 +694,26 @@ def fit_kind_names(
     지운다 (spec.material_rules.leak_free_kinds — 명세 검사보다 넓은 대조). 낱말은 맞춤이 업무 요구에 나온 말을 뺀 목록(without_public)
     — 금지어와 2단계 원인 개념, 앞 STAGE2_CONCEPT_TERMS 개는 명세의 '먼저 말할 개념' 대조처럼 띄어쓰기를 무시해 본다. 원 사례 원인 용어
     (hidden_terms)는 제목에 허용되는 말(title_allowed_text — 업무 요구와 남은 1단계 이름)을 빼고, 2단계 이름과 1단계 괄호 설명에서 본다
-    (명세 검사는 1단계 이름에 나온 원인 용어만 제목에 허용한다 — 반박 검토 A2-F6).
+    (명세 검사는 1단계 이름에 나온 원인 용어만 제목에 허용한다 — 반박 검토 A2-F6. 2단계 본문은 그 말을 보지 않아 설명은 두고 이름만).
     다시 받으면 같은 출력이 되풀이될 수 있어 빼고 표시한다. 목록이 비면(스키마 최소 1개) 또는 2단계 핵심 증거(첫 항목)를 빼야 하면
     KindNamesRejected (다시 시도) — 코드가 새 핵심 증거를 고를 수 없다 (stage2_kinds_in_stage1 이 첫 항목을 핵심으로 본다).
     표시에는 자료 이름 대신 걸린 낱말을 싣는다 — 뺀 이름은 저장 재료에 없어 등록 검사(_registrable)를 거치지 않는다."""
     terms = [*seed.leak_terms, *seed.stage2_cause_terms]
     concepts = seed.stage2_cause_terms[:STAGE2_CONCEPT_TERMS]
     stage1 = leak_free_kinds(seed.discoverable_by, terms, loose=concepts)
-    allowed = title_allowed_text(seed.model_copy(update={"discoverable_by": stage1.kept}))
-    hidden = without_public(match_terms(hidden_terms), allowed)
-    if hidden:  # 남은 1단계 이름에 나온 원인 용어는 allowed 라 빠졌다 — 여기서는 괄호 설명만 지운다
+    # 원 사례 원인 용어 — 제목 허용 글(업무 요구·남은 1단계 이름)에 없는 것만. 1단계에서는 괄호 설명을 지우고, 이름은 명세 제목 검사가
+    # 잡는 꼴(구분 기호로 이은 꼴 — _phrase)일 때만 빠진다. 빠지면 허용 글이 바뀌므로 바뀌지 않을 때까지 되풀이한다 (반박 검토 3차 2)
+    while True:
+        allowed = title_allowed_text(seed.model_copy(update={"discoverable_by": stage1.kept}))
+        hidden = without_public(match_terms(hidden_terms), allowed)
+        if not hidden:
+            break
         more = leak_free_kinds(stage1.kept, hidden)
         stage1 = KindFix(
             more.kept, [*stage1.dropped, *more.dropped], [*stage1.trimmed, *more.trimmed]
         )
+        if not more.dropped:
+            break
     update: dict[str, Any] = {}
     out: list[str] = []
     if stage1.dropped or stage1.trimmed:
@@ -717,7 +723,7 @@ def fit_kind_names(
         out += _kind_notes("1단계 자료", stage1)
         if clue := _lost_clues(seed, stage1):
             out.append(clue)
-    stage2 = leak_free_kinds(seed.stage2_evidence, [*terms, *hidden], loose=concepts)
+    stage2 = leak_free_kinds(seed.stage2_evidence, terms, loose=concepts, names_only=hidden)
     if stage2.dropped or stage2.trimmed:
         key = seed.stage2_evidence[0]
         if not stage2.kept or any(kind == key for kind, _ in stage2.dropped):

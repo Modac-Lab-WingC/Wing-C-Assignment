@@ -388,7 +388,7 @@ def test_leak_free_kinds_drops_named_kinds_and_trims_descriptions() -> None:
 
 def test_name_check_is_wider_than_the_spec_title_checks() -> None:
     """반박 검토 1·7: 남은 이름은 명세의 제목 검사에 걸리지 않아야 한다 — 한글 띄어쓰기 변형, 풀이 괄호 꼴, 2단계 원인 개념의 '먼저 말할
-    개념' 대조(띄어쓰기·대소문자를 뺀 부분 문자열 — 영문 경계 없음)까지 본다. 두 글자 미만·빈칸·구두점 낱말은 보지 않는다."""
+    개념' 대조(띄어쓰기·대소문자를 뺀 부분 문자열 — 영문 경계 없음)까지 본다. 글자·숫자가 없는 낱말(빈칸·구두점)은 보지 않는다."""
     from task_spec.spec.feature import kind_name, title_allowed_text
     from task_spec.spec.material_rules import term_hits
 
@@ -402,5 +402,18 @@ def test_name_check_is_wider_than_the_spec_title_checks() -> None:
     # 한 글자 낱말도 명세 금지어 대조(_term_rx — 한글 부분 문자열)처럼 본다 (반박 검토 2차 L1). 구분 기호로 이은 꼴도 (_phrase)
     assert term_hits("연락처 동기화 설정", ["락"]) == ["락"]
     assert term_hits("쓰기_지연 경보", ["쓰기 지연"]) == ["쓰기 지연"]
+    # 경계 없는 대조는 나누지 않은 원래 개념만 — 풀이 괄호 조각 'ACK' 가 'rollback' 에 걸리지 않는다 (반박 검토 3차 1)
+    assert term_hits("DB rollback 로그", [], loose=["ACK(확인 응답)"]) == []
+    assert term_hits("ACK 지연 로그", [], loose=["ACK(확인 응답)"]) == ["ACK"]
     assert kind_name("평시 대시보드（지표）") == "평시 대시보드"
     assert "평시 대시보드" in title_allowed_text(_seed(discoverable_by=["평시 대시보드 (요청 수)"]))
+
+
+def test_names_only_terms_never_trim_descriptions() -> None:
+    """반박 검토 3차 3: 2단계 원 사례 원인 용어는 이름만 본다 — 명세는 2단계 본문에서 그 말을 보지 않아 설명을 지울 까닭이 없다."""
+    from task_spec.spec.material_rules import KindFix, leak_free_kinds
+
+    kinds = ["DB 연결 상태 로그 (사용 중·유휴·대기 수, 행 잠금 대기)", "행 잠금 감지 로그"]
+    assert leak_free_kinds(kinds, [], names_only=["행 잠금"]) == KindFix(
+        kept=[kinds[0]], dropped=[(kinds[1], ["행 잠금"])], trimmed=[]
+    )

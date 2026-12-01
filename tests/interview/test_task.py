@@ -1542,6 +1542,24 @@ def test_the_key_stage2_evidence_is_asked_again_and_hidden_terms_guard_stage2_na
     assert any("1단계 자료 1개 괄호 설명 삭제" in n and "'쓰기 지연'" in n for n in notes), notes
 
 
+def test_hidden_terms_are_recomputed_when_a_stage1_name_drops() -> None:
+    """반박 검토 3차 2: 1단계 이름이 구분 기호 꼴 원인 용어로 빠지면 그 이름 덕에 허용되던 원인 용어가 다시 원인 용어가 된다 — 명세 검사는
+    맞춘 재료의 남은 1단계 이름으로 허용 글을 다시 계산하므로 2단계 이름도 그 기준으로 본다."""
+    from task_spec.interview.task import fit_seed_to_template
+    from task_spec.schemas import FeatureSeed
+
+    manifest = coding_template("sw.backend").manifest
+    seed = FeatureSeed.model_validate_json(
+        feature_seed_output(
+            discoverable_by=["락 경합 데드락 지표", "평시 DB 연결 사용량 대시보드"],
+            stage2_evidence=["DB 연결 상태 로그", "데드락 감지 로그", "DB 서버 자원 지표"],
+        )
+    )
+    fitted, _ = fit_seed_to_template(seed, manifest, hidden_terms=["락-경합", "데드락"])
+    assert fitted.discoverable_by == ["평시 DB 연결 사용량 대시보드"]
+    assert fitted.stage2_evidence == ["DB 연결 상태 로그", "DB 서버 자원 지표"]
+
+
 def test_only_the_leading_cause_terms_are_matched_without_word_boundaries() -> None:
     """반박 검토 2차 L2: 명세가 띄어쓰기·낱말 경계 없이 대조하는 것은 '먼저 말할 개념'으로 심는 2단계 원인 개념 앞 STAGE2_CONCEPT_TERMS 개
     뿐이다 — 나머지까지 넓히면 'CAS' 가 'Cassandra' 에 걸려 하지 않아도 될 거절(503)이 난다."""

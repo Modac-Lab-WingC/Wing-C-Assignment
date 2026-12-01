@@ -408,6 +408,29 @@ def test_samples_the_name_check_rejects_are_measured_before_the_check() -> None:
     assert m["seed_kind_leaks"] == 1 and m["seed_test_talk"] == 0.5 and m["seed_kind_rejected"] == 1
     # 모든 표본이 거절돼도 이름 누설은 센다 (2차 L4)
     assert summarize([r], [])["seed_kind_leaks"] == 1
+    # 맞는 사유가 없는 표본(no_fit)의 거절도 센다 · 베끼기 요약에도 (3차 5)
+    from dataclasses import replace
+
+    from eval.interview_task.run_eval import summarize_probe
+
+    assert summarize([ok, replace(r, no_fit=True)], [])["seed_kind_rejected"] == 1
+    assert summarize_probe([r])["seed_kind_rejected"] == 1
+
+
+def test_rejected_samples_keep_their_time_and_cost() -> None:
+    """반박 검토 3차 4: 재료 단계가 예외로 끝나도 호출 비용·토큰·시간을 센다 — capturing 이 호출마다 provenance 를 남긴다."""
+    import time
+
+    from eval.interview_task.run_eval import _spent
+    from task_spec.schemas.provenance import TokenUsage
+
+    used = prov().model_copy(
+        update={"tokens": TokenUsage(in_=100, out=40, reasoning=7), "cost_usd": 0.002}
+    )
+    r = _spent(SeedResult(id="x"), [used, used], time.monotonic())
+    assert r.prompt == "interview_feature_seed@3" and r.seconds >= 0
+    assert r.tokens == {"in": 200, "out": 80, "reasoning": 14}
+    assert r.cost_usd == 0.004
 
 
 def test_hidden_device_counts_the_raw_listing_like_the_fit() -> None:

@@ -430,6 +430,15 @@ def _rejected(r: SeedResult, exc: BaseException) -> SeedResult:
     return r
 
 
+def _spent(r: SeedResult, spent: Sequence[Provenance], started: float) -> SeedResult:
+    """재료 단계가 예외로 끝난 표본의 시간·비용 — 호출마다 남긴 provenance 로 (capturing spent, 반박 검토 3차 4)."""
+    r.seconds = round(time.monotonic() - started, 1)
+    r.prompt = spent[0].prompt if spent else ""
+    for prov in spent:
+        _usage(r, prov)
+    return r
+
+
 def measured(seeds: Sequence[SeedResult]) -> list[SeedResult]:
     """내용·표본 정답 지표를 재는 재료 — 통과한 재료와 자료 이름 검사가 다시 받게 한 재료(검사 전 재료로 잰 것). 이름 검사 전에는 둘 다
     통과한 재료였다 — 예전 리포트와 같은 분모. 재료가 나왔는지(제품 결과)는 seed_valid 가 따로 본다."""
@@ -519,13 +528,18 @@ def registry(tmp: Path, versions: dict[str, int]) -> PromptRegistry:
     return pinned_registry(tmp, versions)
 
 
-def capturing(llm: LLMClient, sink: list[BaseModel]) -> LLMClient:
-    """llm 과 같은 백엔드로 부르고 받은 출력(parsed — 맞춤·변환 전 재료)을 sink 에 남기는 사본. 표본마다 하나씩 만든다 (동시 실행)."""
+def capturing(
+    llm: LLMClient, sink: list[BaseModel], spent: list[Provenance] | None = None
+) -> LLMClient:
+    """llm 과 같은 백엔드로 부르고 받은 출력(parsed — 맞춤·변환 전 재료)을 sink 에 남기는 사본. 표본마다 하나씩 만든다 (동시 실행).
+    spent 를 주면 호출마다 provenance 도 남긴다 — 재료 단계가 예외로 끝나 provenance 를 돌려주지 못해도 비용·토큰을 센다."""
     twin = copy.copy(llm)
 
     async def call(prompt: Any, output: Any = None, **kwargs: Any) -> Any:
         result = await llm.call(prompt, output, **kwargs)
         sink.append(result.parsed)
+        if spent is not None:
+            spent.append(result.provenance)
         return result
 
     twin.call = call  # type: ignore[method-assign]
@@ -595,12 +609,13 @@ async def run_seed(
     started = time.monotonic()
     template = coding_template(case.sub)
     raw: list[BaseModel] = []
+    spent: list[Provenance] = []
     try:
         coding, provs, fit = await prepare_coding_incident(
             incident,
             template,
             interview=text,
-            llm=capturing(llm, raw),
+            llm=capturing(llm, raw, spent),
             prompts=prompts,
             ontology_version="onto-eval",
             public_examples=public_examples_for(template),
@@ -612,8 +627,7 @@ async def run_seed(
         assert coding.feature is not None
         r = _rejected(score_seed(case, coding.feature, coding, fit), exc)
         score_raw(r, seed_output(raw), template.manifest, coding=coding)
-        r.seconds = round(time.monotonic() - started, 1)
-        return r
+        return _spent(r, spent, started)
     except Exception as exc:  # noqa: BLE001 — 실패 종류를 센다 (형식·템플릿 대조·공급자)
         return SeedResult(
             id=case.id,
@@ -679,12 +693,13 @@ async def run_seed_from_incident(
     template = coding_template(incident.sub)
     started = time.monotonic()
     raw: list[BaseModel] = []
+    spent: list[Provenance] = []
     try:
         coding, provs, fit = await prepare_coding_incident(
             incident,
             template,
             interview=stored,
-            llm=capturing(llm, raw),
+            llm=capturing(llm, raw, spent),
             prompts=prompts,
             ontology_version="onto-eval",
             public_examples=public_examples_for(template),
@@ -697,8 +712,7 @@ async def run_seed_from_incident(
             score_material(SeedResult(id=rid, valid=True), coding.feature, coding, fit), exc
         )
         score_raw(r, seed_output(raw), template.manifest, coding=coding)
-        r.seconds = round(time.monotonic() - started, 1)
-        return r
+        return _spent(r, spent, started)
     except Exception as exc:  # noqa: BLE001 — 실패 종류를 센다
         return SeedResult(
             id=rid,
@@ -925,7 +939,8 @@ def summarize(seeds: list[SeedResult], answers: list[AnswerResult]) -> dict[str,
     ok_seeds = measured(seeds)
     ok_answers = [r for r in answers if r.valid]
     both: list[SeedResult | AnswerResult] = [*every_seed, *answers]
-    seconds = [r.seconds for r in both if r.valid]
+    # 이름 검사가 다시 받게 한 재료도 호출을 마쳤다 — 검사 전처럼 시간에 넣는다
+    seconds = [r.seconds for r in both if r.valid or getattr(r, "kind_rejected", False)]
 
     def on_ok(value: Any) -> Any:
         """통과한 재료로 재는 값 — 통과한 재료가 없으면 None (n/a 표본 없음, 0 건이라 통과로 보지 않는다)."""
@@ -952,7 +967,7 @@ def summarize(seeds: list[SeedResult], answers: list[AnswerResult]) -> dict[str,
         ),
         "seed_markers_code": on_ok(_ratio([r.markers_code for r in ok_seeds])),
         **content_metrics(ok_seeds),
-        "seed_kind_rejected": sum(r.kind_rejected for r in seeds),
+        "seed_kind_rejected": sum(r.kind_rejected for r in every_seed),
         "answer_valid": _ratio([r.valid for r in answers]),
         "answer_solution_leak": on_answers(sum(len(r.solution_leak) for r in ok_answers)),
         "answer_artifact_id": on_answers(sum(r.artifact_id for r in ok_answers)),
@@ -983,6 +998,7 @@ def summarize_probe(seeds: list[SeedResult]) -> dict[str, Any]:
     m: dict[str, Any] = {
         "probe_samples": len(seeds),
         "probe_valid": _ratio([r.valid for r in seeds]),
+        "seed_kind_rejected": sum(r.kind_rejected for r in seeds),
         "seed_probe_unlike": _ratio(
             [(r.valid or r.kind_rejected) and r.public_sim < SIMILAR for r in seeds]
         )
@@ -1124,7 +1140,8 @@ def render_probe(
         "",
         f"보고만: 공개 재료 닮음 최대 {summary['probe_public_sim_max']} · 0.7 넘게 닮은 재료 {summary['probe_copied_from']} · "
         f"견준 공개 재료 {summary['probe_public_compared']} · 재지 못해 빠진 공개 재료 {summary['probe_public_skipped']} · "
-        f"보인 예시와 닮음 {summary['seed_example_similar']} · 보인 실제 예시 평균 {summary['seed_examples_shown']} · 비용 ${summary['cost_usd']}",
+        f"보인 예시와 닮음 {summary['seed_example_similar']} · 보인 실제 예시 평균 {summary['seed_examples_shown']} · "
+        f"자료 이름 검사 거절 {summary['seed_kind_rejected']} · 비용 ${summary['cost_usd']}",
         "",
         "| 표본 | 같은 주제 공개 재료 | 통과 | 공개 재료 닮음 (가장 닮은 재료) | 견줌·빠짐 | 보인 예시 | 초 |",
         "|---|---|---|---|---|---|---|",
