@@ -1444,18 +1444,20 @@ def test_seed_words_already_in_the_business_need_are_dropped_with_a_flag() -> No
 
 def test_material_names_with_hidden_words_are_dropped_or_trimmed() -> None:
     """#351 순서 3 (README 자료 종류 이름 규칙 — 프롬프트 지시만으로 막았다): 금지어·2단계 원인 개념이 이름(괄호 앞 — 명세 생성기가 자료
-    제목으로 씀)에 있으면 그 자료를 빼고, 괄호 설명(본문 값 안내)에만 있으면 설명을 지운다. 표시에는 자료 이름 대신 걸린 낱말을 싣는다
-    (뺀 이름은 등록 검사를 거치지 않는다 — 반박 검토 8). 운영 조건 단서가 든 1단계 자료를 건드리면 따로 표시한다 (반박 검토 5)."""
+    제목으로 씀)에 있으면 그 자료를 빼고, 괄호 설명(본문 값 안내)에만 있으면 설명을 지운다. 운영 조건 단서가 든 1단계 자료는 빼면 단서가
+    사라지므로 그대로 두고 표시한다 (예전보다 나빠지게 하지 않는다 — 명세 검사가 예전처럼 본다). 표시에는 자료 이름 대신 걸린 낱말을
+    싣는다 (뺀 이름은 등록 검사를 거치지 않는다 — 반박 검토 8)."""
     from task_spec.interview.task import FLAG_SEED_FIT, fit_seed_to_template
     from task_spec.schemas import FeatureSeed
-    from task_spec.spec.material_rules import kind_leaks
 
     manifest = coding_template("sw.backend").manifest
+    clue = "피크 시간대 커넥션풀 지표 (동시 처리 수)"  # 띄어쓰기 변형도 (반박 검토 1) — 단서어 '피크'·'동시 처리'
     seed = FeatureSeed.model_validate_json(
         feature_seed_output(
             discoverable_by=[
                 "운영 환경 설정 (DB 연결 최대값·요청 처리 스레드 수)",
-                "피크 시간대 커넥션풀 지표 (동시 처리 수)",  # 띄어쓰기 변형도 (반박 검토 1) — 단서어 '피크'·'동시 처리'
+                "커넥션 풀 설정 문서",
+                clue,
                 "평시 DB 연결 사용량 대시보드 (커넥션 고갈 직전)",
             ],
             stage2_evidence=[
@@ -1468,13 +1470,13 @@ def test_material_names_with_hidden_words_are_dropped_or_trimmed() -> None:
     fitted, notes = fit_seed_to_template(seed, manifest)
     assert fitted.discoverable_by == [
         "운영 환경 설정 (DB 연결 최대값·요청 처리 스레드 수)",
+        clue,
         "평시 DB 연결 사용량 대시보드",
     ]
     assert fitted.stage2_evidence == [
         "DB 연결 상태 로그 (사용 중·유휴·대기 수)",
         "DB 서버 자원 지표",
     ]
-    assert kind_leaks(fitted) == []
     mine = [n for n in notes if n.startswith(FLAG_SEED_FIT)]
     assert (
         f"{FLAG_SEED_FIT}1단계 자료 1개 제외 — 이름에 금지어·원인 용어 포함 ('커넥션 풀')" in mine
@@ -1483,28 +1485,38 @@ def test_material_names_with_hidden_words_are_dropped_or_trimmed() -> None:
         f"{FLAG_SEED_FIT}1단계 자료 1개 괄호 설명 삭제 — 설명에 금지어·원인 용어 포함 ('커넥션 고갈')"
         in mine
     )
+    assert any(
+        n.startswith(f"{FLAG_SEED_FIT}1단계 자료 1개 유지 — 운영 조건 단서") and "'커넥션 풀'" in n
+        for n in mine
+    ), mine
+    assert (
+        f"{FLAG_SEED_FIT}1단계 자료 제목 확인 필요 — 명세가 자료 제목을 다시 요청할 수 있음" in mine
+    )
     assert any(n.startswith(f"{FLAG_SEED_FIT}2단계 자료 1개 제외") for n in mine), mine
     assert any(n.startswith(f"{FLAG_SEED_FIT}2단계 자료 1개 괄호 설명 삭제") for n in mine), mine
-    clue = [n for n in mine if "1단계 단서 자료 변경" in n]
-    assert clue and "'피크'" in clue[0] and "'동시 처리'" in clue[0], mine
-    assert not any("교착 로그" in n or "대시보드" in n for n in mine), "자료 이름은 싣지 않는다"
+    assert not any("교착 로그" in n or "설정 문서" in n for n in mine), "자료 이름은 싣지 않는다"
     FeatureSeed.model_validate(fitted.model_dump())  # 저장 뒤 다시 읽을 때와 같은 검증
 
 
-def test_the_key_stage2_evidence_is_asked_again_and_hidden_terms_guard_stage2_names() -> None:
-    """반박 검토 2: 2단계 핵심 증거(첫 항목) 이름이 원인을 드러내면 다시 받는다 — 빼면 다음 자료가 핵심이 되어 1단계 대조
-    (stage2_kinds_in_stage1)가 뒤틀린다. 설명만 지우면 핵심 그대로. 2단계 이름은 원 사례 원인 용어도 본다 — 명세 검사는 1단계 이름에
+def test_the_key_stage2_evidence_is_kept_and_hidden_terms_guard_stage2_names() -> None:
+    """반박 검토 2: 2단계 핵심 증거(첫 항목)는 이름이 원인을 드러내도 빼지 않는다 — 빼면 다음 자료가 핵심이 되어 1단계 대조
+    (stage2_kinds_in_stage1)가 뒤틀린다. 다시 받지도 않는다 (끝까지 생성 평가 12-01: 다시 받게 하자 예전에는 명세 재요청으로 넘어갔을
+    표본이 실패) — 그대로 두고 표시한다. 설명만 지우면 핵심 그대로. 2단계 이름은 원 사례 원인 용어도 본다 — 명세 검사는 1단계 이름에
     나온 원인 용어만 제목에 허용한다 (반박 검토 1, A2-F6)."""
-    from task_spec.interview.errors import KindNamesRejected
-    from task_spec.interview.task import fit_seed_to_template
+    from task_spec.interview.task import FLAG_SEED_FIT, fit_seed_to_template
     from task_spec.schemas import FeatureSeed
 
     manifest = coding_template("sw.backend").manifest
     key = FeatureSeed.model_validate_json(
         feature_seed_output(stage2_evidence=["커넥션 풀 교착 로그", "DB 서버 자원 지표"])
     )
-    with pytest.raises(KindNamesRejected):
-        fit_seed_to_template(key, manifest)
+    fitted, notes = fit_seed_to_template(key, manifest)
+    assert fitted.stage2_evidence == ["커넥션 풀 교착 로그", "DB 서버 자원 지표"]
+    assert any(n.startswith(f"{FLAG_SEED_FIT}2단계 자료 1개 유지") for n in notes), notes
+    assert (
+        f"{FLAG_SEED_FIT}2단계 자료 제목 확인 필요 — 명세가 자료 제목을 다시 요청할 수 있음"
+        in notes
+    )
     trimmed = FeatureSeed.model_validate_json(
         feature_seed_output(
             stage2_evidence=["DB 연결 상태 로그 (커넥션 풀 교착)", "DB 서버 자원 지표"]
@@ -1589,7 +1601,7 @@ def test_only_the_leading_cause_terms_are_matched_without_word_boundaries() -> N
 
 def test_material_names_keep_words_the_business_need_already_shows() -> None:
     """업무 요구에 나온 말은 금지어에서 먼저 빠진다 (S-F6) — 그 말이 든 자료 이름은 그대로 둔다 (명세 검사도 그 말을 보지 않는다).
-    자료가 모두 빠지면(스키마 최소 1개) 다시 받는다."""
+    자료가 모두 빠져야 하면(스키마 최소 1개) 그대로 두고 표시한다."""
     from task_spec.interview.task import fit_seed_to_template
     from task_spec.schemas import FeatureSeed
 
@@ -1602,12 +1614,14 @@ def test_material_names_keep_words_the_business_need_already_shows() -> None:
     )
     fitted, _ = fit_seed_to_template(kept, manifest)
     assert fitted.discoverable_by == ["감사 기록 테이블 발췌", "평시 DB 연결 사용량 대시보드"]
+    # 모두 빼야 하면 그대로 두고 표시 (스키마 최소 1개 — 예전처럼 명세 검사가 본다)
     for name in ("discoverable_by", "stage2_evidence"):
         leaky = FeatureSeed.model_validate_json(
             feature_seed_output(**{name: ["커넥션 풀 설정 문서"]})
         )
-        with pytest.raises(OutputRejected):
-            fit_seed_to_template(leaky, manifest)
+        fitted, notes = fit_seed_to_template(leaky, manifest)
+        assert getattr(fitted, name) == ["커넥션 풀 설정 문서"]
+        assert any("1개 유지" in n for n in notes), notes
 
 
 def test_fitted_seed_stays_valid_when_params_are_dropped() -> None:
