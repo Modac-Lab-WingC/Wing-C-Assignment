@@ -1,11 +1,12 @@
 """사례 프롬프트 v5 경로 (#351 순서 3 — 묶음 C 갈래 A): v5 출력 → v4 꼴 변환 · H1 발생 조건 위치 · 옛 회사 사례 꼬리 분리 · ⑤ 정리 턴
 (첫 제출만) · 재료 칸 점검의 예시 닮음(실제로 보인 예시와).
 
-레포 CURRENT 는 v4 (평가 전) — v5 는 테스트 레지스트리에서 판을 고정해 시험한다 (conftest.prompts_with_current pins). 가짜 LLM·가상 데이터만.
+레포 CURRENT 는 2026-12-01 부터 v5 — 기존 테스트(session)는 conftest 가 v4 로 고정하고, 이 파일은 pins 로 v5 를 고른다. 가짜 LLM·가상 데이터만.
 """
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -619,6 +620,34 @@ async def test_cleanup_keeps_the_case_edited_at_review_until_the_trap_step_reset
     assert again["incident_draft"]["title"] == title
 
 
+async def test_review_checks_flag_an_untagged_fix_only_when_the_case_prompt_writes_tags(
+    v5: Session, tmp_path: Path
+) -> None:
+    """M9 (#351 순서 3): 정답 조치 태그 점검은 사례 프롬프트가 태그를 구조로 쓰는 판(v5)일 때만 켠다 — v5 초안은 태그가 붙어 깨끗하고,
+    담당자가 ⑥ 에서 태그를 지우면 표시한다 (막지 않음). v4 로 되돌리면 꺼진다 (v4 사례는 모든 조치가 걸린다 — test_quality_guards)."""
+    assert v5.service._fix_tags_on() is True
+    v4 = prompts_with_current(
+        tmp_path / "v4"
+    )  # 기본 고정 = 사례 v4 (같은 tmp_path 의 v5 사본을 덮지 않게 다른 폴더)
+    assert dataclasses.replace(v5.service, prompts=v4)._fix_tags_on() is False
+    assert dataclasses.replace(v5.service, prompts=None)._fix_tags_on() is False
+    await to_success(v5)
+    reviewed = await succeed(v5, cleaned_output())
+    assert reviewed["stage"] == "incident_review"
+    assert not any("태그 없음" in c for c in reviewed["incident_checks"]), reviewed[
+        "incident_checks"
+    ]
+    fixes = reviewed["incident_draft"]["accepted_fixes"]
+    untagged = [fixes[0].split("] ", 1)[1], *fixes[1:]]
+    v5.push(check_output())
+    edited = await v5.post(
+        "incident/validate", incident=reviewed["incident_draft"] | {"accepted_fixes": untagged}
+    )
+    assert edited.status_code == 200, edited.text
+    checks = edited.json()["incident_checks"]
+    assert any("정답 조치 1개에 태그 없음" in c for c in checks), checks
+
+
 async def test_cleanup_input_is_pseudonymized(v5: Session) -> None:
     await to_success(v5)
     v5.push(v5_output(incident=None, missing_fields=["accepted_fixes"]))
@@ -634,7 +663,7 @@ async def test_cleanup_input_is_pseudonymized(v5: Session) -> None:
 
 
 async def test_v4_success_has_no_cleanup_turn(session: Session) -> None:
-    """CURRENT v4 (레포 지금) — 정리 턴 없이 기준 답안·검증 두 번만. v4 출력 경로도 그대로 돈다."""
+    """사례 v4 (CURRENT 를 v4 로 되돌린 경우 — conftest 기본 고정) — 정리 턴 없이 기준 답안·검증 두 번만. v4 출력 경로도 그대로 돈다."""
     await session.start()
     session.push(
         IncidentInterviewOutput(

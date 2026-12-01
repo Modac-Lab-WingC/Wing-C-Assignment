@@ -150,9 +150,9 @@
   "sha256": "3b412e502cb34a5902c42968e9bde81aa47ce74dde198294bd0f0f51005a20c6"
  },
  "interview_incident_extended": {
-  "output_schema": "IncidentInterviewOutput",
+  "output_schema": "IncidentInterviewOutputV5",
   "schema_style": "compact",
-  "sha256": "739a4ad9624d87eedf8a276100898654623100b5e45e17b2e21a79f63c88bbe2"
+  "sha256": "02f7990b84d79ac7ca4ac45f3d0f958d45c4f7d89cd488580ee7ced4aa640945"
  },
  "interview_material_interface": {
   "output_schema": "InterviewInterfaceOutput",

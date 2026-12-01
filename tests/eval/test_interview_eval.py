@@ -491,10 +491,18 @@ def test_test_split_hides_dialogue_and_output_fields() -> None:
 
 
 def test_registry_pins_a_version_without_current(tmp_path: Path) -> None:
-    """사례 v5 는 레포 CURRENT(v4)가 아니어도 고정한 판으로 — 레포 CURRENT 는 그대로."""
-    prompts = registry(tmp_path, V5)
-    assert prompts.get("interview_incident_extended").ref == "interview_incident_extended@5"
-    assert (Path("prompts") / "interview_incident_extended" / "CURRENT").read_text().strip() == "v4"
+    """CURRENT 가 아닌 판(사례 v4 — 2026-12-01 CURRENT 는 v5)도 고정한 판으로 — 레포 CURRENT 는 그대로."""
+    repo_current = (Path("prompts") / "interview_incident_extended" / "CURRENT").read_text().strip()
+    assert repo_current == "v5"
+    for versions, ref in (
+        (V4, "interview_incident_extended@4"),
+        (V5, "interview_incident_extended@5"),
+    ):
+        prompts = registry(tmp_path / ref, versions)
+        assert prompts.get("interview_incident_extended").ref == ref
+    assert (
+        Path("prompts") / "interview_incident_extended" / "CURRENT"
+    ).read_text().strip() == repo_current
 
 
 # ================================================================ 실행 경로 (가짜 LLM)
