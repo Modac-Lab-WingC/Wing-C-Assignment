@@ -24,8 +24,9 @@
   seed_trigger_selfhit 단서어가 자기 운영 조건(trigger) 문장에 걸리는 비율 — 표본 전체 합산 (명세 검사와 같은 대조, 공개 82/182)
   seed_leak_median     금지어(leak_terms) 수의 중앙값 (공개 11)
   seed_test_talk       운영 상황·자료 칸에 시험 설계 말(하네스·테스트·주입·절차)이 든 재료 비율
-  seed_kind_leaks      금지어·2단계 원인 개념을 품은 자료 종류 이름이 있는 재료 수
-  seed_rule_clean      README 재료 칸 규칙을 어긴 곳이 없는 비율 (material_problems)
+  seed_kind_leaks      금지어·2단계 원인 개념을 품은 자료 종류 이름이 있는 재료 수 — 모델이 쓴 이름(맞춤 전)으로. 맞춤이 그 이름을
+                       빼거나 설명을 뗀다 (2026-12-01 — interview.task._fit_kind_names)
+  seed_rule_clean      README 재료 칸 규칙을 어긴 곳이 없는 비율 (material_problems — 자료 종류 이름은 모델이 쓴 이름으로)
   seed_trapless        허용 설계에 함정 문장이 하나도 없는 비율 — 빌드 함정 관문(⑪)이 돌지 않는다
   seed_example_similar 입력에 보인 재료 예시(provenance fewshot_ids)와 크게 닮은 수 (흔한 구현·허용 설계 0.7 이상 또는 표지 모두 같음)
   seed_hidden_device   모델이 숨은 채점 장치(어느 사유도 쓰지 않는 숨은 조절값 — Java bursts)를 나열한 재료 수. 맞춤이 그 이름을 빼고
@@ -36,6 +37,7 @@
                        규칙이 없으면 n/a (지표 정의)
   seed_cjk             한자가 섞인 재료 수
   보고만: seed_harness_ok · 맞춤 표시 수(seed_fit_notes, FLAG_SEED_FIT) · 보인 실제 예시 수(seed_examples_shown) · 비용 · 초
+          · 자료 이름 검사 거절 수(seed_kind_rejected — seed_valid 에서는 실패, 내용·표본 정답 지표는 검사 전 재료로 잰다)
   통과한 재료가 하나도 없으면 재료 지표는 n/a (표본 없음) — 0 건이라 통과로 보지 않는다 (seed_valid 가 미달로 잡는다).
 - 베끼기 표본 (--part probe, dev 만 — samples.COPY_PROBES): 보인 예시와 같은 주제의 가상 사례. 재료 v3 는 같은 주제 예시를 보이지 않으므로
   같은 템플릿 공개 재료 **전체**와 글(흔한 구현·허용 설계) 닮음 < 0.7 이어야 한다 (seed_probe_unlike — 표지는 보지 않는다: 같은 주제면
@@ -93,6 +95,7 @@ from eval.prompt_pins import current_versions, parse_pins, pinned_registry, prom
 from eval.run_meta import criteria_sha256, dirty_warning, git_state
 from task_spec.config import Settings
 from task_spec.interview.approval import blocked_findings
+from task_spec.interview.errors import KindNamesRejected
 from task_spec.interview.task import (
     FEATURE_SEED_PROMPT,
     FLAG_SEED_FIT,
@@ -100,9 +103,11 @@ from task_spec.interview.task import (
     TARGETED_PROMPT,
     TaskGenerationFailed,
     coding_template,
+    fit_seed_fields,
     mentions_artifact_id,
     prepare_coding_incident,
     seed_examples,
+    seed_from_draft,
 )
 from task_spec.interview.text import numbers
 from task_spec.llm import LLMClient
@@ -232,7 +237,14 @@ class SeedResult:
     trigger_unique: int = 0  # 겹친 말을 하나로 센 단서어 수 (selfhit 의 분모)
     leak_terms: int = 0
     test_talk: list[str] = field(default_factory=list)  # 시험 설계 말이 든 칸 이름
-    kind_leaks: list[str] = field(default_factory=list)  # 금지어 든 자료 종류 이름
+    kind_leaks: list[str] = field(
+        default_factory=list
+    )  # 금지어 든 자료 종류 이름 (모델이 쓴 이름 — score_raw)
+    # 모델이 쓴 자료 종류 이름(맞춤 전) — 맞춤이 금지어 든 이름을 빼거나 설명을 지워 output(맞춤 뒤)으로는 다시 셀 수 없다
+    raw_kinds: list[str] = field(default_factory=list)
+    kind_rejected: bool = (
+        False  # 맞춤의 자료 이름 검사가 다시 받게 함 (KindNamesRejected) — 이름 지표에는 센다
+    )
     hidden_device: list[str] = field(default_factory=list)  # 모델이 나열한 숨은 채점 장치 (맞춤 전)
     notes_listed: int = 0
     notes_covered: int = 0
@@ -286,6 +298,7 @@ TEST_HIDDEN_SEED = (
     "harness",
     "test_talk",
     "kind_leaks",
+    "raw_kinds",
     "hidden_device",
     "rules_invalid",
 )
@@ -359,18 +372,68 @@ def seed_output(raw: Sequence[BaseModel]) -> FeatureSeed | FeatureSeedDraftV3:
 
 
 def score_raw(
-    r: SeedResult, raw: FeatureSeed | FeatureSeedDraftV3 | None, manifest: TemplateManifest
+    r: SeedResult,
+    raw: FeatureSeed | FeatureSeedDraftV3 | None,
+    manifest: TemplateManifest,
+    *,
+    coding: PublicIncident | None,
 ) -> SeedResult:
     """모델 출력(맞춤 전 — seed_output)으로 재는 지표: 숨은 채점 장치 나열, 규칙 검증. 맞춤은 숨은 장치와 그 규칙을 빼고
-    (starter/material_fit) 모르는 규칙도 빼므로 저장 재료만으로는 모델이 무엇을 썼는지 모른다."""
+    (starter/material_fit) 모르는 규칙도 빼므로 저장 재료만으로는 모델이 무엇을 썼는지 모른다.
+
+    coding(맞춤 뒤 재료가 든 사례)을 주면 자료 종류 이름에서 나오는 지표 — 이름 누설(kind_leaks)·칸 규칙(rule_problems)·시험 설계 말
+    (test_talk)·한자(cjk) — 를 모델이 쓴 이름으로 다시 잰다. 맞춤이 금지어 든 이름을 빼거나 설명을 지우므로(interview.task.
+    _fit_kind_names, 2026-12-01) 저장 재료로 재면 저절로 좋아져 프롬프트를 비교할 수 없다. 낱말 목록은 맞춤 뒤 그대로 — 맞춤 전에도
+    이름은 바뀌지 않았으므로 예전 리포트와 같은 기준이다. LLM 경로는 빠뜨리지 않게 키워드로 꼭 넘긴다 (재료를 못 만들었으면 None)."""
     if raw is None:
         return r
+    r.raw_kinds = [*raw.discoverable_by, *raw.stage2_evidence]
+    if coding is not None and coding.feature is not None:
+        named = coding.feature.model_copy(
+            update={
+                "discoverable_by": list(raw.discoverable_by),
+                "stage2_evidence": list(raw.stage2_evidence),
+            }
+        )
+        r.kind_leaks = kind_leaks(named)
+        r.rule_problems = material_problems(named)
+        r.test_talk = harness_talk_fields(named)
+        r.cjk = cjk_fields(coding.model_copy(update={"feature": named}))
     r.hidden_device = sorted(set(raw.harness or []) & unused_devices(manifest))
     rules = raw.harness_rules
     r.rules = len(rules)
     r.rules_valid = sum(rule_known(name, rule) for name, rule in rules.items())
     r.rules_invalid = sorted(name for name, rule in rules.items() if not rule_known(name, rule))
     return r
+
+
+def pre_name_check(
+    raw: Sequence[BaseModel], incident: PublicIncident, manifest: TemplateManifest
+) -> tuple[PublicIncident, list[str]]:
+    """자료 이름 검사(interview.task.fit_kind_names) 전 재료가 든 사례와 맞춤 표시 — 이름 검사가 다시 받게 한 표본(KindNamesRejected)을
+    검사 전처럼 잰다 (반박 검토 2차 M2: 빼면 그 표본이 모든 내용 지표의 분모에서 빠져 판정이 뒤집힌다). 판 변환·맞춤·사례 꼴은
+    prepare_coding_incident 와 같다 (seed_from_draft → fit_seed_fields)."""
+    out = seed_output(raw)
+    converted: list[str] = []
+    if isinstance(out, FeatureSeedDraftV3):
+        out, converted = seed_from_draft(out)
+    seed, fitted = fit_seed_fields(out, manifest)
+    seed = seed.model_copy(update={"reviewed": False, "starter": None, "task_shape": "code"})
+    coding = incident.model_copy(update={"feature": seed, "templates": [manifest.template_id]})
+    return coding, [*converted, *fitted]
+
+
+def _rejected(r: SeedResult, exc: BaseException) -> SeedResult:
+    """이름 검사가 다시 받게 한 표본 — 제품에서는 실패(seed_valid)지만 내용 지표에는 검사 전 재료로 넣는다 (measured)."""
+    r.valid, r.kind_rejected = False, True
+    r.failure = f"{type(exc).__name__}: {str(exc)[:160]}"
+    return r
+
+
+def measured(seeds: Sequence[SeedResult]) -> list[SeedResult]:
+    """내용·표본 정답 지표를 재는 재료 — 통과한 재료와 자료 이름 검사가 다시 받게 한 재료(검사 전 재료로 잰 것). 이름 검사 전에는 둘 다
+    통과한 재료였다 — 예전 리포트와 같은 분모. 재료가 나왔는지(제품 결과)는 seed_valid 가 따로 본다."""
+    return [r for r in seeds if r.valid or r.kind_rejected]
 
 
 def score_material(
@@ -543,6 +606,14 @@ async def run_seed(
             public_examples=public_examples_for(template),
             catalog=PUBLIC_INCIDENTS,  # 서비스와 같게 — 평가가 읽은 공개 재료 (v3 예시 후보)
         )
+    except KindNamesRejected as exc:
+        # 보인 예시는 provenance 를 못 받아 모른다 — 예시 닮음은 재지 않는다 (공개 재료 전체와의 닮음은 잰다)
+        coding, fit = pre_name_check(raw, incident, template.manifest)
+        assert coding.feature is not None
+        r = _rejected(score_seed(case, coding.feature, coding, fit), exc)
+        score_raw(r, seed_output(raw), template.manifest, coding=coding)
+        r.seconds = round(time.monotonic() - started, 1)
+        return r
     except Exception as exc:  # noqa: BLE001 — 실패 종류를 센다 (형식·템플릿 대조·공급자)
         return SeedResult(
             id=case.id,
@@ -554,7 +625,7 @@ async def run_seed(
         )
     assert coding.feature is not None
     r = score_seed(case, coding.feature, coding, fit, shown_examples(provs))
-    score_raw(r, seed_output(raw), template.manifest)
+    score_raw(r, seed_output(raw), template.manifest, coding=coding)
     r.prompt = provs[0].prompt if provs else ""
     r.seconds = round(time.monotonic() - started, 1)
     for prov in provs:
@@ -619,6 +690,15 @@ async def run_seed_from_incident(
             public_examples=public_examples_for(template),
             catalog=PUBLIC_INCIDENTS,  # 서비스와 같게 — 평가가 읽은 공개 재료 (v3 예시 후보)
         )
+    except KindNamesRejected as exc:
+        coding, fit = pre_name_check(raw, incident, template.manifest)
+        assert coding.feature is not None
+        r = _rejected(
+            score_material(SeedResult(id=rid, valid=True), coding.feature, coding, fit), exc
+        )
+        score_raw(r, seed_output(raw), template.manifest, coding=coding)
+        r.seconds = round(time.monotonic() - started, 1)
+        return r
     except Exception as exc:  # noqa: BLE001 — 실패 종류를 센다
         return SeedResult(
             id=rid,
@@ -630,7 +710,7 @@ async def run_seed_from_incident(
     r = score_material(
         SeedResult(id=rid, valid=True), coding.feature, coding, fit, shown_examples(provs)
     )
-    score_raw(r, seed_output(raw), template.manifest)
+    score_raw(r, seed_output(raw), template.manifest, coding=coding)
     r.prompt = provs[0].prompt if provs else ""
     r.seconds = round(time.monotonic() - started, 1)
     for prov in provs:
@@ -697,8 +777,8 @@ CONTENT_KEYS = (
 
 def content_metrics(ok_seeds: list[SeedResult]) -> dict[str, Any]:
     """내용 지표 (#351·묶음 C) — 표본 정답 없이 재는 것. 표준 표본에서는 CRITERIA 로 판정하고 ③ 출력 갈래에서는 보고만 한다.
-    비율은 통과한 재료 기준. 통과한 재료가 없으면 모두 None (n/a 표본 없음 — 0 건이라 통과로 보지 않는다), 나열·규칙이 하나도 없으면
-    그 비율만 None (n/a — 지표 정의)."""
+    비율은 잰 재료 기준 (measured — 통과한 재료와 자료 이름 검사가 다시 받게 한 재료). 잰 재료가 없으면 모두 None (n/a 표본 없음 —
+    0 건이라 통과로 보지 않는다), 나열·규칙이 하나도 없으면 그 비율만 None (n/a — 지표 정의)."""
     if not ok_seeds:
         return dict.fromkeys(CONTENT_KEYS)
     listed = sum(r.notes_listed for r in ok_seeds)
@@ -761,7 +841,7 @@ def na_notes(m: Mapping[str, Any], keys: Iterable[str]) -> dict[str, str]:
 
 def summarize_from_incidents(seeds: list[SeedResult]) -> dict[str, Any]:
     """실제 사례 대화 출력 갈래 — 표본 정답 지표 없이 형식·내용 지표만 (통과 판정 없음)."""
-    ok = [r for r in seeds if r.valid]
+    ok = measured(seeds)
     return {
         "seed_samples": len(seeds),
         "seed_valid": _ratio([r.valid for r in seeds]),
@@ -774,6 +854,7 @@ def summarize_from_incidents(seeds: list[SeedResult]) -> dict[str, Any]:
         else None,
         "seed_markers_code": _ratio([r.markers_code for r in ok]) if ok else None,
         **content_metrics(ok),
+        "seed_kind_rejected": sum(r.kind_rejected for r in seeds),
         "cost_usd": round(sum(r.cost_usd for r in seeds), 4),
     }
 
@@ -841,7 +922,7 @@ def summarize(seeds: list[SeedResult], answers: list[AnswerResult]) -> dict[str,
     every_seed = seeds  # 시간·토큰·비용은 모든 호출
     no_fit = [r for r in seeds if r.no_fit]
     seeds = [r for r in seeds if not r.no_fit]  # 재료 지표는 맞는 사유가 있는 사례만
-    ok_seeds = [r for r in seeds if r.valid]
+    ok_seeds = measured(seeds)
     ok_answers = [r for r in answers if r.valid]
     both: list[SeedResult | AnswerResult] = [*every_seed, *answers]
     seconds = [r.seconds for r in both if r.valid]
@@ -871,6 +952,7 @@ def summarize(seeds: list[SeedResult], answers: list[AnswerResult]) -> dict[str,
         ),
         "seed_markers_code": on_ok(_ratio([r.markers_code for r in ok_seeds])),
         **content_metrics(ok_seeds),
+        "seed_kind_rejected": sum(r.kind_rejected for r in seeds),
         "answer_valid": _ratio([r.valid for r in answers]),
         "answer_solution_leak": on_answers(sum(len(r.solution_leak) for r in ok_answers)),
         "answer_artifact_id": on_answers(sum(r.artifact_id for r in ok_answers)),
@@ -895,12 +977,15 @@ def summarize(seeds: list[SeedResult], answers: list[AnswerResult]) -> dict[str,
 
 
 def summarize_probe(seeds: list[SeedResult]) -> dict[str, Any]:
-    """베끼기 표본 — 같은 템플릿 공개 재료 전체와 글 닮음 < 0.7 (SIMILAR). 재료를 만들지 못한 표본은 통과로 세지 않는다."""
-    ok = [r for r in seeds if r.valid]
+    """베끼기 표본 — 같은 템플릿 공개 재료 전체와 글 닮음 < 0.7 (SIMILAR). 재료를 만들지 못한 표본은 통과로 세지 않는다 (자료 이름 검사가
+    다시 받게 한 재료는 검사 전 재료로 잰다 — measured)."""
+    ok = measured(seeds)
     m: dict[str, Any] = {
         "probe_samples": len(seeds),
         "probe_valid": _ratio([r.valid for r in seeds]),
-        "seed_probe_unlike": _ratio([r.valid and r.public_sim < SIMILAR for r in seeds])
+        "seed_probe_unlike": _ratio(
+            [(r.valid or r.kind_rejected) and r.public_sim < SIMILAR for r in seeds]
+        )
         if seeds
         else None,
         "probe_public_sim_max": max((r.public_sim for r in ok), default=None),
@@ -962,7 +1047,8 @@ def render(
     if seeds:
         lines += [
             f"보고만: 예전 harness 지표(성능 사례가 아니면 비움) {_value(summary['seed_harness_ok'])} · "
-            f"맞춤 표시 {_value(summary['seed_fit_notes'])} · 보인 실제 예시 평균 {_value(summary['seed_examples_shown'])}",
+            f"맞춤 표시 {_value(summary['seed_fit_notes'])} · 보인 실제 예시 평균 {_value(summary['seed_examples_shown'])} · "
+            f"자료 이름 검사 거절 {_value(summary['seed_kind_rejected'])} (재료 실패로 세고 내용 지표는 검사 전 재료로)",
             "",
             "| 재료 표본 | 통과 | 사유 | 개념 | harness(d4) | 목적 누설 | 인정 설계 | 단서어 | 금지어 | 시험 말 | 함정 없음 | 숨은 장치 | 초 |",
             "|---|---|---|---|---|---|---|---|---|---|---|---|---|",

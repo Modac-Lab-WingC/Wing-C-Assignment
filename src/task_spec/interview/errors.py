@@ -72,3 +72,8 @@ class PostingMissing(InterviewError):
 class OutputRejected(ValueError):
     """LLM 출력이 근거·수치·형식 검사를 넘지 못했다. 메시지는 이 코드의 고정 문구라 로그에 남겨도 된다 —
     다른 ValueError(라이브러리 등)는 입력 조각을 담을 수 있어 사유를 로그에 남기지 않는다 (privacy-auditor L4)."""
+
+
+class KindNamesRejected(OutputRejected):
+    """재료 맞춤의 자료 이름 검사가 재료를 다시 받게 했다 (interview.task._fit_kind_names) — 자료 목록이 비거나 2단계 핵심 증거 이름이 원인을
+    드러냄. 평가는 이 거절도 모델 출력의 자료 이름 지표에 센다 (eval/interview_task/run_eval.py)."""

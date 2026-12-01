@@ -360,17 +360,69 @@ def test_example_similar_uses_the_examples_actually_shown() -> None:
     assert m["seed_example_similar"] == 1 and m["seed_examples_shown"] == 1.0
 
 
+def test_kind_leaks_are_measured_on_the_names_the_model_wrote() -> None:
+    """맞춤이 금지어 든 자료 이름을 빼거나 설명을 지우므로(interview.task._fit_kind_names, 2026-12-01) 저장 재료로 재면 늘 0 — 모델이 쓴
+    이름으로 다시 잰다 (이름 누설·칸 규칙·시험 설계 말·한자 모두). 맞춤 전에도 이름은 바뀌지 않았으므로 예전 리포트와 같은 기준이다."""
+    from task_spec.interview.task import fit_seed_to_template
+
+    manifest = load_template(JAVA).manifest
+    leaky = "하네스로 커넥션 풀을 조인 로그"  # 금지어와 시험 설계 말(하네스)이 함께 든 이름 — 맞춤이 뺀다
+    raw = good_seed(discoverable_by=[leaky, "평시 DB 연결 사용량 대시보드"])
+    fitted, _ = fit_seed_to_template(raw, manifest)
+    assert fitted.discoverable_by == ["평시 DB 연결 사용량 대시보드"]
+    coding = known_incident().model_copy(update={"feature": fitted})
+    r = score_seed(SEED, fitted, coding)
+    assert (
+        r.kind_leaks == [] and not r.rule_problems and not r.test_talk
+    )  # 저장 재료만 보면 깨끗하다
+    score_raw(r, raw, manifest, coding=coding)
+    assert r.kind_leaks == [leaky] and r.raw_kinds[0] == leaky
+    assert any("자료 종류 이름에 금지어" in p for p in r.rule_problems), r.rule_problems
+    assert r.test_talk, "시험 설계 말도 모델이 쓴 이름으로"
+    assert content_metrics([r])["seed_kind_leaks"] == 1
+    clean_coding = known_incident().model_copy(update={"feature": good_seed()})
+    clean = score_raw(SeedResult(id="y", valid=True), good_seed(), manifest, coding=clean_coding)
+    assert clean.kind_leaks == [] and clean.rule_problems == [] and clean.test_talk == []
+
+
+def test_samples_the_name_check_rejects_are_measured_before_the_check() -> None:
+    """반박 검토 4·2차 M2: 맞춤의 자료 이름 검사가 다시 받게 한 표본(KindNamesRejected)은 재료 실패(seed_valid)로 세지만, 내용·표본 정답
+    지표는 검사 전 재료로 잰다 — 빼면 그 표본이 모든 비율의 분모에서 빠져 미달이 통과로 뒤집힌다. 검사 전에는 통과한 재료였다."""
+    from eval.interview_task.run_eval import _rejected, measured, pre_name_check, summarize
+    from task_spec.interview.errors import KindNamesRejected
+
+    manifest = load_template(JAVA).manifest
+    raw = good_seed(stage2_evidence=["하네스로 커넥션 풀을 조인 로그", "DB 서버 자원 지표"])
+    coding, fit = pre_name_check([raw], known_incident(), manifest)
+    assert coding.feature is not None
+    assert coding.feature.stage2_evidence == raw.stage2_evidence  # 이름 검사 전 재료
+    r = _rejected(score_seed(SEED, coding.feature, coding, fit), KindNamesRejected("고정 문구"))
+    score_raw(r, raw, manifest, coding=coding)
+    assert not r.valid and r.kind_rejected and r.failure.startswith("KindNamesRejected")
+    assert r.kind_leaks and r.test_talk  # 모델이 쓴 이름으로
+    ok = score_seed(SEED, good_seed(), known_incident())
+    failed = SeedResult(id="f", failure="OutputRejected: 형식")
+    assert measured([ok, r, failed]) == [ok, r]
+    m = summarize([ok, r, failed], [])
+    assert m["seed_valid"] == round(1 / 3, 3)  # 제품 결과: 재료가 나온 것은 하나
+    assert m["seed_kind_leaks"] == 1 and m["seed_test_talk"] == 0.5 and m["seed_kind_rejected"] == 1
+    # 모든 표본이 거절돼도 이름 누설은 센다 (2차 L4)
+    assert summarize([r], [])["seed_kind_leaks"] == 1
+
+
 def test_hidden_device_counts_the_raw_listing_like_the_fit() -> None:
     """모델이 나열한 숨은 채점 장치(Java bursts) — 맞춤(starter/material_fit.fit_capability)이 빼는 이름과 같다."""
     manifest = load_template(JAVA).manifest
     raw = good_seed(harness=["concurrency", "bursts"])
-    r = score_raw(SeedResult(id="x", valid=True), raw, manifest)
+    r = score_raw(SeedResult(id="x", valid=True), raw, manifest, coding=None)
     fitted, notes = fit_capability(raw, manifest)
     assert r.hidden_device == ["bursts"] and fitted.harness == ["concurrency"] and notes
-    clean = score_raw(SeedResult(id="y", valid=True), good_seed(harness=["concurrency"]), manifest)
+    clean = score_raw(
+        SeedResult(id="y", valid=True), good_seed(harness=["concurrency"]), manifest, coding=None
+    )
     assert clean.hidden_device == []
     assert content_metrics([r, clean])["seed_hidden_device"] == 1
-    assert score_raw(SeedResult(id="z"), None, manifest).hidden_device == []  # 출력을 못 받음
+    assert score_raw(SeedResult(id="z"), None, manifest, coding=None).hidden_device == []
 
 
 def test_notes_cover() -> None:
@@ -410,10 +462,14 @@ def test_rules_valid_checks_the_raw_rules_with_the_fit_list() -> None:
         SeedResult(id="a", valid=True),
         good_seed(harness=names, harness_rules=known | timed),
         manifest,
+        coding=None,
     )
     assert (ok.rules, ok.rules_valid, ok.rules_invalid) == (3, 3, [])
     bad = score_raw(
-        SeedResult(id="b", valid=True), good_seed(harness=names, harness_rules=unknown), manifest
+        SeedResult(id="b", valid=True),
+        good_seed(harness=names, harness_rules=unknown),
+        manifest,
+        coding=None,
     )
     assert (bad.rules, bad.rules_valid) == (2, 0)
     assert bad.rules_invalid == ["concurrency", "request_timeout_s"]
@@ -583,7 +639,9 @@ def test_test_split_hides_output_fields() -> None:
 
     names = {f.name for f in fields(SeedResult)}
     assert set(TEST_HIDDEN_SEED) <= names
-    assert {"output", "incident", "harness", "kind_leaks", "rules_invalid"} <= set(TEST_HIDDEN_SEED)
+    assert {"output", "incident", "harness", "kind_leaks", "raw_kinds", "rules_invalid"} <= set(
+        TEST_HIDDEN_SEED
+    )
 
 
 # ================================================================ 실행 경로 (가짜 LLM)
