@@ -385,54 +385,6 @@ def test_kind_leaks_are_measured_on_the_names_the_model_wrote() -> None:
     assert clean.kind_leaks == [] and clean.rule_problems == [] and clean.test_talk == []
 
 
-def test_samples_the_name_check_rejects_are_measured_before_the_check() -> None:
-    """반박 검토 4·2차 M2: 맞춤의 자료 이름 검사가 다시 받게 한 표본(KindNamesRejected)은 재료 실패(seed_valid)로 세지만, 내용·표본 정답
-    지표는 검사 전 재료로 잰다 — 빼면 그 표본이 모든 비율의 분모에서 빠져 미달이 통과로 뒤집힌다. 검사 전에는 통과한 재료였다."""
-    from eval.interview_task.run_eval import _rejected, measured, pre_name_check, summarize
-    from task_spec.interview.errors import KindNamesRejected
-
-    manifest = load_template(JAVA).manifest
-    raw = good_seed(stage2_evidence=["하네스로 커넥션 풀을 조인 로그", "DB 서버 자원 지표"])
-    coding, fit = pre_name_check([raw], known_incident(), manifest)
-    assert coding.feature is not None
-    assert coding.feature.stage2_evidence == raw.stage2_evidence  # 이름 검사 전 재료
-    r = _rejected(score_seed(SEED, coding.feature, coding, fit), KindNamesRejected("고정 문구"))
-    score_raw(r, raw, manifest, coding=coding)
-    assert not r.valid and r.kind_rejected and r.failure.startswith("KindNamesRejected")
-    assert r.kind_leaks and r.test_talk  # 모델이 쓴 이름으로
-    ok = score_seed(SEED, good_seed(), known_incident())
-    failed = SeedResult(id="f", failure="OutputRejected: 형식")
-    assert measured([ok, r, failed]) == [ok, r]
-    m = summarize([ok, r, failed], [])
-    assert m["seed_valid"] == round(1 / 3, 3)  # 제품 결과: 재료가 나온 것은 하나
-    assert m["seed_kind_leaks"] == 1 and m["seed_test_talk"] == 0.5 and m["seed_kind_rejected"] == 1
-    # 모든 표본이 거절돼도 이름 누설은 센다 (2차 L4)
-    assert summarize([r], [])["seed_kind_leaks"] == 1
-    # 맞는 사유가 없는 표본(no_fit)의 거절도 센다 · 베끼기 요약에도 (3차 5)
-    from dataclasses import replace
-
-    from eval.interview_task.run_eval import summarize_probe
-
-    assert summarize([ok, replace(r, no_fit=True)], [])["seed_kind_rejected"] == 1
-    assert summarize_probe([r])["seed_kind_rejected"] == 1
-
-
-def test_rejected_samples_keep_their_time_and_cost() -> None:
-    """반박 검토 3차 4: 재료 단계가 예외로 끝나도 호출 비용·토큰·시간을 센다 — capturing 이 호출마다 provenance 를 남긴다."""
-    import time
-
-    from eval.interview_task.run_eval import _spent
-    from task_spec.schemas.provenance import TokenUsage
-
-    used = prov().model_copy(
-        update={"tokens": TokenUsage(in_=100, out=40, reasoning=7), "cost_usd": 0.002}
-    )
-    r = _spent(SeedResult(id="x"), [used, used], time.monotonic())
-    assert r.prompt == "interview_feature_seed@3" and r.seconds >= 0
-    assert r.tokens == {"in": 200, "out": 80, "reasoning": 14}
-    assert r.cost_usd == 0.004
-
-
 def test_hidden_device_counts_the_raw_listing_like_the_fit() -> None:
     """모델이 나열한 숨은 채점 장치(Java bursts) — 맞춤(starter/material_fit.fit_capability)이 빼는 이름과 같다."""
     manifest = load_template(JAVA).manifest

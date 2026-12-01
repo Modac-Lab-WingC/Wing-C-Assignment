@@ -417,3 +417,28 @@ def test_names_only_terms_never_trim_descriptions() -> None:
     assert leak_free_kinds(kinds, [], names_only=["행 잠금"]) == KindFix(
         kept=[kinds[0]], dropped=[(kinds[1], ["행 잠금"])], trimmed=[]
     )
+
+
+def test_protected_kinds_are_kept_and_flagged() -> None:
+    """정보를 잃는 경우(부르는 쪽이 protect 로 정함 — 운영 조건 단서·핵심 증거)는 빼거나 지우지 않고 그대로 둔 채 flagged 에 남긴다.
+    protect 는 순번·자료·지울 글(뺄 때는 자료 전체, 설명을 지울 때는 괄호부터)을 받는다."""
+    from task_spec.spec.material_rules import KindFix, leak_free_kinds
+
+    seen: list[tuple[int, str, str]] = []
+
+    def keep_first(i: int, kind: str, removed: str) -> bool:
+        seen.append((i, kind, removed))
+        return i == 0
+
+    kinds = ["재시도 로그", "주문 로그 (재시도 횟수)", "재시도 정책"]
+    assert leak_free_kinds(kinds, ["재시도"], protect=keep_first) == KindFix(
+        kept=["재시도 로그", "주문 로그"],
+        dropped=[("재시도 정책", ["재시도"])],
+        trimmed=[("주문 로그 (재시도 횟수)", ["재시도"])],
+        flagged=[("재시도 로그", ["재시도"])],
+    )
+    assert seen == [
+        (0, "재시도 로그", "재시도 로그"),
+        (1, "주문 로그 (재시도 횟수)", "(재시도 횟수)"),
+        (2, "재시도 정책", "재시도 정책"),
+    ]

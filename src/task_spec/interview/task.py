@@ -29,7 +29,7 @@ from typing import Any, Protocol, cast
 import yaml
 from pydantic import ValidationError
 
-from task_spec.interview.errors import KindNamesRejected, OutputRejected
+from task_spec.interview.errors import OutputRejected
 from task_spec.interview.frame_leaks import FLAG_FRAME_LEAK, frame_leak_flags
 from task_spec.interview.incident import none_like
 from task_spec.llm import LLMClient
@@ -695,12 +695,23 @@ def fit_kind_names(
     — 금지어와 2단계 원인 개념, 앞 STAGE2_CONCEPT_TERMS 개는 명세의 '먼저 말할 개념' 대조처럼 띄어쓰기를 무시해 본다. 원 사례 원인 용어
     (hidden_terms)는 제목에 허용되는 말(title_allowed_text — 업무 요구와 남은 1단계 이름)을 빼고, 2단계 이름과 1단계 괄호 설명에서 본다
     (명세 검사는 1단계 이름에 나온 원인 용어만 제목에 허용한다 — 반박 검토 A2-F6. 2단계 본문은 그 말을 보지 않아 설명은 두고 이름만).
-    다시 받으면 같은 출력이 되풀이될 수 있어 빼고 표시한다. 목록이 비면(스키마 최소 1개) 또는 2단계 핵심 증거(첫 항목)를 빼야 하면
-    KindNamesRejected (다시 시도) — 코드가 새 핵심 증거를 고를 수 없다 (stage2_kinds_in_stage1 이 첫 항목을 핵심으로 본다).
+
+    예전보다 나빠지게 하지 않는다 — 정보를 잃는 경우는 그대로 두고 표시만 한다 (끝까지 생성 평가 12-01: 2단계 핵심 증거 이름으로 재료를
+    다시 받게 하자 예전에는 명세 재요청으로 넘어갔을 표본이 실패했다): 운영 조건 단서가 든 1단계 자료(빼거나 지우면 단서가 사라짐 — 반박
+    검토 5), 2단계 핵심 증거(첫 항목 — 코드가 새 핵심을 고를 수 없다, stage2_kinds_in_stage1), 빼면 목록이 비는 경우(스키마 최소 1개).
+    그대로 둔 이름은 예전처럼 명세 검사가 제목을 다시 요청할 수 있다. 다시 받지 않는다 (같은 출력이 되풀이될 수 있다).
     표시에는 자료 이름 대신 걸린 낱말을 싣는다 — 뺀 이름은 저장 재료에 없어 등록 검사(_registrable)를 거치지 않는다."""
     terms = [*seed.leak_terms, *seed.stage2_cause_terms]
     concepts = seed.stage2_cause_terms[:STAGE2_CONCEPT_TERMS]
-    stage1 = leak_free_kinds(seed.discoverable_by, terms, loose=concepts)
+
+    def clue(_: int, kind: str, removed: str) -> bool:
+        """운영 조건 단서가 든 1단계 자료 — 지울 글에 단서어가 있거나, 자료를 통째로 뺄 때 그 이름이 운영 조건 문장에 나온다."""
+        if find_terms(seed.trigger_terms, removed):
+            return True
+        name = kind_name(kind).strip()
+        return removed == kind and len(name) >= 2 and _in_text(name, seed.trigger)
+
+    stage1 = leak_free_kinds(seed.discoverable_by, terms, loose=concepts, protect=clue)
     # 원 사례 원인 용어 — 제목 허용 글(업무 요구·남은 1단계 이름)에 없는 것만. 1단계에서는 괄호 설명을 지우고, 이름은 명세 제목 검사가
     # 잡는 꼴(구분 기호로 이은 꼴 — _phrase)일 때만 빠진다. 빠지면 허용 글이 바뀌므로 바뀌지 않을 때까지 되풀이한다 (반박 검토 3차 2)
     while True:
@@ -708,72 +719,67 @@ def fit_kind_names(
         hidden = without_public(match_terms(hidden_terms), allowed)
         if not hidden:
             break
-        more = leak_free_kinds(stage1.kept, hidden)
+        more = leak_free_kinds(stage1.kept, hidden, protect=clue)
+        flagged = {
+            kind for kind, _ in stage1.flagged
+        }  # 앞 단계에서 이미 그대로 둔 자료는 한 번만 센다
         stage1 = KindFix(
-            more.kept, [*stage1.dropped, *more.dropped], [*stage1.trimmed, *more.trimmed]
+            more.kept,
+            [*stage1.dropped, *more.dropped],
+            [*stage1.trimmed, *more.trimmed],
+            [*stage1.flagged, *(f for f in more.flagged if f[0] not in flagged)],
         )
-        if not more.dropped:
+        if not more.dropped or not more.kept:
             break
+    if not stage1.kept:  # 모두 빼야 한다 — 그대로 둔다 (예전처럼 명세 검사가 본다)
+        stage1 = KindFix(list(seed.discoverable_by), [], [], [*stage1.flagged, *stage1.dropped])
+    # 2단계는 최종 1단계 이름 기준의 원인 용어로 (명세 검사가 맞춘 재료로 다시 계산하는 것과 같게)
+    allowed = title_allowed_text(seed.model_copy(update={"discoverable_by": stage1.kept}))
+    hidden = without_public(match_terms(hidden_terms), allowed)
+    stage2 = leak_free_kinds(
+        seed.stage2_evidence,
+        terms,
+        loose=concepts,
+        names_only=hidden,
+        protect=lambda i, kind, removed: (
+            i == 0 and removed == kind
+        ),  # 핵심 증거는 빼지 않는다 (설명 삭제는 됨)
+    )
     update: dict[str, Any] = {}
     out: list[str] = []
-    if stage1.dropped or stage1.trimmed:
-        if not stage1.kept:
-            raise KindNamesRejected("재료의 자료 이름이 원인을 드러냅니다. 다시 시도해 주세요")
-        update["discoverable_by"] = stage1.kept
-        out += _kind_notes("1단계 자료", stage1)
-        if clue := _lost_clues(seed, stage1):
-            out.append(clue)
-    stage2 = leak_free_kinds(seed.stage2_evidence, terms, loose=concepts, names_only=hidden)
-    if stage2.dropped or stage2.trimmed:
-        key = seed.stage2_evidence[0]
-        if not stage2.kept or any(kind == key for kind, _ in stage2.dropped):
-            raise KindNamesRejected(
-                "재료의 2단계 핵심 증거 이름이 원인을 드러냅니다. 다시 시도해 주세요"
-            )
-        update["stage2_evidence"] = stage2.kept
-        out += _kind_notes("2단계 자료", stage2)
+    for name, label, fix in (
+        ("discoverable_by", "1단계 자료", stage1),
+        ("stage2_evidence", "2단계 자료", stage2),
+    ):
+        if fix.dropped or fix.trimmed:
+            update[name] = fix.kept
+        out += _kind_notes(label, fix)
     if not update:
         return seed, out
     try:
         return FeatureSeed.model_validate(seed.model_copy(update=update).model_dump()), out
     except ValidationError:
-        raise KindNamesRejected(
-            "재료의 자료 이름이 원인을 드러냅니다. 다시 시도해 주세요"
-        ) from None
+        raise OutputRejected("재료를 코딩 환경에 맞추지 못했습니다. 다시 시도해 주세요") from None
 
 
 def _kind_notes(label: str, fix: KindFix) -> list[str]:
     """자료 이름 검사의 검토 표시 — 걸린 낱말만 (낱말 목록은 저장 재료라 등록 검사를 거친다)."""
     out: list[str] = []
-    for what, items in (("제외 — 이름에", fix.dropped), ("괄호 설명 삭제 — 설명에", fix.trimmed)):
+    for what, items in (
+        ("제외 — 이름에", fix.dropped),
+        ("괄호 설명 삭제 — 설명에", fix.trimmed),
+        ("유지 — 운영 조건 단서·핵심 증거라 제외하지 않음, 이름·설명에", fix.flagged),
+    ):
         if items:
             hits = [t for _, ts in items for t in ts]
             out.append(
                 f"{FLAG_SEED_FIT}{label} {len(items)}개 {what} 금지어·원인 용어 포함 ({_clip_terms(hits)})"
             )
+    if fix.flagged:
+        out.append(
+            f"{FLAG_SEED_FIT}{label} 제목 확인 필요 — 명세가 자료 제목을 다시 요청할 수 있음"
+        )
     return out
-
-
-def _lost_clues(seed: FeatureSeed, fix: KindFix) -> str | None:
-    """뺀 1단계 자료·지운 설명에 운영 조건 단서가 있었으면 검토 표시 (반박 검토 5) — 단서어(trigger_terms)가 들었거나 자료 이름이 운영
-    조건 문장(trigger)에 나온다. 금지어가 운영 조건과 겹친 재료라 코드가 고칠 수 없다 — 1단계 자료로 조건을 찾을 수 있는지 사람이 본다."""
-    lost = [t for kind, _ in fix.dropped for t in find_terms(seed.trigger_terms, kind)]
-    lost += [
-        t
-        for kind, _ in fix.trimmed
-        for t in find_terms(seed.trigger_terms, kind[len(kind_name(kind)) :])
-    ]
-    named = any(
-        len(name := kind_name(kind).strip()) >= 2 and _in_text(name, seed.trigger)
-        for kind, _ in fix.dropped
-    )
-    if not lost and not named:
-        return None
-    clues = f" {_clip_terms(lost)}" if lost else ""
-    return (
-        f"{FLAG_SEED_FIT}1단계 단서 자료 변경 — 운영 조건 단서{clues} 포함 자료 제외·설명 삭제. "
-        "1단계 자료로 조건을 찾을 수 있는지 확인 필요"
-    )
 
 
 def _fit_harness_notes_rules(seed: FeatureSeed, update: dict[str, Any]) -> list[str]:
@@ -826,7 +832,7 @@ def fit_seed_to_template(
     seed: FeatureSeed, manifest: TemplateManifest, *, hidden_terms: Sequence[str] = ()
 ) -> tuple[FeatureSeed, list[str]]:
     """LLM 재료 맞춤 — 템플릿 맞춤(fit_seed_fields) 뒤 자료 이름 검사(fit_kind_names, 원 사례 원인 용어 hidden_terms). 고친 것은 검토
-    표시 문장으로. 자료 이름이 원인을 드러내 고칠 수 없으면 KindNamesRejected (다시 시도)."""
+    표시 문장으로."""
     fitted, notes = fit_seed_fields(seed, manifest)
     fitted, named = fit_kind_names(fitted, hidden_terms)
     return fitted, [*notes, *named]

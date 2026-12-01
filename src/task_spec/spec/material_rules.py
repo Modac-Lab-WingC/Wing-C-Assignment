@@ -12,8 +12,8 @@ from __future__ import annotations
 
 import difflib
 import re
-from collections.abc import Iterable, Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Iterable, Sequence
+from dataclasses import dataclass, field
 from typing import Any
 
 from task_spec.llm.hanja import CJK
@@ -121,11 +121,12 @@ _WORD = re.compile(r"[^\W_]")  # 글자·숫자 하나 이상
 
 @dataclass(frozen=True)
 class KindFix:
-    """자료 종류 목록을 맞춘 결과 — 남은 목록, 뺀 자료와 괄호 설명을 지운 자료(둘 다 원래 글·걸린 낱말)."""
+    """자료 종류 목록을 맞춘 결과 — 남은 목록, 뺀 자료·괄호 설명을 지운 자료·걸렸지만 그대로 둔 자료(protect — 모두 원래 글·걸린 낱말)."""
 
     kept: list[str]
     dropped: list[tuple[str, list[str]]]
     trimmed: list[tuple[str, list[str]]]
+    flagged: list[tuple[str, list[str]]] = field(default_factory=list)
 
 
 def leak_free_kinds(
@@ -134,32 +135,38 @@ def leak_free_kinds(
     *,
     loose: Sequence[str] = (),
     names_only: Sequence[str] = (),
+    protect: Callable[[int, str, str], bool] | None = None,
 ) -> KindFix:
     """자료 종류 목록에서 금지 낱말을 걷어낸 것 — README '자료 종류 이름' 규칙을 재료 맞춤에서 코드로 지킨다
     (interview.task.fit_kind_names). 이름(괄호 앞 — kind_name)에 terms·loose·names_only 가 있으면 그 자료를 뺀다 — 생성기가 이름을
     제목으로 써 제목 검사가 고칠 수 없는 재요청을 낸다. 괄호 설명에만 terms·loose 가 있으면 설명을 지운다 — 설명은 본문 값이 되는데
     1단계 본문은 숨은 말 검사를 하지 않아 지원자에게 보인다. names_only 는 이름만 본다 (2단계 원 사례 원인 용어 — 명세는 2단계 본문에서
-    그 말을 보지 않는다). 대조는 term_hits (명세 검사보다 넓다). 지운 이름이 이미 있으면 한 번만."""
+    그 말을 보지 않는다). protect(순번, 자료, 지울 글 — 뺄 때는 자료 전체)가 참이면 빼거나 지우지 않고 그대로 둔 채 flagged 에 남긴다
+    (정보를 잃는 경우 — 부르는 쪽이 정한다). 대조는 term_hits (명세 검사보다 넓다). 지운 이름이 이미 있으면 한 번만."""
     kept: list[str] = []
     dropped: list[tuple[str, list[str]]] = []
     trimmed: list[tuple[str, list[str]]] = []
-    for kind in kinds:
+    flagged: list[tuple[str, list[str]]] = []
+    for i, kind in enumerate(kinds):
         name = kind_name(kind).strip()
         named = list(
             dict.fromkeys([*term_hits(name, terms, loose=loose), *term_hits(name, names_only)])
         )
-        if named:
-            dropped.append((kind, named))
-            continue
-        described = term_hits(kind, terms, loose=loose)
-        if not described:
+        described = [] if named else term_hits(kind, terms, loose=loose)
+        if not named and not described:
             kept.append(kind)
-        elif name:
-            kept.append(name)
-            trimmed.append((kind, described))
+            continue
+        hits = named or described
+        drop = bool(named) or not name
+        if protect is not None and protect(i, kind, kind if drop else kind[len(kind_name(kind)) :]):
+            kept.append(kind)
+            flagged.append((kind, hits))
+        elif drop:
+            dropped.append((kind, hits))
         else:
-            dropped.append((kind, described))
-    return KindFix(list(dict.fromkeys(kept)), dropped, trimmed)
+            kept.append(name)
+            trimmed.append((kind, hits))
+    return KindFix(list(dict.fromkeys(kept)), dropped, trimmed, flagged)
 
 
 def visible_leaks(seed: FeatureSeed) -> list[str]:
