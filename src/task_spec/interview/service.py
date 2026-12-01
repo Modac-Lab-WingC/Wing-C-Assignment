@@ -532,7 +532,7 @@ class InterviewService:
             **state.model_dump(mode="json"),
             "generation": self._generation_summary(row),
             # ⑥ 사례 확인 화면의 칸 점검 (#351, LLM 없음) — 담당자가 고칠 수 있을 때 README 칸 규칙을 어긴 곳을 보인다. 막지 않는다
-            "incident_checks": content_flags(incident, material=False)
+            "incident_checks": content_flags(incident, material=False, fix_tags=self._fix_tags_on())
             if incident is not None
             and state.stage not in CLOSED_STAGES
             and state.incident_source
@@ -940,6 +940,12 @@ class InterviewService:
         # 발생 조건은 증상이 아니라 사례 인터뷰 글에 — 담당자 말 그대로(근거 인용) (H1)
         conditions = "" if draft is None else conditions_told(evidence, output.conditions, check)
         return _IncidentDraft(draft, missing, question, evidence, conditions, result.provenance)
+
+    def _fix_tags_on(self) -> bool:
+        """정답 조치 태그 점검을 켤지 (M9 — #351 순서 3, 사용자 결정: 인터뷰 경로만). 사례 프롬프트가 태그를 구조로 쓰는 판(v5 이상 —
+        IncidentInterviewOutputV5)일 때만 — v4 사례는 태그가 없어 모든 조치가 걸린다. 공유·재사용 회사 사례는 켜지 않는다 (옛 사례가 모두
+        걸려 신호가 약하다)."""
+        return self.prompts is not None and self._incident_cleanup_on(self.prompts)
 
     def _incident_cleanup_on(self, prompts: PromptRegistry) -> bool:
         """⑤ 정리 턴을 돌릴지 — 사례 프롬프트 출력이 v5 구조(IncidentInterviewOutputV5)일 때만. v4 는 정리 모드 지시가 없다 —
@@ -1931,7 +1937,11 @@ class InterviewService:
             if inp.interview:
                 self._registrable(inp.incident)
             # 사례 칸 점검 (#351) — 사례형은 사례가 곧 생성 입력이다. 쓰지 않는 기능형 칸은 보지 않는다
-            flags = content_flags(inp.incident, material=False) if inp.interview else []
+            flags = (
+                content_flags(inp.incident, material=False, fix_tags=self._fix_tags_on())
+                if inp.interview
+                else []
+            )
             return {"coding_incident": inp.incident, "seed_provenance": [], "seed_flags": flags}
         if step == "seed":
             if inp.interview:
@@ -1959,7 +1969,11 @@ class InterviewService:
                 # 사례·재료 칸 점검 (#351, LLM 없음) — README 칸 규칙·함정 관문·한자·공개 예시 닮음. 막지 않고 표시만.
                 # 닮음은 이번 재료 생성에 실제로 보인 예시와 — provenance 에 기록한 예시 id (v2 는 앞 두 건, v3 는 주제가 먼 재료).
                 # v2 예시 목록과 비교하면 v3 가 보이지 않은 예시를 닮았다고 하고 보인 예시는 놓친다 (재료 검토 H1)
-                checks = content_flags(coding, examples=self._shown_examples(seed_provenance))
+                checks = content_flags(
+                    coding,
+                    examples=self._shown_examples(seed_provenance),
+                    fix_tags=self._fix_tags_on(),
+                )
                 return {
                     "coding_incident": coding,
                     "seed_provenance": [*seed_provenance, *checked.provenance, *framed.provenance],

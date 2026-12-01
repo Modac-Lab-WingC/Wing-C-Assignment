@@ -181,9 +181,16 @@ def check_output(
     )
 
 
+# 기존 인터뷰 테스트의 가짜 응답은 사례 v4 꼴(IncidentInterviewOutput — PublicIncident 통째)이라 사례 프롬프트를 v4 로 고정한다 —
+# 2026-12-01 CURRENT 가 v5 로 올라간 뒤에도 v4 갈래(CURRENT 를 v4 로 되돌린 경우) 테스트로 남는다. v5 갈래는
+# tests/interview/test_case_v5.py 가 pins 로 (정리 턴 포함)
+_LEGACY_PINS: dict[str, int] = {"interview_incident_extended": 4}
+
+
 def prompts_with_current(tmp: Path, pins: dict[str, int] | None = None) -> PromptRegistry:
-    """인터뷰 프롬프트 판 파일 + CURRENT — 레포에 CURRENT 가 있으면 그 판, 없으면(평가 전 새 작업) 가장 높은 판. pins 로 판을 고른다
-    (묶음 C: 평가 전인 새 판 interview_feature_seed v3·interview_incident_extended v5 를 시험할 때 — 판 파일이 있다고 CURRENT 로 보지 않는다)."""
+    """인터뷰 프롬프트 판 파일 + CURRENT — 레포에 CURRENT 가 있으면 그 판, 없으면(평가 전 새 작업) 가장 높은 판. 사례 프롬프트는 v4 고정
+    (_LEGACY_PINS). pins 로 판을 고른다 (묶음 C: 사례 v5·평가 전인 재료 v3 를 시험할 때 — 판 파일이 있다고 CURRENT 로 보지 않는다).
+    레지스트리는 CURRENT 를 읽을 때마다 파일에서 읽으므로 한 테스트에서 두 번 부르면 tmp 를 달리한다."""
     root = tmp / "prompts"
     for task in PROMPTS:
         src, dst = REPO / "prompts" / task, root / task
@@ -192,8 +199,9 @@ def prompts_with_current(tmp: Path, pins: dict[str, int] | None = None) -> Promp
         for f in versions:
             shutil.copy(f, dst / f.name)
         repo_current = src / "CURRENT"
-        if pins and task in pins:
-            current = f"v{pins[task]}"
+        pinned = _LEGACY_PINS | (pins or {})
+        if task in pinned:
+            current = f"v{pinned[task]}"
         elif repo_current.is_file():
             current = repo_current.read_text().strip()
         else:
