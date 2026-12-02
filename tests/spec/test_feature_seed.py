@@ -24,11 +24,23 @@ from task_spec.spec.feature import (
     seed_block,
 )
 from task_spec.spec.incidents import feature_ref, incident_ref, load_incidents
+from task_spec.spec.material_rules import (
+    cjk_fields,
+    incident_problems,
+    kind_leaks,
+    material_problems,
+    truncated_english_terms,
+    visible_leaks,
+)
 from tests.spec.test_draft import _ctx
 from tests.spec.test_feature import NoAnalysis, _client, _fdraft, _skeleton
 
 ROOT = Path(__file__).resolve().parents[2]
 INCIDENTS = load_incidents(ROOT / "incidents" / "public_v1")
+_ALL = [
+    *INCIDENTS.values(),
+    *(i for v in INCIDENTS.alternates.values() for i in v),
+]  # 기본·추가 사례
 BACKEND = INCIDENTS["sw.backend"]
 _REG = PromptRegistry(ROOT / "prompts")
 
@@ -57,8 +69,9 @@ def test_seeds_are_well_formed() -> None:
     for sub, inc in seeded.items():
         f = inc.feature
         assert f is not None and len(f.accepted_designs) >= 2, sub
-        visible = (f.business_need + f.stage2_symptom).lower()
-        assert not [t for t in [*f.leak_terms, *f.stage2_cause_terms] if t.lower() in visible], sub
+        assert visible_leaks(f) == [], (
+            sub
+        )  # 업무 요구·2단계 증상에 금지어·원인 개념 없음 (spec/material_rules — 실행 중과 같은 함수)
     assert BACKEND.feature is not None and BACKEND.feature.starter == "delivery-audit"
 
 
@@ -642,15 +655,9 @@ def test_v5_prompt_uses_compact_schema_with_hint_source() -> None:
 
 def test_seed_artifact_kinds_have_no_leak_terms() -> None:
     """재료의 자료 종류 이름은 생성 모델이 자료 제목으로 그대로 쓴다 — 금지어를 품으면 늘 재요청에 걸린다."""
-    from task_spec.spec.feature import _term_rx
-
-    for sub, inc in INCIDENTS.items():
-        f = inc.feature
-        if f is None:
-            continue
-        terms = [*f.leak_terms, *f.stage2_cause_terms]
-        for kind in [*f.discoverable_by, *f.stage2_evidence]:
-            assert not [t for t in terms if _term_rx(t).search(kind)], (sub, kind)
+    for inc in _ALL:
+        if inc.feature is not None:
+            assert kind_leaks(inc.feature) == [], inc.incident_id
 
 
 def test_non_clue_hint_may_equal_answer() -> None:
@@ -873,29 +880,22 @@ def test_material_english_terms_are_whole_words() -> None:
     """설계 검사 #332 T-F7: 낱말 대조는 영문을 단어 경계로 본다 — 'idempot' 같은 잘린 어간은 'idempotent'·'Idempotency-Key' 에 걸리지
     않아 목록에 있어도 아무것도 막지 못했다. 재료 글(낱말 목록 밖)에 그 말로 시작하는 더 긴 영문 낱말이 있는데 그 말 자체는 한 번도
     낱말로 나오지 않으면 잘린 어간으로 본다 — 온전한 낱말(활용형 포함)로 쓴다."""
-    import re
-
-    root = Path(__file__).resolve().parents[2] / "incidents" / "public_v1"
-    lists = ("leak_terms", "stage2_cause_terms", "trigger_terms")
-    stems: list[str] = []
-    for path in sorted(root.glob("*.json")):
-        data = json.loads(path.read_text(encoding="utf-8"))
-        feature = data.get("feature") or {}
-        terms = [*data.get("hidden_terms", []), *(t for k in lists for t in feature.get(k, []))]
-        rest = copy.deepcopy(data)
-        rest.pop("hidden_terms", None)
-        for k in lists:
-            (rest.get("feature") or {}).pop(k, None)
-        text = json.dumps(rest, ensure_ascii=False).lower()
-        words = set(re.findall(r"[a-z]+", text))
-        for term in dict.fromkeys(terms):
-            if not re.fullmatch(r"[A-Za-z]+", term):
-                continue
-            low = term.lower()
-            longer = any(w != low and w.startswith(low) for w in words)
-            if longer and low not in words:
-                stems.append(f"{path.name}: {term}")
+    stems = [f"{inc.incident_id}: {t}" for inc in _ALL for t in truncated_english_terms(inc)]
     assert stems == [], stems
+
+
+def test_public_cases_follow_material_rules() -> None:
+    """#351: README 칸 규칙을 실행 중(인터뷰 재료 맞춤·사례 점검·공유 대기)과 평가가 같은 함수로 본다 — 공개 사례·재료는 모두 지킨다
+    (기본·추가 사례 모두. 예전 테스트는 기본 사례만 돌았다)."""
+    problems = {
+        inc.incident_id: [
+            *incident_problems(inc),
+            *(material_problems(inc.feature) if inc.feature else []),
+            *(f"한자 {c}" for c in cjk_fields(inc)),
+        ]
+        for inc in _ALL
+    }
+    assert {k: v for k, v in problems.items() if v} == {}
 
 
 def test_stage1_leak_terms_skip_words_the_business_need_already_shows() -> None:

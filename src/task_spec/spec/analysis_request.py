@@ -36,8 +36,9 @@ from task_spec.schemas import (
 from task_spec.schemas.draft import FactDraft as FactDraftT
 from task_spec.schemas.incident import FeatureSeed
 from task_spec.spec.analysis import check_analysis, link_problems
-from task_spec.spec.draft import DraftContext
+from task_spec.spec.draft import DraftContext, hanja_problems
 from task_spec.spec.feature import find_terms, without_public
+from task_spec.spec.incidents import match_terms
 from task_spec.starter.answer_rule import strip_particle
 
 logger = logging.getLogger(__name__)
@@ -115,7 +116,7 @@ def _hidden_terms(task: TaskItem, ctx: DraftContext) -> list[str]:
             [*seed.leak_terms, *seed.stage2_cause_terms, *seed.trigger_terms], seed.business_need
         )
     if inc is not None:
-        terms += inc.hidden_terms
+        terms += match_terms(inc.hidden_terms)
     return list(dict.fromkeys(terms))
 
 
@@ -189,6 +190,9 @@ def check_analysis_draft(out: DraftAnalysisOutput, task: TaskItem, ctx: DraftCon
             problems.append(f"{f.fact_id} 의 모호한 답이 구체 답과 같음")
     if isinstance(out, DraftAnalysisOutputV2):
         problems += _ask_problems(out, task)
+    problems += hanja_problems(
+        out
+    )  # 지원자에게 보이는 글 — 명세 초안과 같은 기준 (spec/draft.hanja_problems)
     return problems
 
 

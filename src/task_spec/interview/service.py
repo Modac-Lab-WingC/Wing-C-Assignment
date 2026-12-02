@@ -35,6 +35,7 @@ from task_spec.interview.answers import (
     check_answer,
     collect_clarifications,
     draft_answer,
+    number_source,
     set_answer_questions,
     validation_current,
 )
@@ -72,7 +73,18 @@ from task_spec.interview.incident import (
     edited_incident,
     incident_digest,
     prepare_incident,
+    substantive_quote,
     validate_incident,
+)
+from task_spec.interview.interface import (
+    FLAG_INTERFACE_FAILED,
+    INTERFACE_PROMPT,
+    InterfaceResult,
+    draft_interface,
+    public_examples,
+    refresh_spec_flags,
+    spec_text,
+    wanted,
 )
 from task_spec.interview.material_analysis import (
     DESIGN_CHOICES,
@@ -87,10 +99,18 @@ from task_spec.interview.material_analysis import (
 )
 from task_spec.interview.material_analysis import FAILED as MATERIAL_FAILED
 from task_spec.interview.material_analysis import TASK as MATERIAL_TASK
-from task_spec.interview.store import CLOSED_STAGES, InterviewRepo, InterviewRow, InterviewSummary
+from task_spec.interview.store import (
+    CLOSED_STAGES,
+    STORE_DOWN,
+    InterviewRepo,
+    InterviewRow,
+    InterviewSummary,
+    StateNotStorable,
+)
 from task_spec.interview.stream import QuestionStream
 from task_spec.interview.task import (
     FEATURE_SEED_PROMPT,
+    NO_TEMPLATE_REASON,
     TARGETED_PROMPT,
     TARGETED_TASK_FIELDS,
     CompetencyChoice,
@@ -102,6 +122,7 @@ from task_spec.interview.task import (
     copies_answer,
     evaluation_criteria,
     hidden_requirements,
+    interface_flags,
     interview_template,
     kept_competencies,
     mentions_artifact_id,
@@ -109,6 +130,7 @@ from task_spec.interview.task import (
     pseudonymize_changes,
     questions_for,
     ready_coding_incident,
+    seed_example_incidents,
     seed_examples,
     targeted_draft_texts,
     task_frame,
@@ -145,6 +167,7 @@ from task_spec.interview.trap_frame import TASK as TRAP_TASK
 from task_spec.llm import LLMClient, SchemaViolation, TransientLLMError
 from task_spec.llm.backend import TextCallback
 from task_spec.llm.client import EmptyResponse
+from task_spec.llm.hanja import call_korean
 from task_spec.llm.quotes import quote_in
 from task_spec.nodes.pseudonymize import (
     InterviewMappingGone,
@@ -173,7 +196,11 @@ from task_spec.schemas.interview_answer import (
     TargetedAnswerDraftOutput,
 )
 from task_spec.schemas.interview_approval import InterviewApprovalDecision, InterviewApprovalResult
-from task_spec.schemas.interview_incident import IncidentInterviewInput, IncidentInterviewOutput
+from task_spec.schemas.interview_incident import (
+    IncidentFact,
+    IncidentInterviewInput,
+    IncidentInterviewOutput,
+)
 from task_spec.schemas.interview_state import (
     ANSWER_MAX,
     ChatMessage,
@@ -202,9 +229,16 @@ from task_spec.spec.company_incidents import (
     new_incident_id,
 )
 from task_spec.spec.draft import FLAG_DRAFT_FAILED, FLAG_DRAFT_INVALID, FLAG_DRAFT_INVALID_LEGACY
-from task_spec.spec.feature import trap_link_problems
+from task_spec.spec.feature import seed_block, trap_link_problems
 from task_spec.spec.incidents import incident_block, incident_by_id, known_cases_block
+from task_spec.spec.material_rules import (
+    content_flags,
+    structure_flags,
+    task_side_flags,
+)
 from task_spec.spec.store import CommonKey, CommonTaskRepo, InterviewTaskConflict, StoredCommon
+from task_spec.starter.interface import FLAG_NO_INTERFACE
+from task_spec.starter.material_fit import FLAG_MATERIAL_FIT, fit_capability
 from task_spec.starter.store import BuildRepo, BuildRuleError
 from task_spec.starter.templates import Template
 
@@ -325,22 +359,39 @@ def _hidden_edited(old: TaskItem, new: TaskItem) -> bool:
     ] != [d.model_dump() for d in new.accepted_designs]
 
 
-def _with_trap(incident: PublicIncident, trap: TrapAnswers) -> PublicIncident:
+def _with_trap(
+    incident: PublicIncident, trap: TrapAnswers, *, written_from_trap: bool = False
+) -> PublicIncident:
     """④ 답을 사례에 넣는다 — 실제 시도면 흔한 대응·실패 이유를 답 그대로, 모름이면 비고 한 줄.
+    '모름' 비고는 한 번만 두고, 실제 시도로 바꾸면 지운다 (code review W5).
 
-    초안이 ④ 전에 있었든 ④ 뒤에 만들어졌든 같은 결과. '모름' 비고는 한 번만 두고, 실제 시도로 바꾸면 지운다 (code review W5).
+    written_from_trap: ③ 모델이 ④ 답을 보고 두 칸을 썼고 두 칸의 근거를 ④ 답에서 인용했다(_quotes_trap) — 프롬프트 지시대로 시도·관찰
+    결과·실패 이유를 반영한 모델 글을 둔다 (#352 M3: 덮어쓰면 관찰 결과가 빠지고 ④ 답의 1인칭 서술이 그대로 남았다). ④ 전에 만든 초안은
+    ④ 답을 보지 못해 지금처럼 답 그대로 넣는다 — 예전 원칙 '초안이 ④ 전이든 뒤든 같은 결과'는 비고에만 남는다.
     """
     notes = "\n".join(
         line for line in incident.notes.split("\n") if line != NOTE_TRAP_UNKNOWN
     ).strip()
     if trap.unknown:
         return incident.model_copy(update={"notes": f"{notes}\n{NOTE_TRAP_UNKNOWN}".strip()})
+    if written_from_trap:
+        return incident.model_copy(update={"notes": notes})
     return incident.model_copy(
         update={
             "naive_fix": trap.attempted_fix,
             "why_naive_fails": trap.why_failed,
             "notes": notes,
         }
+    )
+
+
+def _quotes_trap(evidence: dict[IncidentFact, list[str]], trap: TrapAnswers) -> bool:
+    """두 칸(흔한 대응·실패 이유)이 저마다 ④ 답에서 근거로 칠 인용(③ 과 같은 기준 — substantive_quote)을 하나 이상 가졌는지.
+    프로젝트 글·대화만 인용했거나 ④ 답과 겹치는 한두 글자만 인용했으면 모델 글이 실제 시도와 다를 수 있다 (반박 검토 A1-1)."""
+    text = "\n".join([trap.attempted_fix, trap.observed_result, trap.why_failed])
+    return all(
+        any(substantive_quote(q) and quote_in(q, text) for q in evidence.get(field, []))
+        for field in ("naive_fix", "why_naive_fails")
     )
 
 
@@ -451,13 +502,22 @@ class InterviewService:
             and row.drafts_started_at < self.now() - self.draft_ttl
         ):
             drafts = {}  # 처음 쓴 뒤 하루 지난 원문 임시 저장은 보여주지 않는다 (정리는 sweep)
+        state = row.state
+        incident = state.incident_confirmed or state.incident_draft
         return {
             "interview_id": row.id,
             "revision": row.revision,
             "ui_drafts": drafts,
             "draft_revision": row.draft_revision,
-            **row.state.model_dump(mode="json"),
+            **state.model_dump(mode="json"),
             "generation": self._generation_summary(row),
+            # ⑥ 사례 확인 화면의 칸 점검 (#351, LLM 없음) — 담당자가 고칠 수 있을 때 README 칸 규칙을 어긴 곳을 보인다. 막지 않는다
+            "incident_checks": content_flags(incident, material=False)
+            if incident is not None
+            and state.stage not in CLOSED_STAGES
+            and state.incident_source
+            == "known_problem"  # 공개·회사 출처 사례는 담당자가 고칠 수 없다 (반박 검토 8)
+            else [],
         }
 
     def _generation_summary(self, row: InterviewRow) -> dict[str, Any] | None:
@@ -796,7 +856,8 @@ class InterviewService:
             state.incident_id = new_incident_id(state.incident_sub)
         try:
             result = await self._llm(
-                llm.call(
+                call_korean(
+                    llm,
                     assemble(
                         prompts.get(INCIDENT_PROMPT),
                         IncidentInterviewInput(
@@ -810,10 +871,11 @@ class InterviewService:
                     on_delta=on_delta,
                 )
             )
+            # 근거 인용은 담당자 진술에서만 — 공고 줄은 맥락이다 (⑤ answer_sources 와 같은 원문). 공고 줄을 인용하면 그 칸을 다시
+            # 묻는다 — 예전에는 ③ 이 공고 인용을 받아 주고 ⑤ 가 같은 503 을 되풀이했다 (#351 M15, 프롬프트도 공고를 근거로 쓰지 말라 함)
             source = "\n".join(
                 [
                     *context["project"].values(),
-                    state.jd_text,
                     *(m.text for m in state.incident_messages if m.role == "user"),
                     *(
                         v
@@ -824,6 +886,9 @@ class InterviewService:
                     ),
                 ]
             )
+            # 수치는 담당자 진술 + 모델이 본 공고 줄·팀 맥락 값에서 (#351 M16 — 팀 맥락 답의 수가 거짓 503 이었다). 칸 이름의 숫자('90일')는
+            # 넣지 않는다 — 모든 칸에서 '90' 을 허용하게 된다 (반박 검토 10). 비고(notes)는 생성 입력이 아니라 대조에서 뺀다 (incident.py)
+            allowed_numbers = number_source(state, source)
             evidence, _ = align_incident_evidence(result.parsed.evidence, source)
             check = self._check(mapping)
             # 근거 인용도 LLM 글이다 — 저장·응답 전에 같은 검사 (privacy-auditor L2)
@@ -834,10 +899,15 @@ class InterviewService:
                 sub=state.incident_sub,
                 source=source,
                 check=self._check(mapping),
+                number_source=allowed_numbers,
             )
             if draft is not None:
                 if state.trap_answers is not None:
-                    draft = _with_trap(draft, state.trap_answers)
+                    draft = _with_trap(
+                        draft,
+                        state.trap_answers,
+                        written_from_trap=_quotes_trap(evidence, state.trap_answers),
+                    )
                 draft = attach_interview_cases(draft, state)
         except _LLM_ERRORS as exc:
             logger.warning("interview_incident_rejected type=%s", type(exc).__name__)
@@ -896,6 +966,7 @@ class InterviewService:
                 "success_interview",
                 "incident_review",
                 "competencies",
+                "task_review",  # ⑧ 에서 프로젝트로 돌아가기 (revise target=project) — 화면 명세가 허용, 예전에는 409 (#351)
             )
             mapping = self._mapping(interview_id)
             if note is not None:
@@ -937,10 +1008,14 @@ class InterviewService:
             answers = {k: await self._pseudonymize(v, mapping) for k, v in raw.items()}
             if not unknown and not all(answers.values()):
                 raise InterviewInvalid("처음 시도한 대응·관찰 결과·실패 이유를 모두 입력해 주세요")
-            trap = state.trap_answers = TrapAnswers(**answers, unknown=unknown)
+            trap = TrapAnswers(**answers, unknown=unknown)
+            # 같은 답을 다시 내면 초안의 두 칸을 그대로 둔다 — ④ 답을 보고 쓴 모델 글(#352 M3)을 원문으로 되돌리지 않게 (반박 검토 A1-2).
+            # 답이 바뀌었으면 모델은 새 답을 보지 못했다 — 새 답 그대로
+            unchanged = state.trap_answers == trap
+            state.trap_answers = trap
             state.reset_answers()
             if state.incident_draft is not None:
-                incident = _with_trap(state.incident_draft, trap)
+                incident = _with_trap(state.incident_draft, trap, written_from_trap=unchanged)
                 state.incident_draft = attach_interview_cases(incident, state)
                 state.stage = "success_interview"
             else:
@@ -1044,7 +1119,10 @@ class InterviewService:
                     or not all(quote_in(q, source) for q in evidence)
                 ):
                     raise OutputRejected("기준 답안의 근거를 확인할 수 없습니다")
-                if numbers(output.answer_text + "\n" + output.trap_answer_text) - numbers(source):
+                # 수치는 담당자 진술 + 공고 줄·팀 맥락 값에서 — ③ 사례 칸·⑤ 검증과 같은 원문 (두 번째 반박 검토 6, #352 M16)
+                if numbers(output.answer_text + "\n" + output.trap_answer_text) - numbers(
+                    number_source(state, source)
+                ):
                     raise OutputRejected("확인되지 않은 수치가 기준 답안에 추가되었습니다")
                 normal, trap_text = check(output.answer_text), check(output.trap_answer_text)
                 cases = [
@@ -1414,6 +1492,9 @@ class InterviewService:
             g = state.generation
             if g is None:
                 raise InterviewConflict("이어서 할 과제 만들기가 없습니다")
+            if g.reason == NO_TEMPLATE_REASON:
+                # 템플릿이 시험할 수 있는 실패 사유가 없다는 판정 — 같은 사례로 이어서 해도 같은 재료 호출을 되풀이할 뿐이다 (#351 H7)
+                raise InterviewConflict(NO_TEMPLATE_REASON)
             await self._generation_check(state, list(g.competency_ids))
             try:
                 await runner.resume(g.thread_id)
@@ -1686,7 +1767,9 @@ class InterviewService:
             # 인터뷰 사례는 승인 때 회사 사례로 등록하므로 등록할 수 있는지 먼저 본다 (기능형과 같은 검사)
             if inp.interview:
                 self._registrable(inp.incident)
-            return {"coding_incident": inp.incident, "seed_provenance": [], "seed_flags": []}
+            # 사례 칸 점검 (#351) — 사례형은 사례가 곧 생성 입력이다. 쓰지 않는 기능형 칸은 보지 않는다
+            flags = content_flags(inp.incident, material=False) if inp.interview else []
+            return {"coding_incident": inp.incident, "seed_provenance": [], "seed_flags": flags}
         if step == "seed":
             if inp.interview:
                 parts = [incident_block(inp.incident), known_cases_block(inp.incident)]
@@ -1709,10 +1792,19 @@ class InterviewService:
                 self._registrable(coding)
                 checked = await self._material_check(coding, inp)
                 framed = await self._trap_frame(coding, inp, checked.analysis)
+                # 사례·재료 칸 점검 (#351, LLM 없음) — README 칸 규칙·함정 관문·한자·공개 예시 닮음. 막지 않고 표시만
+                examples = seed_example_incidents(self.public_incidents or {}, inp.coding_template)
+                checks = content_flags(coding, examples=examples)
                 return {
                     "coding_incident": coding,
                     "seed_provenance": [*seed_provenance, *checked.provenance, *framed.provenance],
-                    "seed_flags": [*seed_fit, *checked.flags, *framed.flags],
+                    "seed_flags": [
+                        *seed_fit,
+                        *checks,
+                        *interface_flags(inp.coding_template),
+                        *checked.flags,
+                        *framed.flags,
+                    ],
                     # 보강 질문 후보 빈칸 — 재현 근거(검사 1) → 틀 → 재료 분석 순 (설계 질문은 마무리 때 틀에서 만든다)
                     "seed_gaps": list(dict.fromkeys([*framed.gaps, *checked.gaps])),
                     "trap_frame": framed.frame,
@@ -1724,13 +1816,25 @@ class InterviewService:
                 return {"coding_incident": coding, "seed_provenance": [], "seed_flags": []}
             # 회사 사례도 재료 입구 분석 — 재료는 고치지 않고 표시만 (물을 담당자가 없다). 2026-11-25 #308 4차: 이 분기는 분석을
             # 부르지 않아 #311 전에 등록한 회사 재료를 다시 쓰면 재현 의문이 보이지 않았다. 재현 여부는 템플릿 판에 따라 달라 쓸 때마다 본다
+            # 맞춤 전에 등록한 회사 재료도 채점 장치가 다룰 수 없는 칸을 뺀다 (#352 S-F14) — 분석·틀·명세가 거른 재료를 쓴다.
+            # 공용 재료(회사 사례 행)는 바꾸지 않는다 — 이 공고의 생성 산출물에만
+            assert coding.feature is not None  # ready_coding_incident 가 확인
+            fitted, dropped = fit_capability(coding.feature, inp.coding_template.manifest)
+            coding = coding.model_copy(update={"feature": fitted})
             checked = await self._material_check(coding, inp, shared=True)
             # 함정 틀도 공고마다 — 공용 재료는 바꾸지 않고 틀 적용 재료는 이 공고의 공통 과제 행에 둔다 (#318 D1)
             framed = await self._trap_frame(coding, inp, checked.analysis, shared=True)
+            # 다시 쓰는 회사 재료도 같은 칸 점검 (#351) — 맞춤(fit_seed_to_template) 전에 등록한 재료가 그대로 온다
+            examples = seed_example_incidents(self.public_incidents or {}, inp.coding_template)
             return {
                 "coding_incident": coding,
                 "seed_provenance": [*checked.provenance, *framed.provenance],
                 "seed_flags": [
+                    *content_flags(coding, examples=examples),
+                    # 구조 점검 (#352 M13) — 빌드할 재료로: 틀은 다른 사유를 틀 사유로 바꾼다
+                    *structure_flags(framed.framed or coding.feature, inp.coding_template.manifest),
+                    *(FLAG_MATERIAL_FIT + n for n in dropped),
+                    *interface_flags(inp.coding_template),
                     *checked.flags,
                     *framed.flags,
                 ],  # 물을 담당자가 없어 빠진 정보는 표시로만 (보강 질문 없음)
@@ -1784,8 +1888,65 @@ class InterviewService:
             await self._save(row, row.revision, state, None, keep_generation=True)
         return True
 
+    async def _material_interface(
+        self, interview_id: str, thread_id: str
+    ) -> InterfaceResult | None:
+        """데이터 과제 재료 인터페이스 (결정 6) — 잠금 밖에서 (LLM). 회사 재료(co:)의 데이터 기능형 과제만, 프롬프트 CURRENT 가 있을 때만
+        (평가를 통과한 뒤). 완성된 명세(g.task)와 틀 적용 재료를 본다 — 마무리가 같은 thread 의 같은 명세로 저장한다."""
+        if (
+            self.llm is None
+            or self.prompts is None
+            or not self.prompts.has_current(INTERFACE_PROMPT)
+        ):
+            return None
+        try:
+            row = await self.store.get(interview_id)
+            g = self._own_generation(row, thread_id)
+            if row is None or g is None or g.task is None or g.coding_incident is None:
+                return None
+            inp = await self._generation_inputs(interview_id, row.state, g)
+            coding = self._framed(g)
+            if not wanted(inp.template, coding):
+                return None
+            assert inp.template is not None
+            mapping = inp.mapping
+            if inp.interview:
+                material = self.pseudo.stored(seed_block(coding), mapping)
+                spec = self.pseudo.stored(spec_text(g.task), mapping)
+                clean = self._check(mapping)
+            else:
+                # 공유 승인된 회사 사례를 다시 쓴 공고 — 재료 분석·함정 틀과 같은 길(_guarded_material): 등록 규칙으로 다시 보고, 재료에
+                # 있던 등록 인터뷰의 토큰까지만 더 허용한다 (명세·출력도 같은 집합 — 그 재료로 만든 글이다)
+                if await asyncio.to_thread(blocked_findings, coding, self.detect):
+                    raise InterviewTextRejected(
+                        "공유 재료의 LLM 입력 칸에 연락처·링크 형식이 있습니다"
+                    )
+                material, tokens = self.pseudo.shared_text(seed_block(coding), mapping)
+                spec, _ = self.pseudo.shared_text(spec_text(g.task), mapping, tokens)
+                clean = partial(self.pseudo.derived, mapping=mapping, shared=tokens)
+            return await draft_interface(
+                coding,
+                material=material,
+                spec=spec,
+                task=g.task,
+                template=inp.template,
+                examples=public_examples(getattr(self.public_incidents, "interfaces", {}) or {}),
+                llm=self.llm,
+                prompts=self.prompts,
+                ontology_version=inp.profile.ontology_version,
+                clean=clean,
+                frame=g.trap_frame,
+            )
+        except Exception as exc:  # noqa: BLE001 — 선택 단계라 막지 않는다 (4xx·조회 오류도): 인터페이스 없이 예전처럼
+            # LLM·가명화 거절은 경고, 그 밖(조립·타입 회귀 등)은 오류로 — 표시는 같아도 로그에서 가른다
+            log = logger.warning if isinstance(exc, _LLM_ERRORS) else logger.error
+            log("interview_interface_rejected type=%s", type(exc).__name__)
+            return InterfaceResult(flags=[FLAG_INTERFACE_FAILED])
+
     async def _finish_generation(self, interview_id: str, thread_id: str) -> bool:
-        """질문을 만들고 공통 과제 초안·과제를 저장한다 (잠금 안에서) — 생성 표시를 비우고 과제 검토 단계로."""
+        """질문을 만들고 공통 과제 초안·과제를 저장한다 (잠금 안에서) — 생성 표시를 비우고 과제 검토 단계로. 데이터 과제 재료 인터페이스는
+        잠금 밖에서 먼저 만든다 (결정 6 — LLM 호출 동안 그 인터뷰의 다른 요청을 막지 않게)."""
+        made_interface = await self._material_interface(interview_id, thread_id)
         async with self._lock(interview_id):
             row = await self.store.get(interview_id)
             g = self._own_generation(row, thread_id)
@@ -1830,7 +1991,33 @@ class InterviewService:
                 else []
             )
             seed_flags = [*g.seed_flags, *([reinforced_flag(asked)] if asked else [])]
-            provenance = [*g.seed_provenance, *made.provenance]
+            interface = (
+                made_interface.interface
+                if made_interface is not None
+                and made_interface.interface is not None
+                and made_interface.interface.incident_id == coding_incident.incident_id
+                else None
+            )
+            if made_interface is not None:
+                # 만들었으면 '인터페이스 없음' 대신 확인용 요약 (못 만들면 실패 표시가 덧붙는다)
+                kept_flags = (
+                    [f for f in seed_flags if f != FLAG_NO_INTERFACE] if interface else seed_flags
+                )
+                seed_flags = [*kept_flags, *made_interface.flags]
+            # 재료 단계 표시(재현 분석·함정 틀·칸 점검)를 저장하는 공통 과제에도 싣는다 — 빌드 승인 화면·평가 키트는 과제의 표시를
+            # 읽는다. 예전에는 인터뷰 승인 화면(spec)에만 있었다 (일반 파이프라인은 과제에 넣는다 — nodes/spec.py, #352 M11)
+            task = task.model_copy(
+                update={
+                    "review_flags": list(
+                        dict.fromkeys([*task.review_flags, *task_side_flags(seed_flags)])
+                    )
+                }
+            )
+            provenance = [
+                *g.seed_provenance,
+                *made.provenance,
+                *(made_interface.provenance if made_interface is not None else []),
+            ]
             saved = await inp.common_store.save_draft(
                 CommonKey(
                     state.posting_id, inp.profile.ontology_version, f"interview:{interview_id}"
@@ -1841,6 +2028,7 @@ class InterviewService:
                 framed=FramedMaterial(seed=g.framed_seed, frame=g.trap_frame)
                 if g.framed_seed is not None and g.trap_frame is not None
                 else None,
+                interface=interface,  # 재료 인터페이스 (결정 6) — 빌드 계약 단계가 공개 재료 파일 대신 쓴다
             )
             task = saved.task
             state.spec = InterviewSpec(
@@ -2039,7 +2227,9 @@ class InterviewService:
                     ontology_version=spec.ontology_version,
                 )
                 for _ in range(2):
-                    result = await self._llm(llm.call(prompt, TargetedAnswerDraftOutput))
+                    # 지원자가 물으면 그대로 받는 답이다 — 입력에 없던 한자(생성 모델이 섞은 중국어 낱말)는 형식 재요청, 또 섞이면 실패
+                    # (llm/hanja, 2026-11-30 사용자 '한자는 막는다'). 입력의 한자(담당자 질문·과제 글의 한자 표기)를 옮긴 것은 받는다
+                    result = await self._llm(call_korean(llm, prompt, TargetedAnswerDraftOutput))
                     answer = check(result.parsed.answer)
                     if mentions_artifact_id(answer):
                         reason = "artifact_id"
@@ -2114,11 +2304,16 @@ class InterviewService:
             # 함정 틀은 재료·템플릿에서 정해지고 글 고치기로 바뀌지 않는다 (#318 D1) — 틀 적용 재료를 새 판이 이어받는다.
             # 승인은 최신 판을 승인한 뒤 다른 초안 판을 지우므로, 여기서 옮기지 않으면 틀을 가진 생성 판과 함께 사라진다 (설계 검사 S-F1)
             framed = await common_store.framed(old.task_id)
+            # 재료 인터페이스도 (결정 6) — 승인은 최신 판을 승인한 뒤 다른 초안 판을 지운다. 인터페이스는 그대로 두고 고친 글로
+            # 명세 ↔ 인터페이스 표시(없는 형식·칸 이름)를 다시 계산한다
+            interface = await common_store.interface(old.task_id)
+            edited = refresh_spec_flags(edited, interface)
             saved = await common_store.save_draft(
                 CommonKey(spec.posting_id, spec.ontology_version, f"interview:{interview_id}"),
                 edited,
                 spec.generation_provenance,
                 framed=framed,
+                interface=interface,
             )
             new_task = saved.task
             old_flags = {*old.review_flags, *(f for slot in old.slots for f in slot.review_flags)}
@@ -2516,6 +2711,11 @@ class InterviewService:
                 InterviewTaskConflict
             ) as exc:  # 교체 미명시·그 사이 다른 승인 — 메시지는 과제 id 뿐
                 return ApprovalOutcome(error=str(exc))
+            except StateNotStorable:  # 코드 결함 — 승인 노드가 실패로 멈추지 않게 대기로 돌려 알린다 (두 번째 반박 검토 3)
+                logger.error("interview_approve_state_invalid id=%s", interview_id)
+                return ApprovalOutcome(
+                    error="승인을 저장하지 못했습니다 — 인터뷰 상태 오류. 관리자에게 알려 주세요"
+                )
             except (
                 KeyError,
                 ValueError,
@@ -2787,28 +2987,69 @@ class InterviewService:
         drafts = await self.store.purge_drafts(now - self.draft_ttl)
         cutoff = now - self.mapping_ttl
         stale = 0
-        for interview_id in await self.store.stale(cutoff):
-            async with self._lock(interview_id):
-                row = await self.store.get(interview_id)
-                if row is None or row.state.stage in CLOSED_STAGES or row.updated_at >= cutoff:
-                    continue
+        failed = 0
+        orphans = 0
+        # 행 하나가 읽히지 않거나 닫히지 않아도 나머지 행은 정리한다 — 예전에는 읽을 수 없는 행 하나에서 매번 예외가 나 그 뒤 인터뷰와
+        # 주인 없는 대응표 정리가 통째로 돌지 않았다 (#351 H8). 읽을 수 없는(검증을 어긴) 방치 행은 닫을 수 없지만 30일 보관 결정대로
+        # 대응표는 지운다. 저장소가 끊기면 행마다 연결을 기다리지 않고 이번 정리를 멈춘다 (#351 반박 검토 6)
+        try:
+            for interview_id in await self.store.stale(cutoff):
                 try:
-                    await self._close(row, "stale")
-                    stale += 1
+                    async with self._lock(interview_id):
+                        try:
+                            row = await self.store.get(interview_id)
+                        except ValidationError:
+                            # 다시 읽기 검증 실패 — 닫을 수 없는 방치 행. 30일 결정대로 대응표만 지운다 (잠금 안 — 지우기 실패는 아래 고리가
+                            # 한 번 센다). 대응표가 이미 없으면 지난 정리가 알린 행이다 — 주기마다 오류·실패 수를 되풀이하지 않는다 (브랜치 리뷰 6)
+                            if await asyncio.to_thread(self.pseudo.delete, interview_id):
+                                failed += 1
+                                logger.error("interview_sweep_unreadable id=%s", interview_id)
+                            else:
+                                logger.info("interview_sweep_unreadable_known id=%s", interview_id)
+                            continue
+                        if (
+                            row is None
+                            or row.state.stage in CLOSED_STAGES
+                            or row.updated_at >= cutoff
+                        ):
+                            continue
+                        await self._close(row, "stale")
+                        stale += 1
                 except InterviewConflict:
                     continue  # 그사이 누가 진행했다 — 다음 정리 때 다시 본다
-        orphans = 0
-        for interview_id in await asyncio.to_thread(self.pseudo.mapped_ids):
-            async with self._lock(interview_id):
-                row = await self.store.get(interview_id)
-                if row is None or row.state.stage in CLOSED_STAGES:
-                    if await asyncio.to_thread(self.pseudo.delete, interview_id):
-                        orphans += 1
-        if drafts or stale or orphans:
+                except STORE_DOWN:
+                    raise
+                except Exception as exc:  # noqa: BLE001 — 다음 행으로 (id·형식만 남긴다, 대응표는 두고)
+                    failed += 1
+                    logger.error(
+                        "interview_sweep_row_failed id=%s type=%s", interview_id, type(exc).__name__
+                    )
+            for interview_id in await asyncio.to_thread(self.pseudo.mapped_ids):
+                try:
+                    async with self._lock(interview_id):
+                        row = await self.store.get(interview_id)
+                        if row is None or row.state.stage in CLOSED_STAGES:
+                            if await asyncio.to_thread(self.pseudo.delete, interview_id):
+                                orphans += 1
+                except STORE_DOWN:
+                    raise
+                except Exception as exc:  # noqa: BLE001 — 다음 대응표로 (방치 여부를 모르는 행은 두고 위 고리가 맡는다)
+                    failed += 1
+                    logger.error(
+                        "interview_sweep_row_failed id=%s type=%s", interview_id, type(exc).__name__
+                    )
+        except STORE_DOWN as exc:
+            failed += 1
+            logger.error("interview_sweep_stopped type=%s", type(exc).__name__)
+        if drafts or stale or orphans or failed:
             logger.info(
-                "interview_sweep drafts=%d stale=%d orphan_mappings=%d", drafts, stale, orphans
+                "interview_sweep drafts=%d stale=%d orphan_mappings=%d failed=%d",
+                drafts,
+                stale,
+                orphans,
+                failed,
             )
-        return {"drafts": drafts, "stale": stale, "orphan_mappings": orphans}
+        return {"drafts": drafts, "stale": stale, "orphan_mappings": orphans, "failed": failed}
 
 
 async def sweep_forever(service: InterviewService, every: timedelta) -> None:

@@ -123,6 +123,14 @@ def _hint(interface: MaterialInterface) -> str:
     return " · ".join(parts)
 
 
+def spec_other_names(
+    items: Sequence[tuple[str, str]], interface: MaterialInterface
+) -> list[tuple[str, list[str]]]:
+    """(id, 인터페이스에 없는 형식·칸 이름) — 글마다 (나온 순서). 공개 재료는 명세가 인터페이스를 따르고(spec_interface_problems),
+    인터뷰 회사 재료는 명세가 먼저라 인터페이스가 명세를 따른다 (interview/interface — 결정 6)."""
+    return [(i, words) for i, text in items if (words := _other(text, interface))]
+
+
 def spec_interface_problems(
     requirements: Sequence[tuple[str, str]],
     acceptance: Sequence[tuple[str, str]],
@@ -132,7 +140,7 @@ def spec_interface_problems(
     if interface is None:
         return []
     items = [*requirements, *acceptance]
-    other = [(i, words) for i, text in items if (words := _other(text, interface))]
+    other = spec_other_names(items, interface)
     schedule = [i for i, text in items if _SCHEDULE.search(text)]
     problems: list[str] = []
     if other:
