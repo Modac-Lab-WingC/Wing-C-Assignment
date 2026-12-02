@@ -6,6 +6,7 @@
 
 | 찾는 것 | 위치 |
 |---|---|
+| 지금 동작 설명 (사람용) | `docs/how-it-works.md` |
 | 과제 명세 스키마 (SSOT) | `docs/design/task-spec-schema.md` |
 | 파이프라인 그래프·State·노드 경계 | `.claude/skills/pipeline-graph/SKILL.md` |
 | API 레이어 규칙 | `.claude/skills/fastapi-service/SKILL.md` |
@@ -88,6 +89,7 @@ data/            git 밖 — raw/ pseudonymized/ runs/ ontology/<version>/
 
 - main 직접 커밋 금지. 커밋은 `git-committer`, push 는 `git-pusher`(확인 후).
 - 이슈·PR 은 GitHub(`gh`) — `github-issue`, `github-pr` 에이전트.
+- 판정 규칙·점수·검사·생성 흐름·검증 관문을 바꾸면 `docs/how-it-works.md` 해당 절도 같은 PR 에서 고친다 (이력 말고 지금 동작만).
 - 코드 변경 후 `uv run pytest -q` (단위). Postgres 통합 테스트는 `-m pg` (`TEST_DATABASE_URL` 필요).
   실제 LLM API 스모크는 `-m llm` — 비용이 들므로 프롬프트·llm 변경 때만, 가상 텍스트로.
 - 레포: `JangYunSeong/Wing-C-Assignment` (private, 옛 이름 `p1-task-spec`). 원격은 ssh(`git@github.com:JangYunSeong/Wing-C-Assignment.git`).
