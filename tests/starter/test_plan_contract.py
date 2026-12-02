@@ -375,3 +375,36 @@ def test_settings_line_comes_from_code() -> None:
     )  # 덮는 값보다 많게
     for other in ("frontend/react-vite-ts", "data/python-duckdb"):
         assert "쓰지 않는다" in settings_text(load_template(other).manifest)
+
+
+async def test_listed_hidden_device_is_dropped_before_the_contract() -> None:
+    """#352 S-F14: 재료가 숨은 장치(기본값 있는 안 보이는 조절값 — 어느 사유도 쓰지 않음)를 나열해도 지원자가 자료에서 찾을 운영 수치로
+    올리지 않는다 — 예전에는 어떤 명세로도 통과할 수 없는 '운영 수치 bursts 없음' 명세 결함으로 멈췄다. 뺀 것은 표시로 남긴다."""
+    from task_spec.starter.material_fit import FLAG_MATERIAL_FIT
+
+    params = [*_manifest().model_dump()["harness_params"]]
+    params.append(
+        {
+            "name": "bursts",
+            "kind": "int",
+            "description": "버스트 반복 수",
+            "minimum": 1,
+            "maximum": 10,
+            "required": False,
+            "default": 3,
+        }
+    )
+    template = Template(root=Path("/nonexistent/v1"), manifest=_manifest(harness_params=params))
+    seed = BACKEND_SEED.model_copy(update={"harness": ["pool_size", "concurrency", "bursts"]})
+    fake = FakeBackend().push(_out())
+    res = await plan_contract(
+        _task(),
+        template,
+        llm=_client(fake),
+        prompts=PROMPTS,
+        ontology_version="onto-test",
+        seed=seed,
+    )
+    assert res.ok, (res.problems, res.spec_gaps)
+    assert not any("bursts" in g for g in res.spec_gaps)
+    assert any(f.startswith(FLAG_MATERIAL_FIT) and "bursts" in f for f in res.flags), res.flags

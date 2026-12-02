@@ -490,3 +490,40 @@ def test_slot_secrets_include_the_common_material_leak_words() -> None:
     assert seed is not None and seed.leak_terms
     secrets = common_secrets(task, ctx)
     assert all(t in secrets for t in [*seed.leak_terms, *seed.stage2_cause_terms])
+
+
+def test_incident_cause_terms_in_artifact_titles_are_caught() -> None:
+    """#352 M7: 원 사례 원인 용어(hidden_terms)가 1·2단계 자료 제목에 나오면 재요청 — 예전에는 자료 제목을 대조하지 않았다
+    (제목·상황·제출물·공개 요구·추가 요구 답·2단계 상황만). 괄호 꼴은 나눠 본다 (M2)."""
+    from task_spec.spec.incidents import load_incidents
+
+    ctx = _ctx()
+    base = load_incidents(Path(__file__).resolve().parents[2] / "incidents" / "public_v1")
+    ctx.incident = base["sw.backend"].model_copy(
+        update={"feature": None, "templates": [], "hidden_terms": ["hold-and-wait(점유 대기)"]}
+    )
+    lead = "원 사례의 원인 용어가 1·2단계 자료 제목에 나옴"
+    assert not any(p.startswith(lead) for p in check_feature(_out(), ctx))
+    stage2 = copy.deepcopy(_fdraft())
+    stage2["debug_stage"]["artifacts"][1]["title"] = "DB 점유 대기 지표"
+    assert any(p.startswith(f"{lead}: 점유 대기") for p in check_feature(_out(stage2), ctx))
+    stage1 = copy.deepcopy(_fdraft())
+    stage1["artifacts"][0]["title"] = "배송 서비스 hold and wait 설정"
+    assert any(p.startswith(f"{lead}: hold-and-wait") for p in check_feature(_out(stage1), ctx))
+
+
+def test_cause_terms_named_as_evidence_kinds_are_allowed_in_titles() -> None:
+    """반박 검토 A2-F6: 재료의 자료 종류 이름(title_allowed_text)에 나온 원인 용어는 자료 제목 대조에서 뺀다 — 생성기는 그 이름을 제목으로
+    쓰라고 받는다. 막으면 고칠 수 없는 재요청이 된다."""
+    from task_spec.spec.incidents import load_incidents
+
+    base = load_incidents(Path(__file__).resolve().parents[2] / "incidents" / "public_v1")
+    with_seed = base["sw.backend"]
+    assert with_seed.feature is not None
+    kind = with_seed.feature.discoverable_by[0].split("(")[0].strip()
+    ctx = _ctx()
+    ctx.incident = with_seed.model_copy(update={"hidden_terms": [kind]})
+    d = copy.deepcopy(_fdraft())
+    d["debug_stage"]["artifacts"][1]["title"] = kind
+    lead = "원 사례의 원인 용어가 1·2단계 자료 제목에 나옴"
+    assert not any(p.startswith(lead) for p in check_feature(_out(d), ctx))

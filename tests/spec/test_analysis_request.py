@@ -110,6 +110,14 @@ def test_good_draft_passes_the_checks() -> None:
     assert check_analysis_draft(DraftAnalysisOutput.model_validate(_good()), _task(), _ctx()) == []
 
 
+def test_hanja_in_the_request_is_a_reask_reason() -> None:
+    """요청 글도 지원자에게 보이는 글 — 명세 초안과 같은 한자 기준 (2026-11-30 사용자 '한자는 막는다')."""
+    d = _good()
+    d["request"] = d["request"] + " 결과를 确认해 주세요."
+    problems = check_analysis_draft(DraftAnalysisOutput.model_validate(d), _task(), _ctx())
+    assert any(p.startswith("한자가 섞인 말이 나옴: 确认") for p in problems)
+
+
 @pytest.mark.parametrize(
     ("edit", "fragment"),
     [

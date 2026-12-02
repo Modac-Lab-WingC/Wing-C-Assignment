@@ -593,3 +593,28 @@ async def test_unrepairable_json_retry_log_says_why(caplog: pytest.LogCaptureFix
         rec.getMessage() for rec in caplog.records if "schema_violation" in rec.getMessage()
     )
     assert "where=json_parse:unterminated_string" in line and "가상" not in line
+
+
+async def test_bad_marker_regex_is_a_schema_retry_not_a_crash() -> None:
+    """#351: 정답 장치 표지 정규식이 깨지면 re.error(ValueError 아님)가 형식 재시도를 지나쳐 '모델을 부르지 못했습니다'로 끝났다 —
+    검증 오류로 바꿔 한 번 다시 받는다."""
+    from task_spec.schemas import FeatureSeed
+
+    seed = {
+        "business_need": "가상 기능",
+        "naive_impl": "가상 구현",
+        "hidden_requirement": "가상 조건",
+        "trigger": "가상 운영 조건",
+        "why_naive_breaks": "가상 이유",
+        "discoverable_by": ["가상 자료"],
+        "accepted_designs": ["[설계] 가 — 조건: 나", "[설계] 다 — 조건: 라"],
+        "stage2_symptom": "가상 증상",
+        "stage2_evidence": ["가상 증거"],
+        "stage2_cause_terms": ["가상 원인"],
+    }
+    bad = json.dumps(seed | {"fix_markers": ["clearTimeout("]}, ensure_ascii=False)
+    good = json.dumps(seed | {"fix_markers": [r"clearTimeout\("]}, ensure_ascii=False)
+    fake = FakeBackend().push(Completion(bad), Completion(good))
+    result = await _client(fake).call(_prompt(), FeatureSeed)
+    assert result.parsed.fix_markers == [r"clearTimeout\("]
+    assert result.provenance.retries == 1
