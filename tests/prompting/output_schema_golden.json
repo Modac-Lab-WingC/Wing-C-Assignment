@@ -154,6 +154,11 @@
   "schema_style": "compact",
   "sha256": "739a4ad9624d87eedf8a276100898654623100b5e45e17b2e21a79f63c88bbe2"
  },
+ "interview_material_interface": {
+  "output_schema": "InterviewInterfaceOutput",
+  "schema_style": "json",
+  "sha256": "8922fc22997c77e21534fcae230979afcff21b29c3bb39b8f3c1c789529634b8"
+ },
  "interview_targeted_answer": {
   "output_schema": "TargetedAnswerDraftOutput",
   "schema_style": "json",

@@ -124,6 +124,22 @@ def test_shared_material_tokens_pass_only_for_that_material(
         pseudo.shared_json({"symptom": "[PRODUCT_3] 장애는 ops@example.com 으로"}, mapping)
 
 
+def test_shared_text_allows_only_the_tokens_of_that_material(
+    pseudo: InterviewPseudonymizer,
+) -> None:
+    """결정 6 반박 검토 H1: shared_json 의 글 하나 판 — 재료 글에 있던 토큰만 더 허용하고, 같은 재료로 만든 명세 글은 재료의 집합으로 본다."""
+    mapping = pseudo.new_mapping(IID, "가상테크")
+    block = "만들 기능: [PRODUCT_3] 매장의 하루 매출 요약"
+    text, shared = pseudo.shared_text(block, mapping)
+    assert isinstance(text, PseudonymizedText) and text == block and shared == {"[PRODUCT_3]"}
+    spec, same = pseudo.shared_text("제목: [PRODUCT_3] 매출 요약", mapping, shared)
+    assert spec == "제목: [PRODUCT_3] 매출 요약" and same == shared
+    with pytest.raises(InterviewTextRejected):
+        pseudo.shared_text("제목: [PERSON_9] 매출 요약", mapping, shared)  # 재료에 없던 토큰
+    with pytest.raises(InterviewTextRejected):
+        pseudo.shared_text("[PRODUCT_3] 장애는 ops@example.com 으로", mapping)  # 패턴 검사는 그대로
+
+
 def test_mapping_file_is_private_and_deletable(
     pseudo: InterviewPseudonymizer, tmp_path: Path
 ) -> None:

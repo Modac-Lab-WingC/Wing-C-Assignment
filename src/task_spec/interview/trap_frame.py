@@ -21,6 +21,7 @@ from typing import Any, NamedTuple
 from task_spec.interview.material_analysis import DESIGN_CHOICES, material_block, reinforce_lines
 from task_spec.interview.task import template_json
 from task_spec.llm import LLMClient
+from task_spec.llm.hanja import call_korean
 from task_spec.prompting import PromptRegistry, assemble
 from task_spec.schemas import (
     FeatureSeed,
@@ -93,7 +94,8 @@ async def make_frame(
     ontology_version: str,
 ) -> tuple[TrapFrame, Provenance]:
     """material 은 가명화한 틀 입력 블록 (frame_block 을 저장본 검사·공유 재료 검사로 감싼 것 — 불변식 2)."""
-    result = await llm.call(
+    result = await call_korean(
+        llm,
         assemble(
             prompts.get(TASK),
             TrapFrameInput(

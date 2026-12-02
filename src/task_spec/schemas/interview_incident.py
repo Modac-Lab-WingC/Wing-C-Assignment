@@ -7,12 +7,12 @@ Wing-C-Interview 포크(9ef2f50)에서 옮김 (#262). 출력 모델은 프롬프
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Any, Literal
 
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from task_spec.schemas.base import Schema
-from task_spec.schemas.incident import PublicIncident
+from task_spec.schemas.incident import InterfaceField, PublicIncident
 from task_spec.schemas.pseudo_text import PseudoTextField
 
 IncidentFact = Literal[
@@ -42,9 +42,67 @@ class InterviewFeatureSeedInputV2(InterviewFeatureSeedInput):
     )  # examples 는 조립기의 few-shot 자리 (prompting.assemble)
 
 
+# ③ 이 쓰지 않는 사례 칸 (#352 M5) — 기능형 재료는 ⑧ 재료 단계가 새로 만들고(interview.task.prepare_coding_incident) 템플릿도 그 단계가
+# 정한다. 기준 답안은 ⑤ 가 만든다 (prepare_incident 가 늘 비웠다)
+_UNUSED_INCIDENT_FIELDS = ("feature", "templates", "known_incident_cases")
+
+
 class IncidentInterviewOutput(Schema):
     incident: PublicIncident | None = None
     conditions: str = ""
     evidence: dict[IncidentFact, list[str]] = Field(default_factory=dict)
     missing_fields: list[IncidentFact] = Field(default_factory=list)
     question: str = Field(default="", max_length=1000)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_unused_incident_fields(cls, data: Any) -> Any:
+        """쓰지 않는 칸을 검증 전에 버린다 (#352 M5) — 그 칸의 형식 오류(허용 설계 1개 등)가 형식 재시도 뒤 그 턴을 503 으로 만들고,
+        글 검사·등록 검사가 담당자가 고칠 수 없는 칸 때문에 막았다. 칸 정의는 그대로라 출력 스키마 렌더·프롬프트 해시는 바뀌지 않는다."""
+        if not isinstance(data, dict):
+            return data
+        incident = data.get("incident")
+        if isinstance(incident, dict):
+            kept = {k: v for k, v in incident.items() if k not in _UNUSED_INCIDENT_FIELDS}
+            return {**data, "incident": kept}
+        if isinstance(incident, PublicIncident):
+            dropped: dict[str, Any] = {"feature": None, "templates": [], "known_incident_cases": []}
+            return {**data, "incident": incident.model_copy(update=dropped)}
+        return data
+
+
+class InterviewInterfaceInput(Schema):
+    """⑧ 마무리 — 인터뷰가 만든 회사 재료(co:)의 데이터 과제 재료 인터페이스 (결정 6 [확정: 2026-12-01 사용자]). material·spec 은 가명화
+    모듈이 만든 글(재료 블록·명세의 보이는 글), template_json·public_examples·fix_note 는 코드·레포 글."""
+
+    material: PseudoTextField
+    spec: PseudoTextField
+    template_json: str
+    public_examples: str = Field(min_length=1)
+    fix_note: str = Field(min_length=1)  # 앞 답의 결정적 검사 문제 — 첫 호출은 '(없음)'
+
+
+class InterfaceFileDraft(Schema):
+    """입출력 파일 하나 (fixture_id 는 코드가 매긴다 — schemas/incident.InterfaceFile)."""
+
+    role: Literal["input", "output"]
+    path: str = Field(min_length=1, max_length=200)
+    format: Literal["jsonl", "csv", "parquet"]
+    entity: str = Field(min_length=1, max_length=60)
+    summary: str = Field(min_length=1, max_length=200)
+    content: str = Field(default="", max_length=2000)
+
+
+class InterfaceEntityDraft(Schema):
+    """행 엔티티 하나 (entity_id 는 코드가 매긴다 — schemas/incident.InterfaceEntity)."""
+
+    name: str = Field(min_length=1, max_length=60)
+    fields: list[InterfaceField] = Field(min_length=1, max_length=20)
+
+
+class InterviewInterfaceOutput(Schema):
+    """재료 인터페이스 초안 — 명령 뼈대(pipeline/run.py --date --raw --out)는 코드가 템플릿에서 채우고 설명 한 줄만 받는다."""
+
+    command_summary: str = Field(min_length=1, max_length=200)
+    files: list[InterfaceFileDraft] = Field(min_length=2, max_length=6)
+    entities: list[InterfaceEntityDraft] = Field(min_length=1, max_length=6)

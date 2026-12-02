@@ -436,7 +436,10 @@ async def test_a_shared_company_case_goes_through_the_trap_frame(
         seen["framer"] += 1
         seen["framed_id"] = incident.incident_id
         assert incident.feature is not None
-        seed = incident.feature.model_copy(update={"hidden_requirement": "가상 틀 숨은 요구"})
+        # 진짜 apply_frame 처럼 재료 사유와 다른 틀 사유를 [틀 사유] 로 (가상 재료는 사유 0개)
+        seed = incident.feature.model_copy(
+            update={"hidden_requirement": "가상 틀 숨은 요구", "reasons": [frame.reason]}
+        )
         return CaseFrame(
             incident=incident.model_copy(update={"feature": seed}),
             frame=frame,
@@ -490,6 +493,11 @@ async def test_a_shared_company_case_goes_through_the_trap_frame(
     assert seen["framer"] == 1 and seen["framed_id"] == rec.incident_id
     assert seen["draft_hidden"] == "가상 틀 숨은 요구" and seen["draft_frame"] == frame
     assert "함정 틀: 가상 표시" in task.review_flags
+    # #352 M13: 구조 점검은 빌드할 재료(틀 적용본)로 — 틀이 사유를 정했으니 '사유 없음' 표시는 없다
+    assert (
+        "재료 점검: 실패 사유 없음 — 함정 틀이 사유를 정하지 않으면 템플릿 사유 전체로 빌드"
+        not in task.review_flags
+    )
     stored = await common.framed(task.task_id)
     assert stored is not None and stored.frame == frame
     # 다음 지원자 실행은 저장된 초안을 쓴다 — 틀을 다시 만들지 않는다
@@ -532,7 +540,11 @@ async def test_a_failing_case_framer_does_not_stop_the_applicant_run(
         return CommonDraft(task=built.task, ctx=ctx, flags=built.flags)
 
     monkeypatch.setattr(spec_mod, "draft_feature_task", draft_feature_task)
-    monkeypatch.setattr(spec_mod, "apply_feature", lambda task, res: task)
+    monkeypatch.setattr(
+        spec_mod,
+        "apply_feature",
+        lambda task, res: task.model_copy(update={"source_incident": rec.incident_id}),
+    )
     monkeypatch.setattr(spec_mod, "build_common", build_common)
 
     async def company_of(posting_id: str) -> str | None:
@@ -554,3 +566,9 @@ async def test_a_failing_case_framer_does_not_stop_the_applicant_run(
     assert seen["draft_incident"] == rec.incident_id  # 원 재료로 초안
     assert FLAG_CASE_FRAME_FAILED in task.review_flags
     assert await common.framed(task.task_id) is None
+    # #352 M13: 틀이 없으니 원 재료(사유 0개)가 그대로 빌드된다 — 구조 점검 표시 (막지 않는다)
+    assert (
+        "재료 점검: 실패 사유 없음 — 함정 틀이 사유를 정하지 않으면 템플릿 사유 전체로 빌드"
+        in task.review_flags
+    )
+    assert len(task.review_flags) == len(set(task.review_flags))

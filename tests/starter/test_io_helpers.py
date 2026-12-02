@@ -107,7 +107,9 @@ def test_csv_and_parquet_inputs_and_unpartitioned_outputs() -> None:
     c = _with(_fitted(), f1={"format": "parquet", "path": "{raw}/{date}/*.parquet"})
     src = _helper(c)
     assert "ws.write_parquet(f\"{raw}/{date}/{name}\", list(rows), {'payment_id': 'string'," in src
-    assert "'paid_at': 'timestamp'" in src and "'amount': 'int'" in src
+    # 날짜·시각 칸은 글자로 — 행 타입이 str 이라 테스트가 ISO 글자를 넘긴다 (timestamp 로 고정하면 pyarrow 가 바꾸지 못함, 2026-12-01)
+    assert "'paid_at': 'string'" in src and "'amount': 'int'" in src
+    assert "paid_at: str" in src
 
 
 class _Workspace:

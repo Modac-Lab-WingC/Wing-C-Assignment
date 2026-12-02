@@ -115,3 +115,123 @@ def test_no_fit_cases_and_hidden_shape_are_scored_apart() -> None:
     assert m["seed_samples"] == 1 and m["seed_no_fit_samples"] == 2
     assert m["seed_no_fit_stopped"] == 0.5 and m["seed_markers_code"] == 1.0
     assert "seed_no_fit_stopped" not in summarize([good], [])["criteria"]
+
+
+def test_content_metrics_use_the_runtime_rules() -> None:
+    """#351: 내용 지표는 실행 중 표시와 같은 함수 — 공개 예시를 옮긴 재료·짧은 단서어 둘·함정 없는 설계를 잡는다 (보고만, 기준 밖)."""
+    from eval.interview_task.run_eval import content_metrics
+    from task_spec.spec.incidents import load_incidents
+    from tests.interview.conftest import REPO
+
+    public = load_incidents(REPO / "incidents" / "public_v1")
+    example = next(
+        i
+        for v in public.alternates.values()
+        for i in v
+        if i.incident_id.endswith("read-modify-write-lost-update")
+    )
+    assert example.feature is not None
+    copied = example.feature.model_copy(
+        update={"trigger_terms": ["동시 차감 요청이 몰리는 상황", "재고 값 덮어씀"]}
+    )
+    r = score_seed(SEED, copied, known_incident(), examples=[example])
+    assert any("단서어(trigger_terms) 2개" in p for p in r.rule_problems)
+    assert r.example_similar and r.example_sim >= 0.7 and not r.trapless
+    assert (
+        r.incident is not None and r.incident.get("known_incident_cases", []) == []
+    )  # 알파 재료 — 기준 답안 없음
+    m = content_metrics([r])
+    assert m == {
+        "seed_rule_clean": 0.0,
+        "seed_trapless": 0.0,
+        "seed_example_similar": 1,
+        "seed_cjk": 0,
+    }
+    assert not set(m) & set(CRITERIA)  # 기준은 재료 새 판 평가 전에 정한다
+
+
+def test_real_incident_outputs_feed_the_material_eval(tmp_path) -> None:  # type: ignore[no-untyped-def]
+    """#351: 사례 대화 평가 리포트의 최종 사례를 재료 입력으로 — 토큰은 일반 낱말로, 템플릿 없는 직군·기준 답안 없는 사례는 뺀다."""
+    from eval.interview_task.run_eval import incidents_from
+
+    inc = (
+        known_incident()
+        .model_copy(update={"title": "[ORG_1] 주문 중복 사례"})
+        .model_dump(mode="json")
+    )
+    no_template = {**inc, "sub": "infra.system", "templates": []}
+    no_answer = {
+        **inc,
+        "known_incident_cases": [dict(c, answer_text="") for c in inc["known_incident_cases"]],
+    }
+    report = tmp_path / "r.json"
+    report.write_text(
+        json.dumps(
+            {
+                "results": [
+                    {"id": "a", "incident": inc},
+                    {"id": "b", "incident": no_template},
+                    {"id": "c", "incident": no_answer},
+                    {"id": "d", "incident": None},
+                ]
+            },
+            ensure_ascii=False,
+        ),
+        "utf-8",
+    )
+    cases = incidents_from(report)
+    assert [rid for rid, _ in cases] == ["a"]
+    assert cases[0][1].title == "가상회사 주문 중복 사례"
+
+
+async def test_run_seed_from_incident_scores_without_planted_answers(tmp_path) -> None:  # type: ignore[no-untyped-def]
+    """#351 (반박 검토 7d): 저장된 사례의 옛 가명화 토큰은 그 대응표가 없어 그대로면 위조 토큰으로 거절된다 — 일반 낱말로 바꿔
+    새 대응표로 다시 가명화해 재료를 만들고, 표본 정답 없이 내용 지표를 잰다."""
+    from eval.interview_task.run_eval import registry, run_seed_from_incident
+    from task_spec.llm import Completion, FakeBackend, LLMClient
+    from task_spec.nodes.pseudonymize import InterviewPseudonymizer
+    from task_spec.nodes.pseudonymize.dictionaries import load_dictionaries
+    from task_spec.nodes.pseudonymize.engine import Detectors
+    from task_spec.spec.material_rules import material_problems
+    from tests.interview.test_task import feature_seed_output
+
+    class Recording(FakeBackend):
+        def __init__(self) -> None:
+            super().__init__()
+            self.texts: list[str] = []
+
+        async def complete(self, model, messages, params, *, on_delta=None):  # type: ignore[no-untyped-def,override]
+            self.texts.append("\n".join(m.content for m in messages))
+            return await super().complete(model, messages, params, on_delta=on_delta)
+
+    async def no_sleep(_: float) -> None:
+        return None
+
+    seed_json = feature_seed_output()
+    fake = Recording()
+    fake.push(Completion(seed_json))
+    llm = LLMClient({"opencode": fake}, sleep=no_sleep)
+    prompts = registry(tmp_path, {"interview_feature_seed": 2})
+    detectors = Detectors(
+        load_dictionaries(), use_kiwi=False
+    )  # 빠른 규칙 탐지기 (tests/interview 와 같게)
+    pseudo = InterviewPseudonymizer(detectors, tmp_path / "mappings")
+    base = known_incident()
+    old = base.model_copy(
+        update={
+            "title": "[ORG_7] 주문 중복 사례",
+            "known_incident_cases": [
+                c.model_copy(update={"interview_text": f"[PERSON_7] 담당 — {c.interview_text}"})
+                for c in base.known_incident_cases
+            ],
+        }
+    )
+    from eval.interview_task.run_eval import _neutral
+    from task_spec.schemas import FeatureSeed, PublicIncident
+
+    neutral = PublicIncident.model_validate(_neutral(old.model_dump(mode="json")))
+    r = await run_seed_from_incident("a", neutral, llm=llm, prompts=prompts, pseudo=pseudo)
+    assert r.valid and r.failure == "", r.failure
+    assert fake.texts and "[ORG_7]" not in fake.texts[0] and "[PERSON_7]" not in fake.texts[0]
+    assert r.rule_problems == material_problems(FeatureSeed.model_validate_json(seed_json))
+    assert r.incident is not None and r.incident["incident_id"] == neutral.incident_id

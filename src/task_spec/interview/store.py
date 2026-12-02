@@ -18,10 +18,11 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any, Literal, Protocol
 
-from psycopg import AsyncConnection
+from psycopg import AsyncConnection, OperationalError
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
-from psycopg_pool import AsyncConnectionPool
+from psycopg_pool import AsyncConnectionPool, PoolTimeout
+from pydantic import ValidationError
 
 from task_spec.postings.company import company_id
 from task_spec.postings.search import COMPANY_NOISE
@@ -73,7 +74,7 @@ async def save_in(
     cur = await conn.execute(
         _SAVE_CLEAR_ALL,
         {
-            "state": Jsonb(state.model_dump(mode="json")),
+            "state": Jsonb(stored_state(state)),  # 승인 트랜잭션도 저장 전 검증 (#351 반박 검토 3)
             "bump": 1,
             "id": interview_id,
             "revision": revision,
@@ -178,6 +179,30 @@ class InterviewRepo(Protocol):
     async def close(self) -> None: ...
 
 
+# 저장소에 닿지 못함 (연결 끊김·풀 대기 초과) — 정리 작업은 행마다 기다리지 않고 그 회차를 멈춘다 (#351 반박 검토 6)
+STORE_DOWN: tuple[type[Exception], ...] = (OperationalError, PoolTimeout)
+
+
+class StateNotStorable(RuntimeError):
+    """저장하려는 인터뷰 상태가 다시 읽을 때의 검증을 어긴다 — 코드 결함이다 (모델 출력 오류가 아니다). ValueError 가 아니라서
+    모델 오류 처리(_LLM_ERRORS)·승인의 등록 충돌 처리(except ValueError)에 섞이지 않고 오류 로그로 남는다 (#351 반박 검토 3·15)."""
+
+
+def stored_state(state: InterviewState) -> dict[str, Any]:
+    """저장할 상태 JSON — 저장 전에 다시 읽을 때와 같은 검증을 한다. model_copy(update=)·중첩 모델 대입은 검증하지 않아, 검증을 어긴
+    상태가 커밋된 뒤 다시 읽기(_row)에서 터지면 그 인터뷰의 모든 요청이 500 이 되고 정리 작업도 그 행에서 멈췄다 (#351 H8).
+    여기서 터지면 커밋 전이라 행은 그대로다. 오류 메시지에는 칸 위치만 (상태 글은 가명화본이어도 싣지 않는다)."""
+    try:
+        data = state.model_dump(mode="json")
+        InterviewState.model_validate(data)
+    except ValidationError as exc:
+        where = "; ".join(".".join(map(str, e["loc"])) for e in exc.errors()[:3])
+        raise StateNotStorable(f"인터뷰 상태 검증 실패 — {where}") from None
+    except ValueError as exc:  # 직렬화 실패 (PydanticSerializationError) — 두 번째 반박 검토 4
+        raise StateNotStorable(f"인터뷰 상태 직렬화 실패 — {type(exc).__name__}") from None
+    return data
+
+
 def _row(r: dict[str, Any]) -> InterviewRow:
     return InterviewRow(
         id=r["id"],
@@ -216,7 +241,7 @@ class PgInterviewStore:
         async with self._pool.connection() as conn:
             await conn.execute(
                 "INSERT INTO public.recruiter_interview (id, state) VALUES (%s, %s)",
-                (interview_id, Jsonb(state.model_dump(mode="json"))),
+                (interview_id, Jsonb(stored_state(state))),
             )
         row = await self.get(interview_id)
         assert row is not None
@@ -242,7 +267,7 @@ class PgInterviewStore:
         clear_all_drafts: bool = False,
     ) -> InterviewRow | None:
         params = {
-            "state": Jsonb(state.model_dump(mode="json")),
+            "state": Jsonb(stored_state(state)),
             "steps": list(clear_steps),
             "bump": 1 if (clear_steps or clear_all_drafts) else 0,
             "id": interview_id,
@@ -337,6 +362,9 @@ class MemoryInterviewStore:
     async def create(self, interview_id: str, state: InterviewState) -> InterviewRow:
         if interview_id in self.rows:
             raise ValueError("이미 있는 인터뷰 id")
+        stored_state(
+            state
+        )  # Pg 와 같은 검증 — 메모리 저장소만 쓰는 테스트가 Pg 에서만 터지는 상태를 놓쳤다 (#351 H8)
         row = InterviewRow(interview_id, 1, state.model_copy(deep=True), {}, 0, None, self._now())
         self.rows[interview_id] = row
         self.created[interview_id] = row.updated_at
@@ -364,6 +392,7 @@ class MemoryInterviewStore:
         row = self.rows.get(interview_id)
         if row is None or row.revision != revision:
             return None
+        stored_state(state)  # Pg 와 같은 검증 (#351 H8)
         drafts = (
             {}
             if clear_all_drafts
