@@ -85,6 +85,9 @@ class SpecView:
     )  # r* → 공식 요구 문장 (새로 추가하는 API 인지 — _added_marked_existing)
     # 1단계 자료 제목 — 지원자 README '진행 방식' 의 자료 목록 줄 (render.py). README 검사가 명세 검사와 같은 허용으로 본다
     artifact_titles: tuple[str, ...] = ()
+    # 공개 수용 기준 p* → 그 기준이 확인하는 공개 요구 r* (명세 acceptance_public[].req_ids — 예전 판 명세는 비어 있음). 수용 기준만
+    # refs 에 적은 계약 요소를 그 요구에 잇는다 (fit_covers)
+    ac_reqs: dict[str, tuple[str, ...]] = field(default_factory=dict)
 
     @classmethod
     def from_task(cls, task: TaskItem) -> SpecView:
@@ -108,6 +111,7 @@ class SpecView:
             hidden_faults={h.ac_id: tuple(h.faults) for h in task.acceptance_hidden if h.faults},
             req_texts={r.req_id: r.text for r in task.requirements},
             artifact_titles=tuple(a.title for a in task.artifacts),
+            ac_reqs={a.ac_id: tuple(a.req_ids) for a in task.acceptance_public if a.req_ids},
         )
 
 
@@ -1067,8 +1071,11 @@ def fit_covers(contract: TaskContract, spec: SpecView) -> tuple[TaskContract, li
     2026-11-08 상류 평가: 200 응답 모양으로 만든 엔티티(필드 refs r1·p1)를 covers 에 잇지도 빼지도 않아 재요청 2회 모두 실패.
     refs 는 공개 id 만 허용되므로 잇는다고 숨은 요구가 계약에 들어오지는 않는다.
     #180: 수용 기준 키는 공개 테스트가 대응하는 것이라 covers 에 두지 않는다 — 저장된 알파 계약 207개 중 100개가 p… 키를 썼고(재요청하면
-    되풀이), 예전엔 그 값까지 '연결됨'으로 세어 요소를 수용 기준에만 이어도 통과했다. refs 가 수용 기준뿐인 요소는 어느 요구와 관련인지
-    계약에서 알 수 없어 잇지 않는다 — '연결되지 않은 요소'로 재요청."""
+    되풀이), 예전엔 그 값까지 '연결됨'으로 세어 요소를 수용 기준에만 이어도 통과했다. refs 가 수용 기준뿐인 요소는 명세가 그 기준이
+    확인하는 요구(acceptance_public[].req_ids → spec.ac_reqs)에 잇는다 — 2026-12-01 알파(Java, 인터뷰 재료 seed-dev-02): 공개 테스트로
+    재고를 확인하는 조회 API 가 refs p1 만 적어 재요청 3회 모두 실패했고, 같은 과제를 다시 돌리면 통과했다 (모델 답에 따라 갈림 —
+    계약 프롬프트는 refs 에 r*·p* 를 적게 한다). 명세에 그 대응이 없으면(예전 판) 어느 요구와 관련인지 알 수 없어 잇지 않는다 —
+    '연결되지 않은 요소'로 재요청."""
     req = set(spec.req_ids)
     dropped = [k for k in contract.covers if k not in req and k in spec.public_ac_ids]
     covers = {k: list(v) for k, v in contract.covers.items() if k not in dropped}
@@ -1082,13 +1089,15 @@ def fit_covers(contract: TaskContract, spec: SpecView) -> tuple[TaskContract, li
         if eid in covered:
             continue
         keys = [r for r in refs if r in req]
+        how = "그 요소가 적은 refs 대로"
+        if not keys:
+            keys = list(dict.fromkeys(k for r in refs for k in spec.ac_reqs.get(r, ()) if k in req))
+            how = "그 요소가 적은 공개 수용 기준이 확인하는 요구로"
         if not keys:
             continue
         for k in keys:
             covers.setdefault(k, []).append(eid)
-        notes.append(
-            f"계약 요소 {eid} 를 covers {', '.join(keys)} 에 이음 (그 요소가 적은 refs 대로)"
-        )
+        notes.append(f"계약 요소 {eid} 를 covers {', '.join(keys)} 에 이음 ({how})")
     if not notes:
         return contract, []
     return contract.model_copy(update={"covers": covers}), notes
