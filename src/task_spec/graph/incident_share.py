@@ -22,13 +22,15 @@ from langgraph.graph.state import CompiledStateGraph
 from langgraph.types import Command, interrupt
 from pydantic import ValidationError
 
-from task_spec.schemas import IncidentShareDecision, IncidentShareState
+from task_spec.schemas import IncidentShareDecision, IncidentShareState, PublicIncident
 from task_spec.spec.company_incidents import (
     CompanyIncident,
     CompanyIncidentRepo,
     Detect,
     scan_incident,
 )
+from task_spec.spec.material_rules import content_flags, structure_flags
+from task_spec.starter.templates import select_template
 
 Route = Literal["finalize_share", "reject_share", "__end__"]
 _END: Literal["__end__"] = "__end__"  # langgraph END (str 로만 알려져 있어 타입을 좁힌다)
@@ -42,6 +44,18 @@ def _summarize(exc: ValidationError) -> str:
     return "; ".join(
         f"{'.'.join(map(str, e['loc'])) or 'decision'}: {e['msg']}" for e in exc.errors()
     )[:300]
+
+
+def share_checks(incident: PublicIncident) -> list[str]:
+    """공유 대기 칸 점검 — 개수만 (quote=False). 기능형 재료는 그 직군 템플릿이 시험할 수 있을 때만 재료 칸·구조 점검(#352 M13)을
+    본다 — 쓰지 않는 재료 칸에는 표시를 내지 않는다 (#352 M5). 구조는 원 재료로 본다 (함정 틀은 다시 쓸 때 공고마다 정한다)."""
+    template = select_template(incident.sub)
+    if template is None or template.manifest.template_id not in incident.templates:
+        return content_flags(incident, quote=False, material=False)
+    return [
+        *content_flags(incident, quote=False),
+        *structure_flags(incident.feature, template.manifest, quote=False),
+    ]
 
 
 def incident_share_graph(
@@ -63,7 +77,9 @@ def incident_share_graph(
             "sub": rec.sub,
             "source": str(rec.source.get("kind", "manual")),
             "content_sha256": rec.content_sha256,
-            "flags": [f.text() for f in found],
+            # 개인정보 개수 + 칸 내용 점검 (#351) — 공유하면 같은 회사 다른 공고가 이 사례·재료로 과제를 만든다. 막지 않는다.
+            # 점검 문장도 개수·칸 이름만 (quote=False) — 대기 내용은 체크포인트에 남고 손 등록 사례는 가명화 전이다
+            "flags": [*(f.text() for f in found), *share_checks(rec.incident)],
             "error": state.error,
         }
         while True:

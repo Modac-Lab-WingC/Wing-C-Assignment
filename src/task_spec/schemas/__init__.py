@@ -201,10 +201,18 @@ from task_spec.schemas.interview_generate import (
     InterviewGenerateState,
 )
 from task_spec.schemas.interview_incident import (
+    DesignDraft,
+    FeatureSeedDraftV3,
+    FixDraft,
+    IncidentDraftV5,
     IncidentInterviewInput,
     IncidentInterviewOutput,
+    IncidentInterviewOutputV5,
     InterviewFeatureSeedInput,
     InterviewFeatureSeedInputV2,
+    InterviewFeatureSeedInputV3,
+    InterviewInterfaceInput,
+    InterviewInterfaceOutput,
 )
 from task_spec.schemas.judge_overlap import JudgeOverlapInput, JudgeOverlapOutput, OverlapVerdict
 from task_spec.schemas.material_analysis import AnalyzeMaterialInput, MaterialAnalysis
@@ -465,6 +473,14 @@ __all__ = [
     "AnswerValidationRecord",
     "InterviewFeatureSeedInput",
     "InterviewFeatureSeedInputV2",
+    "InterviewInterfaceInput",
+    "InterviewInterfaceOutput",
+    "DesignDraft",
+    "FeatureSeedDraftV3",
+    "FixDraft",
+    "IncidentDraftV5",
+    "IncidentInterviewOutputV5",
+    "InterviewFeatureSeedInputV3",
     "TargetedAnswerDraftInput",
     "TargetedAnswerDraftOutput",
     "DraftTaskOutput",

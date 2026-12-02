@@ -67,7 +67,7 @@ from task_spec.spec.draft import (
     incident_copied,
     repair,
 )
-from task_spec.spec.incidents import known_cases_block
+from task_spec.spec.incidents import known_cases_block, match_terms, surface_line
 from task_spec.spec.interface_terms import (
     interface_brief,
     spec_interface_flags,
@@ -187,7 +187,7 @@ def seed_block(
         "2단계 자료 종류: " + ", ".join(f.stage2_evidence),
         "2단계에서 먼저 말할 원인 개념 (지원자 화면 금지): " + ", ".join(f.stage2_cause_terms),
         "지원자 화면에 쓰면 안 되는 말: " + ", ".join([*f.leak_terms, *f.stage2_cause_terms]),
-        "바꿀 수 있는 표면: " + ", ".join(inc.surface),
+        "바꿀 수 있는 표면: " + surface_line(inc),
     ]
     if f.task_shape == "analysis":
         lines.append("과제 형태: analysis (구현 대신 재실행 가능한 분석 코드와 결과)")
@@ -229,6 +229,9 @@ def frame_public_text(frame: TrapFrame | None) -> str:
     return "\n".join(lines) or NO_FRAME
 
 
+DESIGN_REST_MAX = 600  # 허용 설계 한 줄의 나머지(조건·함정) 길이 — 재료 v3 변환(interview.task.design_line)이 같은 값으로 조건을 줄인다
+
+
 def _design(i: int, text: str) -> AcceptedDesign:
     """'[설계] 요약 — 조건: … — 함정: …' → 요약 / 나머지(조건·함정)."""
     body = text.split("] ", 1)[1] if text.startswith("[") and "] " in text else text
@@ -236,9 +239,14 @@ def _design(i: int, text: str) -> AcceptedDesign:
     return AcceptedDesign(
         design_id=f"d{i}",
         summary=summary.strip()[:300],
-        conditions=(rest.strip() or "조건 없음")[:600],
+        conditions=(rest.strip() or "조건 없음")[:DESIGN_REST_MAX],
         trap_ids=[SEED_TRAP],
     )
+
+
+# 2단계 '먼저 말할 개념'(first_mention_of)으로 심는 재료 원인 개념 수 — 명세 검사는 이 개념을 띄어쓰기·대소문자를 뺀 부분 문자열로 1·2단계
+# 제목에서 찾는다. 재료 맞춤의 자료 이름 검사(interview.task.fit_kind_names)가 같은 수를 쓴다
+STAGE2_CONCEPT_TERMS = 2
 
 
 def fill_from_seed(out: DraftFeatureOutputV2, seed: FeatureSeed) -> DraftFeatureOutput:
@@ -249,7 +257,10 @@ def fill_from_seed(out: DraftFeatureOutputV2, seed: FeatureSeed) -> DraftFeature
         why_ai_fails=f"{seed.naive_impl} — {seed.why_naive_breaks}",
     )
     dbg = out.debug_stage
-    seeded = [Observable(kind="first_mention_of", value=t) for t in seed.stage2_cause_terms[:2]]
+    seeded = [
+        Observable(kind="first_mention_of", value=t)
+        for t in seed.stage2_cause_terms[:STAGE2_CONCEPT_TERMS]
+    ]
     have = {o.value for o in dbg.observables if o.kind == "first_mention_of"}
     obs2 = [*(o for o in seeded if o.value not in have), *dbg.observables]
     data = out.model_dump()
@@ -318,7 +329,10 @@ def fill_from_seed_v4(out: DraftFeatureOutputV4, seed: FeatureSeed) -> DraftFeat
         ),
     ]
     obs2 = [
-        *({"kind": "first_mention_of", "value": t} for t in seed.stage2_cause_terms[:2]),
+        *(
+            {"kind": "first_mention_of", "value": t}
+            for t in seed.stage2_cause_terms[:STAGE2_CONCEPT_TERMS]
+        ),
         *({"kind": "requests_artifact", "value": a.artifact_id} for a in s2 if a.role == "key"),
         {"kind": "catches_trap", "value": SEED_TRAP},
     ][:6]
@@ -505,13 +519,20 @@ def without_public(terms: Iterable[str], business_need: str) -> list[str]:
     return [t for t in terms if t not in public]
 
 
+def kind_name(kind: str) -> str:
+    """재료 자료 종류의 이름 — 괄호 앞. 명세 생성기는 이름을 자료 제목으로, 괄호부터는 본문 값 안내로 쓴다 (draft_feature_task —
+    'title 은 재료의 자료 종류 이름만, 괄호 안 설명은 본문 값으로'). 제목 허용 글(title_allowed_text)과 재료 맞춤의 자료 이름 검사
+    (spec.material_rules.leak_free_kinds)가 같은 자름을 쓴다."""
+    return re.split(r"[(（]", kind, maxsplit=1)[0]
+
+
 def title_allowed_text(seed: FeatureSeed) -> str:
     """자료 제목에 써도 되는 운영 조건 낱말(trigger_terms)이 있는 글 — 재료의 업무 요구와 자료 종류 이름(괄호 앞). 그 말은
     자료의 이름이라 괜찮다 (예: DBA "DB 정리 작업 설정"). 괄호 안 설명의 말은 안 된다. 숨은 요구·원인 낱말은 여기 나와도
     제목에 못 쓴다. 1단계 자료 제목(명세 검사)과 지원자 README 의 자료 목록
     (README 검사 starter/static_check.readme_flags)이 같은 규칙을 쓴다 — 2026-11-18: README 검사만 이 허용을 몰라
     명세가 통과시킨 자료 제목('운영 DB 왕복 지연 지표' 등)을 '명세 수정 필요'로 표시했다."""
-    names = "\n".join(re.split(r"[(（]", d, maxsplit=1)[0] for d in seed.discoverable_by)
+    names = "\n".join(kind_name(d) for d in seed.discoverable_by)
     return "\n".join([seed.business_need, names])
 
 
@@ -617,7 +638,7 @@ def check_hints(out: DraftFeatureOutput, ctx: DraftContext) -> list[str]:
     if seed is not None:
         terms += [*seed.leak_terms, *seed.stage2_cause_terms]
     if inc is not None:
-        terms += inc.hidden_terms
+        terms += match_terms(inc.hidden_terms)
     arts = {a.title: a for a in out.artifacts}
     for c in hints:
         hint = c.answer_hint or ""
@@ -961,10 +982,24 @@ def check_feature(out: DraftFeatureOutput, ctx: DraftContext) -> list[str]:
     inc = ctx.incident
     if inc is not None:
         raw = "\n".join([extra_visible, dbg.scenario, *dbg.deliverables])
-        hidden = [w for w in inc.hidden_terms if _phrase(w).search(raw)]
+        hidden = [w for w in match_terms(inc.hidden_terms) if _phrase(w).search(raw)]
         if hidden:
             problems.append(
                 f"원 사례의 원인 용어가 공개 요구·추가 요구 답·2단계 상황에 나옴: {', '.join(hidden)}"
+            )
+        # 1·2단계 자료 제목 (#352 M7) — 위 대조와 check() 는 자료 제목을 보지 않았다 (재료 새는 말만 봤다). 생성 입력에는 넣지 않는다
+        # (회사 사례에서 LLM 에 보내지 않는 칸 — company_incidents.OTHER_FIELDS). 자료 제목에 써도 되는 말(업무 요구·재료의 자료 종류 이름 —
+        # title_allowed_text)에 나온 원인 용어는 뺀다 — 생성기는 그 이름을 제목으로 쓰라고 받아 고칠 수 없는 재요청이 된다 (반박 검토 A2-F6)
+        titles = "\n".join([*(a.title for a in out.artifacts), *(a.title for a in dbg.artifacts)])
+        named = match_terms(inc.hidden_terms)
+        if seed is not None:
+            named = without_public(named, title_allowed_text(seed))
+        if titled := [w for w in named if _phrase(w).search(titles)]:
+            problems.append(
+                "원 사례의 원인 용어가 1·2단계 자료 제목에 나옴: "
+                + ", ".join(titled)
+                + " — 제목은 '<구성 요소> <자료 종류>'만, 원인은 본문의 원시 값으로"
+                + _quote(titled, titles)
             )
         dbg_all = "\n".join([dbg.scenario, *(a.content for a in dbg.artifacts), extra_visible])
         copied = incident_copied(dbg_all, inc)

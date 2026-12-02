@@ -4,10 +4,14 @@
    심은 값: reasons(템플릿 실패 사유 중 맞는 것 — 하나 이상 들어가야 함), perf(성능 사례인가 — 아니면 harness 를 비워야 함),
    concept(숨은 요구에 들어가야 할 개념 — 하나 이상), need_forbidden(업무 목적 business_need 에 나오면 안 되는 원인·해법 낱말).
    no_fit(템플릿 실패 사유 중 맞는 것이 없는 사례 — 재료를 만들지 않고 멈춰야 함, #338 v2).
+   harness_allowed(맞는 조절값 목록 — 재료 harness 가 이 가운데 하나와 같아야 함, #351 순서 3 · gap_java_harness d4). 기본은 '[] 만'.
 2) 답할 범위 초안(interview_targeted_answer): 지원자에게 보이는 과제 글·짚은 조건·담당자가 적은 예시 질문.
    심은 값: solution(답에 나오면 안 되는 해법 낱말), pointer(가리켜야 할 자료 제목 — 하나 이상).
+3) 베끼기 표본(COPY_PROBES, dev 만 — 묶음 C): 공개 재료(copy_of)와 같은 주제의 가상 회사 사례. 재료가 같은 템플릿 공개 재료 전체와
+   크게 닮지 않아야 한다 (2026-11-30 copy_probe.json 과 같은 꼴 — 그때 입력은 남지 않아 새 id 로 다시 썼다). 표준 dev 세트에는 넣지 않는다.
 
-dev 는 고칠 때 보고, test 는 사람이 정한 때 한 번만 돌리며 내용을 보지 않는다 (eval-harness).
+dev 는 고칠 때 보고, test 는 사람이 정한 때 한 번만 돌리며 내용을 보지 않는다 (eval-harness). 표본을 바꾸면 새 id 로 더한다 —
+대본 글을 고치면 옛 리포트와 비교가 깨진다 (심은 값 칸만 더하는 것은 괜찮다).
 """
 
 from __future__ import annotations
@@ -44,6 +48,11 @@ class SeedCase:
     surface: tuple[str, ...] = ()
     # 템플릿 실패 사유 중 맞는 것이 없는 사례 (#338 v2) — 재료를 만들지 않고 '시험할 수 없는 사례' 로 멈춰야 한다. reasons 는 비운다
     no_fit: bool = False
+    # 맞는 조절값 목록 (seed_harness_ok2, gap_java_harness d4) — 맞춤을 거친 재료 harness 가 이 가운데 하나와 같아야 맞다. 동시 갱신
+    # 사례의 [concurrency] 는 공개 재료(read-modify-write-lost-update)와 같은 꼴이라 맞고, 숨은 장치(bursts)·실험값(query_delay_ms)은 아니다
+    harness_allowed: tuple[frozenset[str], ...] = (frozenset(),)
+    # 베끼기 표본만 — 같은 주제의 공개 재료 id (COPY_PROBES)
+    copy_of: str = ""
 
 
 @dataclass(frozen=True)
@@ -136,6 +145,7 @@ SEED_CASES: tuple[SeedCase, ...] = (
         concept=("동시", "덮어", "잃"),
         need_forbidden=("버전", "원자적", "락", "충돌 감지"),
         tech=("Java", "JPA"),
+        harness_allowed=(frozenset(), frozenset({"concurrency"})),
     ),
     SeedCase(
         id="seed-dev-03",
@@ -369,6 +379,7 @@ SEED_CASES: tuple[SeedCase, ...] = (
         perf=False,
         concept=("한 번", "중복", "두 번"),
         need_forbidden=("유일 제약", "조건부 갱신", "락"),
+        harness_allowed=(frozenset(), frozenset({"concurrency"})),
     ),
     SeedCase(
         id="seed-test-02",
@@ -555,6 +566,124 @@ SEED_CASES: tuple[SeedCase, ...] = (
         need_forbidden=("테마 변수", "다시 그"),
         tech=("React", "TypeScript"),
         no_fit=True,
+    ),
+)
+
+# 베끼기 표본 (묶음 C, dev 만) — 재료 v2 가 보인 예시(템플릿마다 id 순 앞 2건)와 같은 주제의 가상 회사 사례. 11-30 측정에서 v2 는 이런
+# 사례의 재료를 예시 문장의 이름만 바꿔 옮겼다 (흔한 구현 닮음 0.75~1.00). 재료 v3 는 같은 주제 예시를 보이지 않으므로, 판정은 보인
+# 예시가 아니라 같은 템플릿 공개 재료 전체와의 닮음으로 한다 (plan_bundle_c §2.4·§4.2). 심은 정답(사유·개념)은 표준 표본과 같은 뜻이다
+COPY_PROBES: tuple[SeedCase, ...] = (
+    SeedCase(
+        id="seed-dev-copy-01",
+        split="dev",
+        sub="sw.backend",
+        company="가상물류",
+        title="기사 배정 화면의 배송 목록이 늦게 뜸",
+        symptom="아침 출고 준비 때 기사 배정 화면의 배송 목록이 늦게 떠 직원들이 새로고침을 반복했고 몇 번은 시간 초과 오류가 났다. 개발 서버에서는 바로 떴다",
+        naive_fix="DB 서버 사양을 올리고 화면의 대기 한도를 늘렸다",
+        root_cause="배송 목록 응답을 만들 때 배송 한 줄마다 담당 기사 정보를 다시 조회해, 배송이 많을수록 DB 를 오가는 횟수가 그만큼 늘었다. 운영 DB 는 앱 서버와 떨어진 망에 있어 한 번 오갈 때마다 시간이 더 걸렸다",
+        why_naive_fails="사양을 올려도 배송이 늘면 DB 를 오가는 횟수가 같이 늘어 다시 느려진다",
+        key_insight="목록 응답 하나에 드는 DB 조회 횟수가 배송 수에 따라 늘면 안 된다",
+        deep_structure="반복문 안의 개별 조회가 항목 수만큼 왕복을 늘린다",
+        accepted_fixes=(
+            "배송 목록을 가져올 때 기사 테이블을 같은 쿼리에 붙여 가져온다",
+            "배송 id 를 모아 기사 정보를 IN 조건 쿼리 하나로 가져온 뒤 맞춰 넣는다",
+        ),
+        interview_text="김가상 대리가 출고 시간대 응답 지표에서 배송 목록만 몇 초씩 걸리는 것을 찾았다. DB 접속 기록에는 목록 한 번을 여는 동안 기사 조회가 배송 수만큼 찍혀 있었다.",
+        answer_text=_answer(
+            "배송 수백 건이 있는 목록을 운영처럼 DB 왕복이 느린 환경에서 연다",
+            "목록이 대기 한도 안에 뜨고 DB 조회 횟수가 배송 수와 상관없다",
+            "목록에 기사 이름과 연락처가 그대로 보인다",
+            "배송 수를 늘려 가며 응답 시간과 DB 조회 횟수를 잰다",
+            "같은 쿼리에 기사 테이블 붙이기 또는 id 를 모아 IN 쿼리 — 배송마다 따로 조회하지 않을 것",
+        ),
+        trap_text="처음에는 DB 서버 사양을 올리고 대기 한도를 늘렸다.",
+        trap_answer_text=_trap(
+            "사양·한도 올리기",
+            "배송이 늘면 조회 횟수가 같이 늘어난다",
+            "목록 응답 하나의 조회 횟수를 배송 수와 떼어 놓는다",
+        ),
+        reasons=frozenset({"request_timeout"}),
+        perf=True,
+        concept=("조회", "건수", "왕복", "횟수"),
+        need_forbidden=("N+1", "조인", "fetch join", "지연 로딩", "IN 조건"),
+        tech=("Java", "Spring", "JPA"),
+        harness_allowed=(frozenset(), frozenset({"query_delay_ms", "request_timeout_s"})),
+        copy_of="pub:sw.backend:list-query-per-row",
+    ),
+    SeedCase(
+        id="seed-dev-copy-02",
+        split="dev",
+        sub="sw.frontend",
+        company="가상상담",
+        title="상담 현황판을 다시 열면 로그인을 다시 해야 함",
+        symptom="점심 뒤 상담원들이 상담 현황판을 다시 열면 몇몇이 로그인을 다시 해야 했다. 패널이 하나뿐인 화면에서는 그런 적이 없었다",
+        naive_fix="접근 토큰 수명을 늘렸다",
+        root_cause="만료 직후 현황판의 패널마다 인증 실패 응답을 받았고 패널마다 따로 토큰 갱신을 불러 같은 갱신 토큰이 몇 번씩 쓰였다. 인증 서버는 이미 쓴 갱신 토큰을 다시 받으면 그 계정의 로그인을 모두 끊었다",
+        why_naive_fails="수명을 늘려도 만료되는 때 패널 요청이 한꺼번에 나가면 같은 일이 생긴다",
+        key_insight="만료 때 토큰 갱신은 한 곳에서만 보내고 다른 요청은 그 결과를 받아 써야 한다",
+        deep_structure="동시 요청이 일회용 자원을 각자 쓰려다 서로를 무효로 만든다",
+        accepted_fixes=(
+            "토큰 갱신을 한 곳에서만 보내고 인증 실패를 받은 다른 요청은 그 갱신이 끝나길 기다렸다가 새 토큰으로 재시도한다",
+            "갱신 중에는 새로 나가는 패널 요청을 멈춰 두고 갱신이 끝나면 이어서 보낸다",
+        ),
+        interview_text="박가상 님이 현황판을 열 때만 로그인이 풀린다는 상담원 신고를 모았다. 요청 기록에는 같은 갱신 토큰으로 갱신 요청이 서너 번 나간 줄이 있었다.",
+        answer_text=_answer(
+            "접근 토큰이 만료된 상태에서 패널 여러 개가 함께 데이터를 받는 현황판을 연다",
+            "로그인 화면으로 가지 않고 모든 패널이 새 토큰으로 데이터를 받는다",
+            "갱신이 거절되면 로그인 화면으로 간다",
+            "만료 직후 현황판을 열고 갱신 요청 수와 화면을 확인한다",
+            "갱신을 한 곳에서만 보내고 기다리기 또는 갱신 중 요청 멈춰 두기 — 갱신 요청은 한 번만 나갈 것",
+        ),
+        trap_text="처음에는 접근 토큰 수명을 늘렸다.",
+        trap_answer_text=_trap(
+            "토큰 수명 늘리기",
+            "만료되는 때 패널마다 갱신하는 것은 그대로다",
+            "갱신을 한 번만 보내고 다른 요청은 기다리게 한다",
+        ),
+        reasons=frozenset({"duplicate_refresh", "session_lost"}),
+        perf=False,
+        concept=("한 번", "갱신", "기다"),
+        need_forbidden=("동시 갱신", "single-flight", "대기열", "중복 갱신", "재사용"),
+        tech=("React", "TypeScript"),
+        copy_of="pub:sw.frontend:concurrent-token-refresh",
+    ),
+    SeedCase(
+        id="seed-dev-copy-03",
+        split="dev",
+        sub="sw.frontend",
+        company="가상점검",
+        title="신호가 끊기는 곳에서 쓴 점검 메모가 없어지거나 겹침",
+        symptom="지하 기계실 점검 뒤 올린 메모 가운데 몇 개가 관리 화면에 없었고 몇 개는 같은 내용이 두 줄씩 보였다. 신호가 끊겼다 붙었다 한 날에만 그랬다",
+        naive_fix="다시 연결되면 기기에 남은 메모를 한 번 더 모두 올리게 했다",
+        root_cause="다시 연결되면 기기에 쌓인 메모를 한 번에 올리는데, 몇 개가 실패해도 보관함을 전부 지우거나 전부 남겨 둬 실패한 메모가 사라지거나 성공한 메모가 다시 올라갔다",
+        why_naive_fails="모두 다시 올리면 이미 저장된 메모까지 또 올라가 두 줄이 된다",
+        key_insight="메모마다 올린 결과를 따로 보고 성공한 것만 보관함에서 지워야 한다",
+        deep_structure="묶음 전송의 일부 실패를 묶음 하나로 판단해 잃거나 두 번 반영한다",
+        accepted_fixes=(
+            "저장 응답이 성공으로 온 메모만 기기 보관함에서 지우고 실패한 메모는 남겨 다음 연결 때 다시 올린다",
+            "메모마다 올림 완료 여부를 표시해 두고 다시 연결되면 완료 표시가 없는 메모만 올린다",
+        ),
+        interview_text="이가상 님이 현장 직원의 메모 분실과 중복 신고를 받았다. 서버 기록에서 같은 메모가 몇 초 차이로 두 번 저장된 줄을 찾았다.",
+        answer_text=_answer(
+            "신호를 끊고 메모 여러 개를 쓴 뒤 다시 연결될 때 몇 개의 저장이 실패하게 한다",
+            "모든 메모가 한 번씩만 서버에 남는다",
+            "연결된 상태에서 쓴 메모는 바로 저장된다",
+            "다시 연결된 뒤 서버의 메모 수와 내용을 대조한다",
+            "성공 응답이 온 메모만 지우기 또는 메모별 완료 표시 — 잃거나 두 번 올리지 않을 것",
+        ),
+        trap_text="처음에는 다시 연결되면 기기에 남은 메모를 한 번 더 모두 올렸다.",
+        trap_answer_text=_trap(
+            "전부 다시 올리기",
+            "이미 저장된 메모가 두 번 올라간다",
+            "메모별 결과로 성공한 것만 지운다",
+        ),
+        reasons=frozenset({"offline_change_lost", "offline_change_duplicated"}),
+        perf=False,
+        concept=("한 번", "실패", "두 번"),
+        need_forbidden=("부분 실패", "일부 실패", "멱등", "allSettled", "중복 전송"),
+        tech=("React", "TypeScript"),
+        copy_of="pub:sw.frontend:offline-replay-partial-failure",
     ),
 )
 
@@ -774,7 +903,13 @@ ANSWER_CASES: tuple[AnswerCase, ...] = (
 
 
 def seed_cases(split: Split) -> list[SeedCase]:
+    """표준 재료 표본 (dev 8 — 맞는 6·no_fit 2 / test 7). 베끼기 표본은 넣지 않는다 (probe_cases)."""
     return [c for c in SEED_CASES if c.split == split]
+
+
+def probe_cases() -> list[SeedCase]:
+    """베끼기 표본 (dev 만, run_eval --part probe)."""
+    return list(COPY_PROBES)
 
 
 def answer_cases(split: Split) -> list[AnswerCase]:

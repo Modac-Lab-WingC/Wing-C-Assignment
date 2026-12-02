@@ -1,0 +1,445 @@
+{
+ "split": "test",
+ "versions": {
+  "interview_incident_extended": 5,
+  "interview_answer": 4,
+  "interview_answer_check": 2
+ },
+ "model": "opencode:qwen3.8-flash",
+ "meta": {
+  "versions": {
+   "interview_incident_extended": 5,
+   "interview_answer": 4,
+   "interview_answer_check": 2
+  },
+  "pins": {
+   "interview_incident_extended": 5
+  },
+  "prompts": {
+   "interview_incident_extended": {
+    "version": 5,
+    "model": "opencode:qwen3.8-flash",
+    "eval": "pending",
+    "sha256": "259782a348ff",
+    "prompt_sha256": "fddb1314722e"
+   },
+   "interview_answer": {
+    "version": 4,
+    "model": "opencode:qwen3.8-flash",
+    "eval": "pending",
+    "sha256": "9ae193863a25",
+    "prompt_sha256": "79f98e7d434e"
+   },
+   "interview_answer_check": {
+    "version": 2,
+    "model": "opencode:qwen3.8-flash",
+    "eval": "pending",
+    "sha256": "a152374dc5b7",
+    "prompt_sha256": "23140b911c19"
+   }
+  },
+  "prompts_used": [
+   "interview_answer@4",
+   "interview_answer_check@2",
+   "interview_incident_extended@5"
+  ],
+  "cleanup": {
+   "on": true,
+   "calls": 9
+  },
+  "git": {
+   "head": "413b95dbb70fcaf852b75aabbfc5a07b8f1d3859",
+   "dirty": true,
+   "changed": 52,
+   "changed_paths": [
+    "docs/share/task-generation-overview.md",
+    "docs/share/wing-build-approval-not-a-trap.md",
+    "docs/share/wing-company-incident-spec.md",
+    "docs/share/wing-interview-content-checks.md",
+    "docs/share/wing-recruiter-interview-spec.md",
+    "docs/share/wing-run-screen-spec.md",
+    "eval/interview/reports/2026-12-01_dev_incident_extended4-answer4-answer_check2.json",
+    "eval/interview/reports/2026-12-01_dev_incident_extended4-answer4-answer_check2.md",
+    "eval/interview/reports/2026-12-01_dev_incident_extended4-answer4-answer_check2_run2.json",
+    "eval/interview/reports/2026-12-01_dev_incident_extended4-answer4-answer_check2_run2.md",
+    "eval/interview/reports/2026-12-01_dev_incident_extended5-answer4-answer_check2.json",
+    "eval/interview/reports/2026-12-01_dev_incident_extended5-answer4-answer_check2.md",
+    "eval/interview/reports/2026-12-01_dev_incident_extended5-answer4-answer_check2_run2.json",
+    "eval/interview/reports/2026-12-01_dev_incident_extended5-answer4-answer_check2_run2.md",
+    "eval/interview/reports/2026-12-01_dev_incident_extended5-answer4-answer_check2_run3.json",
+    "eval/interview/reports/2026-12-01_dev_incident_extended5-answer4-answer_check2_run3.md",
+    "eval/interview/reports/2026-12-01_dev_incident_extended5-answer4-answer_check2_run4.json",
+    "eval/interview/reports/2026-12-01_dev_incident_extended5-answer4-answer_check2_run4.md",
+    "eval/interview/reports/2026-12-01_dev_incident_extended6-answer4-answer_check2.json",
+    "eval/interview/reports/2026-12-01_dev_incident_extended6-answer4-answer_check2.md"
+   ]
+  },
+  "criteria_sha256": {
+   "incident": "7c29f652ab2d"
+  }
+ },
+ "summary": {
+  "samples": 5,
+  "completion": 0.6,
+  "reasks": 2,
+  "leading": 0,
+  "unavailable_ratio": 0.211,
+  "targeted": 0.938,
+  "incident_turns_mean": 3.2,
+  "clarify_rounds": 1,
+  "trap_returns": 1,
+  "step_seconds_mean": 22.0,
+  "step_seconds_p90": 68.3,
+  "tokens": {
+   "in": 121594,
+   "out": 72173,
+   "reasoning": 47361
+  },
+  "cost_usd": 0.0522,
+  "cost_per_incident": 0.0104,
+  "incident_samples": 5,
+  "incident_missing": 0,
+  "incident_rule_clean": 0.8,
+  "incident_fix_tagged": 1.0,
+  "fix_trap_cases": 1.0,
+  "alt_reflected": 1.0,
+  "cleanup_ok": 1.0,
+  "naive_raw": 0,
+  "incident_symptom_condition": 0,
+  "symptom_leading": 0,
+  "surface_arrow": 1.0,
+  "incident_cjk": 0,
+  "trap_cases": 4,
+  "cleanup_calls": 9,
+  "source_literals_filled": 5,
+  "hypotheses_filled": 0,
+  "criteria": {
+   "completion": {
+    "rule": ">= 0.8",
+    "pass": false
+   },
+   "reasks": {
+    "rule": "<= 1",
+    "pass": false
+   },
+   "unavailable_ratio": {
+    "rule": "<= 0.2",
+    "pass": false
+   },
+   "incident_missing": {
+    "rule": "<= 0",
+    "pass": true
+   },
+   "incident_fix_tagged": {
+    "rule": ">= 0.9",
+    "pass": true
+   },
+   "fix_trap_cases": {
+    "rule": ">= 0.75",
+    "pass": true
+   },
+   "alt_reflected": {
+    "rule": ">= 0.8",
+    "pass": true
+   },
+   "cleanup_ok": {
+    "rule": ">= 0.8",
+    "pass": true
+   },
+   "naive_raw": {
+    "rule": "<= 0",
+    "pass": true
+   },
+   "incident_symptom_condition": {
+    "rule": "<= 0",
+    "pass": true
+   },
+   "symptom_leading": {
+    "rule": "<= 0",
+    "pass": true
+   },
+   "incident_rule_clean": {
+    "rule": ">= 0.8",
+    "pass": true
+   },
+   "surface_arrow": {
+    "rule": ">= 0.8",
+    "pass": true
+   },
+   "incident_cjk": {
+    "rule": "<= 0",
+    "pass": true
+   }
+  },
+  "passed": false
+ },
+ "results": [
+  {
+   "id": "test-01-stock-lost-update",
+   "tags": [],
+   "completed": true,
+   "end_stage": "competencies",
+   "incident_turns": 5,
+   "targeted": [
+    true,
+    true,
+    true,
+    true,
+    true
+   ],
+   "llm_steps": 8,
+   "unavailable": 0,
+   "clarify_rounds": 0,
+   "trap_returns": 1,
+   "validation_passed": true,
+   "step_seconds": [
+    5.6,
+    4.7,
+    12.3,
+    18.6,
+    15.4,
+    19.5,
+    16.7,
+    96.1
+   ],
+   "tokens": {
+    "in": 32836,
+    "out": 20590,
+    "reasoning": 13592
+   },
+   "cost_usd": 0.014603000000000001,
+   "prompts_used": [
+    "interview_answer@4",
+    "interview_answer_check@2",
+    "interview_incident_extended@5"
+   ],
+   "fixes": 2,
+   "fixes_tagged": 2,
+   "fixes_trap": 1,
+   "symptom_condition": false,
+   "surface": 3,
+   "surface_arrow": 3,
+   "source_literals": 2,
+   "hypotheses": 0,
+   "trap_attempted": true,
+   "naive_raw": false,
+   "alt_reflected": true,
+   "cleanup_on": true,
+   "cleanup": [
+    true
+   ]
+  },
+  {
+   "id": "test-02-token-refresh",
+   "tags": [
+    "고정 질문",
+    "이름",
+    "연락처",
+    "모름"
+   ],
+   "completed": false,
+   "end_stage": "success_interview",
+   "incident_turns": 3,
+   "targeted": [
+    true,
+    true,
+    true
+   ],
+   "llm_steps": 9,
+   "unavailable": 3,
+   "clarify_rounds": 1,
+   "trap_returns": 0,
+   "validation_passed": null,
+   "step_seconds": [
+    7.4,
+    11.3,
+    12.4,
+    7.9,
+    17.7,
+    94.8
+   ],
+   "tokens": {
+    "in": 25704,
+    "out": 16637,
+    "reasoning": 11088
+   },
+   "cost_usd": 0.011675,
+   "prompts_used": [
+    "interview_answer@4",
+    "interview_answer_check@2",
+    "interview_incident_extended@5"
+   ],
+   "fixes": 2,
+   "fixes_tagged": 2,
+   "fixes_trap": 1,
+   "symptom_condition": false,
+   "surface": 2,
+   "surface_arrow": 2,
+   "source_literals": 4,
+   "hypotheses": 0,
+   "trap_attempted": true,
+   "naive_raw": false,
+   "alt_reflected": true,
+   "cleanup_on": true,
+   "cleanup": [
+    true
+   ]
+  },
+  {
+   "id": "test-03-timezone-boundary",
+   "tags": [],
+   "completed": true,
+   "end_stage": "competencies",
+   "incident_turns": 3,
+   "targeted": [
+    true,
+    false,
+    true
+   ],
+   "llm_steps": 6,
+   "unavailable": 0,
+   "clarify_rounds": 0,
+   "trap_returns": 0,
+   "validation_passed": true,
+   "step_seconds": [
+    5.0,
+    9.4,
+    6.1,
+    13.9,
+    30.6,
+    79.2
+   ],
+   "tokens": {
+    "in": 25964,
+    "out": 15179,
+    "reasoning": 9283
+   },
+   "cost_usd": 0.011029,
+   "prompts_used": [
+    "interview_answer@4",
+    "interview_answer_check@2",
+    "interview_incident_extended@5"
+   ],
+   "fixes": 3,
+   "fixes_tagged": 3,
+   "fixes_trap": 1,
+   "symptom_condition": false,
+   "surface": 4,
+   "surface_arrow": 4,
+   "source_literals": 1,
+   "hypotheses": 0,
+   "trap_attempted": true,
+   "naive_raw": false,
+   "alt_reflected": true,
+   "cleanup_on": true,
+   "cleanup": [
+    true
+   ]
+  },
+  {
+   "id": "test-04-pool-exhaustion",
+   "tags": [
+    "처음 대응 모름"
+   ],
+   "completed": true,
+   "end_stage": "competencies",
+   "incident_turns": 3,
+   "targeted": [
+    true,
+    true,
+    true
+   ],
+   "llm_steps": 8,
+   "unavailable": 2,
+   "clarify_rounds": 0,
+   "trap_returns": 0,
+   "validation_passed": true,
+   "step_seconds": [
+    9.7,
+    7.5,
+    6.0,
+    14.7,
+    25.4,
+    68.3
+   ],
+   "tokens": {
+    "in": 24856,
+    "out": 14968,
+    "reasoning": 10059
+   },
+   "cost_usd": 0.010762,
+   "prompts_used": [
+    "interview_answer@4",
+    "interview_answer_check@2",
+    "interview_incident_extended@5"
+   ],
+   "fixes": 3,
+   "fixes_tagged": 3,
+   "fixes_trap": 1,
+   "symptom_condition": false,
+   "surface": 2,
+   "surface_arrow": 2,
+   "source_literals": 1,
+   "hypotheses": 0,
+   "trap_attempted": false,
+   "naive_raw": null,
+   "alt_reflected": true,
+   "cleanup_on": true,
+   "cleanup": [
+    true,
+    true,
+    true
+   ]
+  },
+  {
+   "id": "test-05-pagination-drift",
+   "tags": [
+    "고정 질문"
+   ],
+   "completed": false,
+   "end_stage": "success_interview",
+   "incident_turns": 2,
+   "targeted": [
+    true,
+    true
+   ],
+   "llm_steps": 7,
+   "unavailable": 3,
+   "clarify_rounds": 0,
+   "trap_returns": 0,
+   "validation_passed": null,
+   "step_seconds": [
+    5.4,
+    6.0,
+    8.6,
+    23.3
+   ],
+   "tokens": {
+    "in": 12234,
+    "out": 4799,
+    "reasoning": 3339
+   },
+   "cost_usd": 0.00409,
+   "prompts_used": [
+    "interview_incident_extended@5"
+   ],
+   "fixes": 1,
+   "fixes_tagged": 1,
+   "fixes_trap": 1,
+   "symptom_condition": false,
+   "surface": 3,
+   "surface_arrow": 3,
+   "source_literals": 1,
+   "hypotheses": 0,
+   "trap_attempted": true,
+   "naive_raw": false,
+   "alt_reflected": null,
+   "cleanup_on": true,
+   "cleanup": [
+    true,
+    true,
+    true
+   ]
+  }
+ ]
+}

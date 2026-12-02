@@ -35,7 +35,7 @@ from task_spec.schemas import PublicIncident, TaskItem
 from task_spec.schemas.build_record import BuildFailure, BuildTrace
 from task_spec.schemas.package import PackageHeader
 from task_spec.spec.company_incidents import CompanyIncidentReader, is_company_incident
-from task_spec.spec.incidents import incident_by_id, load_incidents, load_interfaces
+from task_spec.spec.incidents import incident_by_id, load_incidents, load_interfaces, match_terms
 from task_spec.starter.artifacts import summaries
 from task_spec.starter.contract import SpecView
 from task_spec.starter.hand_refs import load_references
@@ -49,6 +49,7 @@ from task_spec.starter.images import (
 )
 from task_spec.starter.layers import Podman
 from task_spec.starter.loader import ImageRef, PackageInputs, register_packages
+from task_spec.starter.material_fit import no_interface_flags
 from task_spec.starter.material_guide import guide_problems, load_guides
 from task_spec.starter.render import render_readme, thin_readme
 from task_spec.starter.repair import CONTRACT_SUSPECT, MATERIAL_VERDICT, REBUILD_HINT, STARTER
@@ -204,7 +205,13 @@ class RealSteps:
         if framed is not None:
             # 함정 틀 (#318 D1) — 이 공고의 틀 적용 재료로 (숨은 요구·사유·필요 요소·금지 낱말). 공용 재료는 그대로 두었다
             inc = inc.model_copy(update={"feature": framed.seed})
-        interface = self.interfaces.get(inc.incident_id)
+        # 재료 인터페이스 — 공개 재료는 레포 파일, 인터뷰가 만든 회사 재료는 그 공고의 공통 과제 행 (결정 6). 다른 재료의 것이면 쓰지 않는다
+        stored = (
+            job.interface
+            if job.interface is not None and job.interface.incident_id == inc.incident_id
+            else None
+        )
+        interface = stored or self.interfaces.get(inc.incident_id)
         guide = self.guides.get(inc.incident_id)
         if guide is not None and (bad := guide_problems(guide, inc)):
             # 재료 데이터 결함 — 다른 재료의 빌드는 그대로 돈다. 안내 없이 만들면 틀린 안내로 조용히 빌드된다
@@ -222,14 +229,18 @@ class RealSteps:
             interface=interface,
             guide=guide,
             forbidden_storage=forbidden,
-            check_terms=tuple(inc.hidden_terms),
+            check_terms=tuple(match_terms(inc.hidden_terms)),
             avoid_terms=tuple(
                 inc.avoid_terms
             ),  # 계약 글(시드·fixture·공개 테스트 값)의 고유어 — 설계 검사 #332 T-F6
         )
         if not res.ok or res.contract is None or res.hidden_plan is None:
+            why = contract_failure(res)
+            if interface is None and (missing := no_interface_flags(template.manifest)):
+                # 재료 인터페이스 없음 — 계약이 명령·입출력 파일을 지어냈다 (#352 S-F14). 예전에는 계약을 통과한 빌드에만 보였다
+                why = f"{why} · {missing[0]}"
             raise StepFailed(
-                f"contract: 계약 생성 실패 — {contract_failure(res)}",
+                f"contract: 계약 생성 실패 — {why}",
                 cost_usd=_cost(list(res.provenance)),
                 provenance=res.provenance,
             )
@@ -238,12 +249,12 @@ class RealSteps:
             contract=res.contract,
             plan=res.hidden_plan,
             cost_usd=_cost(list(res.provenance)),
-            seed=inc.feature,
+            seed=res.seed if res.seed is not None else inc.feature,  # 재료 거름을 거친 재료
             interface=interface,
             guide=guide,
             avoid_terms=tuple(inc.avoid_terms),
             forbidden_storage=forbidden,
-            check_terms=tuple(inc.hidden_terms),
+            check_terms=tuple(match_terms(inc.hidden_terms)),
             adjustments=tuple(res.adjustments),
             review_flags=tuple(res.flags),
             provenance=tuple(res.provenance),

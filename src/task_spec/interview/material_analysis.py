@@ -16,6 +16,7 @@ from typing import Any, Literal
 
 from task_spec.interview.task import template_json
 from task_spec.llm import LLMClient
+from task_spec.llm.hanja import call_korean
 from task_spec.prompting import PromptRegistry, assemble
 from task_spec.schemas import (
     AnalyzeMaterialInput,
@@ -82,7 +83,8 @@ async def analyze_material(
     ontology_version: str,
 ) -> tuple[MaterialAnalysis, Provenance]:
     """material 은 가명화한 재료 블록 (material_block 을 저장본 검사로 감싼 것 — 불변식 2)."""
-    result = await llm.call(
+    result = await call_korean(
+        llm,
         assemble(
             prompts.get(TASK),
             AnalyzeMaterialInput(material=material, template_json=template_json(template)),

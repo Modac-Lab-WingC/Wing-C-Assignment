@@ -12,6 +12,7 @@ review_flags 에 남긴다. LLM 이 실패하면 골격만 두고 review_flags �
 
 from __future__ import annotations
 
+import json
 import logging
 import random
 import re
@@ -24,6 +25,7 @@ from pydantic import ValidationError
 
 from task_spec.llm import LLMClient
 from task_spec.llm.client import EmptyResponse, SchemaViolation, TransientLLMError
+from task_spec.llm.hanja import KOREAN_ONLY, cjk_runs
 from task_spec.nodes.pseudonymize.dictionaries import load_dictionaries
 from task_spec.nodes.pseudonymize.engine import Detectors
 from task_spec.prompting import PromptRegistry, assemble
@@ -43,7 +45,7 @@ from task_spec.schemas import (
 from task_spec.schemas.domain import ARTIFACT_TRIMMED, Anchor, BehavioralAnchors
 from task_spec.schemas.incident import FeatureSeed, PublicIncident
 from task_spec.spec.common import FLAG_NO_INCIDENT, incident_flag
-from task_spec.spec.incidents import incident_block
+from task_spec.spec.incidents import incident_block, match_terms
 
 logger = logging.getLogger(__name__)
 TASK = "draft_task"
@@ -496,7 +498,7 @@ def check(
     if ctx.incident is not None and ctx.incident.hidden_terms:
         # 문장 속 표현만 잡는다 — 띄어쓰기를 지운 비교는 카운터·옵션 이름(도구 출력 = 단서)까지 잡는다
         raw = "\n".join([out.title, out.scenario, *out.deliverables])
-        shown = [w for w in ctx.incident.hidden_terms if _phrase(w).search(raw)]
+        shown = [w for w in match_terms(ctx.incident.hidden_terms) if _phrase(w).search(raw)]
         if shown:
             problems.append(
                 f"원 사례의 원인 용어가 제목·상황·제출물에 드러남 (증상만 써야 함): {', '.join(shown)}"
@@ -522,7 +524,19 @@ def check(
         leaked = [w for w in ctx.incident.avoid_terms if _phrase(w).search(full)]
         if leaked:
             problems.append(f"원 사례의 고유어가 나옴 (소재를 바꿔야 함): {', '.join(leaked)}")
+    problems += hanja_problems(out)
     return problems
+
+
+def hanja_problems(out: Any) -> list[str]:
+    """생성 모델(qwen)이 섞은 중국어 낱말 — 출력의 모든 칸 [확정: 2026-11-30 사용자 '한자는 막는다', llm/hanja]. 재요청 사유가 되고,
+    남으면 FLAG_DRAFT_INVALID (승인자가 고침). 칸 부분 수정(spec/patch)은 '같은 뜻의 다른 말로 바꾸지 않는다'는 빼기 전용이라 이 문제를
+    고르지 않는다 (RULES 에 없음) — 전체 재요청으로 고친다. 입력의 한자도 예외로 두지 않는다 (지원자 글은 한국어로)."""
+    runs = cjk_runs(json.dumps(out.model_dump(mode="json"), ensure_ascii=False))
+    if not runs:
+        return []
+    shown = ", ".join(runs[:5]) + (f" 외 {len(runs) - 5}개" if len(runs) > 5 else "")
+    return [f"한자가 섞인 말이 나옴: {shown} — {KOREAN_ONLY}"]
 
 
 def repair(out: DraftTaskOutput, ctx: DraftContext) -> tuple[DraftTaskOutput, bool]:

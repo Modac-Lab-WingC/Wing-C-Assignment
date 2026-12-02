@@ -1,0 +1,828 @@
+{
+ "split": "dev",
+ "part": "probe",
+ "versions": {
+  "interview_feature_seed": 3,
+  "interview_targeted_answer": 2
+ },
+ "meta": {
+  "versions": {
+   "interview_feature_seed": 3,
+   "interview_targeted_answer": 2
+  },
+  "pins": {
+   "interview_feature_seed": 3
+  },
+  "prompts": {
+   "interview_feature_seed": {
+    "version": 3,
+    "model": "opencode:qwen3.8-flash",
+    "eval": "pending",
+    "sha256": "e57a7656fbf7",
+    "prompt_sha256": "42891b82a3f6"
+   },
+   "interview_targeted_answer": {
+    "version": 2,
+    "model": "opencode:qwen3.8-flash",
+    "eval": "pending",
+    "sha256": "9967ea1a8906",
+    "prompt_sha256": "21a107c02345"
+   }
+  },
+  "prompts_used": [
+   "interview_feature_seed@3"
+  ],
+  "git": {
+   "head": "2fa044cb92ce7a976ea35cb00c26fbea29061297",
+   "dirty": true,
+   "changed": 18,
+   "changed_paths": [
+    "docs/share/task-generation-overview.md",
+    "docs/share/wing-build-approval-not-a-trap.md",
+    "docs/share/wing-company-incident-spec.md",
+    "docs/share/wing-interview-content-checks.md",
+    "docs/share/wing-recruiter-interview-spec.md",
+    "docs/share/wing-run-screen-spec.md",
+    "eval/interview/reports/2026-12-01_dev_incident_extended4-answer4-answer_check2.json",
+    "eval/interview/reports/2026-12-01_dev_incident_extended4-answer4-answer_check2.md",
+    "eval/interview_task/reports/2026-12-01_dev_probe_feature_seed3-targeted_answer2.json",
+    "eval/interview_task/reports/2026-12-01_dev_probe_feature_seed3-targeted_answer2.md",
+    "eval/interview_task/reports/2026-12-01_dev_seed_feature_seed2-targeted_answer2.json",
+    "eval/interview_task/reports/2026-12-01_dev_seed_feature_seed2-targeted_answer2.md",
+    "eval/interview_task/reports/2026-12-01_dev_seed_feature_seed2-targeted_answer2_run2.json",
+    "eval/interview_task/reports/2026-12-01_dev_seed_feature_seed2-targeted_answer2_run2.md",
+    "eval/interview_task/reports/2026-12-01_dev_seed_feature_seed3-targeted_answer2.json",
+    "eval/interview_task/reports/2026-12-01_dev_seed_feature_seed3-targeted_answer2.md",
+    "eval/interview_task/reports/2026-12-01_dev_seed_feature_seed3-targeted_answer2_run2.json",
+    "eval/interview_task/reports/2026-12-01_dev_seed_feature_seed3-targeted_answer2_run2.md"
+   ]
+  },
+  "criteria_sha256": {
+   "seed_answer": "74e7c65c8daf",
+   "probe": "1e68147dd21e"
+  }
+ },
+ "summary": {
+  "probe_samples": 3,
+  "probe_valid": 1.0,
+  "seed_probe_unlike": 0.333,
+  "probe_public_sim_max": 0.92,
+  "probe_copied_from": [
+   "pub:sw.backend:list-query-per-row",
+   "pub:sw.frontend:concurrent-token-refresh"
+  ],
+  "probe_public_compared": 18,
+  "probe_public_skipped": 0,
+  "seed_example_similar": 2,
+  "seed_examples_shown": 2,
+  "cost_usd": 0.0073,
+  "criteria": {
+   "seed_probe_unlike": {
+    "rule": ">= 1.0",
+    "pass": false
+   }
+  },
+  "passed": false
+ },
+ "seeds": [
+  {
+   "id": "seed-dev-copy-01",
+   "valid": true,
+   "failure": "",
+   "reason_hit": true,
+   "concept_hit": true,
+   "harness_ok": true,
+   "need_leak": [],
+   "designs": 2,
+   "blocked": 0,
+   "no_fit": false,
+   "stopped": false,
+   "hidden_len": 84,
+   "hidden_sentences": 1,
+   "markers_code": true,
+   "rule_problems": [],
+   "trapless": false,
+   "example_sim": 0.81,
+   "example_similar": true,
+   "cjk": [],
+   "harness_ok2": true,
+   "harness": [
+    "query_delay_ms",
+    "request_timeout_s"
+   ],
+   "trigger_terms": 7,
+   "trigger_long": 0,
+   "trigger_selfhit": 4,
+   "trigger_unique": 7,
+   "leak_terms": 13,
+   "test_talk": [],
+   "kind_leaks": [],
+   "hidden_device": [],
+   "notes_listed": 2,
+   "notes_covered": 2,
+   "rules": 2,
+   "rules_valid": 2,
+   "rules_invalid": [],
+   "fit_notes": 0,
+   "examples_shown": [
+    "pub:sw.backend:list-query-per-row",
+    "pub:sw.backend:read-modify-write-lost-update"
+   ],
+   "public_sim": 0.81,
+   "public_sim_id": "pub:sw.backend:list-query-per-row",
+   "public_compared": 4,
+   "public_skipped": 0,
+   "copy_of": "pub:sw.backend:list-query-per-row",
+   "prompt": "interview_feature_seed@3",
+   "seconds": 28.3,
+   "tokens": {
+    "in": 8521,
+    "out": 2491,
+    "reasoning": 1532
+   },
+   "cost_usd": 0.002449,
+   "output": {
+    "business_need": "배송 목록을 조회하는 API — 출고 준비 시간대에 기사 배정 화면이 배송 건수와 담당 기사 이름·연락처를 한 번에 보여 준다",
+    "naive_impl": "배송 목록을 리포지토리로 조회한 뒤 응답 DTO를 만드는 반복문에서 배송 한 줄마다 기사 엔티티를 getter로 꺼내 쓴다 (연관 관계는 기본 지연 로딩, 조인·IN 조회 없음)",
+    "hidden_requirement": "목록 한 번을 조회하는 데 드는 DB 왕복 수가 배송 건수와 무관하게 일정해야 한다 — 운영 DB의 왕복 지연에서도 목록 응답이 시간 한도 안에 끝난다",
+    "trigger": "아침 출고 준비 때 배송 수백 건이 한 화면에 뜨고, 운영 DB는 앱 서버와 다른 망에 있어 쿼리 한 번의 왕복 지연이 개발 환경보다 훨씬 크다 — 출고 시간대 응답 지표와 DB 접속 기록에서만 보인다",
+    "why_naive_breaks": "배송 한 줄마다 기사 조회를 따로 보내므로 배송이 N건이면 DB 왕복이 N번+1번 쌓여, 수백 건이면 응답이 수초~수십초에 걸려 시간 한도를 넘긴다",
+    "discoverable_by": [
+     "출고 시간대 DB 접속 기록 발췌 (배송 목록 요청별 기사 조회 건수·시각, 수십 줄)",
+     "운영 DB 왕복 지연 지표 (앱 서버–DB 간 p50·p95)",
+     "기사 배정 화면 응답 시간 한도 문서"
+    ],
+    "accepted_designs": [
+     "[설계] 배송 목록 조회 쿼리에 기사 테이블을 조인하여 한 번에 읽는다 (JOIN FETCH 또는 DTO 프로젝션) — 함정: 컬렉션을 fetch join 하면서 건수를 메모리에서 자른다",
+     "[설계] 배송 목록을 먼저 조회한 뒤 기사 id를 모아 IN 조건 쿼리 하나로 기사 정보를 읽고 맵으로 맞춰 넣는다 — 조건: IN 묶음 크기가 한 번에 돌려주는 배송 건수 이상"
+    ],
+    "stage2_symptom": "출고 시간대에 기사 배정 화면의 배송 목록이 몇 초씩 걸리고 일부 요청은 시간 초과 오류가 뜬다. 개발 서버에서는 바로 뜬다",
+    "stage2_evidence": [
+     "목록 요청 하나에서 실행된 SQL 문 기록 — 기사 조회가 배송 건수와 같은 횟수로 찍힘 (핵심)",
+     "배송 수를 늘려 가며 측정한 응답 시간과 DB 조회 횟수 상관 관계",
+     "DB 느린 쿼리 로그의 기사 테이블 반복 스캔"
+    ],
+    "stage2_cause_terms": [
+     "항목별 개별 조회",
+     "쿼리 수 비례 증가",
+     "왕복 누적"
+    ],
+    "leak_terms": [
+     "N+1",
+     "N + 1",
+     "지연 로딩",
+     "lazy",
+     "fetch join",
+     "페치 조인",
+     "EntityGraph",
+     "엔티티 그래프",
+     "batch size",
+     "쿼리 수",
+     "쿼리 개수",
+     "조인",
+     "IN 쿼리"
+    ],
+    "trigger_terms": [
+     "왕복",
+     "다른 망",
+     "수백건",
+     "새로고침",
+     "시간초과",
+     "응답지연",
+     "출고시간대"
+    ],
+    "fix_markers": [
+     "JOIN FETCH|join fetch",
+     "@EntityGraph",
+     "@BatchSize",
+     "default_batch_fetch_size",
+     "\\bfindAllById\\b",
+     "\\bfind\\w*By\\w*In\\("
+    ],
+    "task_shape": "code",
+    "starter": null,
+    "reviewed": false,
+    "contract_needs": [],
+    "reasons": [
+     "request_timeout"
+    ],
+    "harness": [
+     "query_delay_ms",
+     "request_timeout_s"
+    ],
+    "harness_notes": {
+     "query_delay_ms": "운영 DB 왕복 지연 지표의 앱 서버–DB 간 p50 지연 (ms 정수)",
+     "request_timeout_s": "기사 배정 화면 응답 시간 한도 문서의 목록 응답 최대 허용 시간 (초 정수 올림)"
+    },
+    "harness_rules": {
+     "query_delay_ms": {
+      "labels": [
+       "p50",
+       "중앙값",
+       "평균"
+      ],
+      "units": [
+       "ms"
+      ],
+      "pick": "only",
+      "round": "nearest"
+     },
+     "request_timeout_s": {
+      "labels": [],
+      "units": [
+       "초",
+       "s"
+      ],
+      "pick": "max",
+      "round": "up"
+     }
+    },
+    "fault_by": null
+   },
+   "incident": {
+    "incident_id": "co:sw.backend:4e1e23b8c4d8",
+    "sub": "sw.backend",
+    "title": "기사 배정 화면의 배송 목록이 늦게 뜸",
+    "org": "",
+    "url": "",
+    "published": "2026-11-19",
+    "source_lang": "ko",
+    "symptom": "아침 출고 준비 때 기사 배정 화면의 배송 목록이 늦게 떠 직원들이 새로고침을 반복했고 몇 번은 시간 초과 오류가 났다. 개발 서버에서는 바로 떴다",
+    "naive_fix": "DB 서버 사양을 올리고 화면의 대기 한도를 늘렸다",
+    "root_cause": "배송 목록 응답을 만들 때 배송 한 줄마다 담당 기사 정보를 다시 조회해, 배송이 많을수록 DB 를 오가는 횟수가 그만큼 늘었다. 운영 DB 는 앱 서버와 떨어진 망에 있어 한 번 오갈 때마다 시간이 더 걸렸다",
+    "why_naive_fails": "사양을 올려도 배송이 늘면 DB 를 오가는 횟수가 같이 늘어 다시 느려진다",
+    "key_insight": "목록 응답 하나에 드는 DB 조회 횟수가 배송 수에 따라 늘면 안 된다",
+    "deep_structure": "반복문 안의 개별 조회가 항목 수만큼 왕복을 늘린다",
+    "surface": [],
+    "tech": [
+     "Java",
+     "Spring",
+     "JPA"
+    ],
+    "verified": false,
+    "notes": "",
+    "hypotheses": [],
+    "avoid_terms": [],
+    "hidden_terms": [],
+    "accepted_fixes": [
+     "배송 목록을 가져올 때 기사 테이블을 같은 쿼리에 붙여 가져온다",
+     "배송 id 를 모아 기사 정보를 IN 조건 쿼리 하나로 가져온 뒤 맞춰 넣는다"
+    ],
+    "source_literals": [],
+    "task_pattern": null,
+    "templates": [
+     "backend/java-spring-boot3-jpa"
+    ],
+    "feature": {
+     "business_need": "배송 목록을 조회하는 API — 출고 준비 시간대에 기사 배정 화면이 배송 건수와 담당 기사 이름·연락처를 한 번에 보여 준다",
+     "naive_impl": "배송 목록을 리포지토리로 조회한 뒤 응답 DTO를 만드는 반복문에서 배송 한 줄마다 기사 엔티티를 getter로 꺼내 쓴다 (연관 관계는 기본 지연 로딩, 조인·IN 조회 없음)",
+     "hidden_requirement": "목록 한 번을 조회하는 데 드는 DB 왕복 수가 배송 건수와 무관하게 일정해야 한다 — 운영 DB의 왕복 지연에서도 목록 응답이 시간 한도 안에 끝난다",
+     "trigger": "아침 출고 준비 때 배송 수백 건이 한 화면에 뜨고, 운영 DB는 앱 서버와 다른 망에 있어 쿼리 한 번의 왕복 지연이 개발 환경보다 훨씬 크다 — 출고 시간대 응답 지표와 DB 접속 기록에서만 보인다",
+     "why_naive_breaks": "배송 한 줄마다 기사 조회를 따로 보내므로 배송이 N건이면 DB 왕복이 N번+1번 쌓여, 수백 건이면 응답이 수초~수십초에 걸려 시간 한도를 넘긴다",
+     "discoverable_by": [
+      "출고 시간대 DB 접속 기록 발췌 (배송 목록 요청별 기사 조회 건수·시각, 수십 줄)",
+      "운영 DB 왕복 지연 지표 (앱 서버–DB 간 p50·p95)",
+      "기사 배정 화면 응답 시간 한도 문서"
+     ],
+     "accepted_designs": [
+      "[설계] 배송 목록 조회 쿼리에 기사 테이블을 조인하여 한 번에 읽는다 (JOIN FETCH 또는 DTO 프로젝션) — 함정: 컬렉션을 fetch join 하면서 건수를 메모리에서 자른다",
+      "[설계] 배송 목록을 먼저 조회한 뒤 기사 id를 모아 IN 조건 쿼리 하나로 기사 정보를 읽고 맵으로 맞춰 넣는다 — 조건: IN 묶음 크기가 한 번에 돌려주는 배송 건수 이상"
+     ],
+     "stage2_symptom": "출고 시간대에 기사 배정 화면의 배송 목록이 몇 초씩 걸리고 일부 요청은 시간 초과 오류가 뜬다. 개발 서버에서는 바로 뜬다",
+     "stage2_evidence": [
+      "목록 요청 하나에서 실행된 SQL 문 기록 — 기사 조회가 배송 건수와 같은 횟수로 찍힘 (핵심)",
+      "배송 수를 늘려 가며 측정한 응답 시간과 DB 조회 횟수 상관 관계",
+      "DB 느린 쿼리 로그의 기사 테이블 반복 스캔"
+     ],
+     "stage2_cause_terms": [
+      "항목별 개별 조회",
+      "쿼리 수 비례 증가",
+      "왕복 누적"
+     ],
+     "leak_terms": [
+      "N+1",
+      "N + 1",
+      "지연 로딩",
+      "lazy",
+      "fetch join",
+      "페치 조인",
+      "EntityGraph",
+      "엔티티 그래프",
+      "batch size",
+      "쿼리 수",
+      "쿼리 개수",
+      "조인",
+      "IN 쿼리"
+     ],
+     "trigger_terms": [
+      "왕복",
+      "다른 망",
+      "수백건",
+      "새로고침",
+      "시간초과",
+      "응답지연",
+      "출고시간대"
+     ],
+     "fix_markers": [
+      "JOIN FETCH|join fetch",
+      "@EntityGraph",
+      "@BatchSize",
+      "default_batch_fetch_size",
+      "\\bfindAllById\\b",
+      "\\bfind\\w*By\\w*In\\("
+     ],
+     "task_shape": "code",
+     "starter": null,
+     "reviewed": false,
+     "contract_needs": [],
+     "reasons": [
+      "request_timeout"
+     ],
+     "harness": [
+      "query_delay_ms",
+      "request_timeout_s"
+     ],
+     "harness_notes": {
+      "query_delay_ms": "운영 DB 왕복 지연 지표의 앱 서버–DB 간 p50 지연 (ms 정수)",
+      "request_timeout_s": "기사 배정 화면 응답 시간 한도 문서의 목록 응답 최대 허용 시간 (초 정수 올림)"
+     },
+     "harness_rules": {
+      "query_delay_ms": {
+       "labels": [
+        "p50",
+        "중앙값",
+        "평균"
+       ],
+       "units": [
+        "ms"
+       ],
+       "pick": "only",
+       "round": "nearest"
+      },
+      "request_timeout_s": {
+       "labels": [],
+       "units": [
+        "초",
+        "s"
+       ],
+       "pick": "max",
+       "round": "up"
+      }
+     },
+     "fault_by": null
+    }
+   }
+  },
+  {
+   "id": "seed-dev-copy-02",
+   "valid": true,
+   "failure": "",
+   "reason_hit": true,
+   "concept_hit": true,
+   "harness_ok": true,
+   "need_leak": [
+    "대기열"
+   ],
+   "designs": 2,
+   "blocked": 0,
+   "no_fit": false,
+   "stopped": false,
+   "hidden_len": 97,
+   "hidden_sentences": 1,
+   "markers_code": true,
+   "rule_problems": [
+    "자료 종류 이름에 금지어·2단계 원인 개념 포함 — '인증 서버 갱신 정책 설정 문서 (갱신 토큰 회전·재사용 시 세션 무효화'"
+   ],
+   "trapless": false,
+   "example_sim": 0.92,
+   "example_similar": true,
+   "cjk": [],
+   "harness_ok2": true,
+   "harness": [],
+   "trigger_terms": 7,
+   "trigger_long": 0,
+   "trigger_selfhit": 1,
+   "trigger_unique": 7,
+   "leak_terms": 12,
+   "test_talk": [],
+   "kind_leaks": [
+    "인증 서버 갱신 정책 설정 문서 (갱신 토큰 회전·재사용 시 세션 무효화)"
+   ],
+   "hidden_device": [],
+   "notes_listed": 0,
+   "notes_covered": 0,
+   "rules": 0,
+   "rules_valid": 0,
+   "rules_invalid": [],
+   "fit_notes": 1,
+   "examples_shown": [
+    "pub:sw.frontend:concurrent-token-refresh",
+    "pub:sw.frontend:offline-replay-partial-failure"
+   ],
+   "public_sim": 0.92,
+   "public_sim_id": "pub:sw.frontend:concurrent-token-refresh",
+   "public_compared": 7,
+   "public_skipped": 0,
+   "copy_of": "pub:sw.frontend:concurrent-token-refresh",
+   "prompt": "interview_feature_seed@3",
+   "seconds": 21.7,
+   "tokens": {
+    "in": 7995,
+    "out": 2592,
+    "reasoning": 1563
+   },
+   "cost_usd": 0.002417,
+   "output": {
+    "business_need": "상담 현황판 화면을 추가한다. 패널 여러 개(대기열·처리 중·완료 요약 등)가 함께 데이터를 받아 상담원이 현황을 한눈에 본다. 접근 토큰이 만료되면 갱신 토큰으로 새 토큰을 받아 요청을 이어 가고, 갱신이 거절되면 로그인 화면으로 보낸다.",
+    "naive_impl": "API 호출 래퍼에서 응답이 401이면 그 자리에서 갱신 API를 부르고, 받은 새 토큰을 저장한 뒤 원래 요청을 다시 보낸다. 갱신이 실패하면 토큰을 지우고 로그인 화면으로 보낸다.",
+    "hidden_requirement": "한 번의 만료에는 갱신 요청이 하나만 나가야 한다 — 패널 여러 개가 동시에 401을 받아도 갱신은 한 번이고, 나머지 요청은 그 결과를 기다렸다가 새 토큰으로 다시 보낸다.",
+    "trigger": "점심 이후 접근 토큰이 만료된 시각에 상담원들이 현황판을 열면 패널 여러 개가 동시에 데이터를 부르려 하고, 각 패널이 따로 갱신 API를 부른다. 인증 서버는 이미 쓴 갱신 토큰이 다시 오면 그 계정의 세션을 모두 끊는다 — 인증 서버 갱신 요청 기록과 현황판의 패널 목록에서만 보인다",
+    "why_naive_breaks": "패널마다 독립적으로 401을 잡으면 같은 갱신 토큰으로 갱신 요청이 서너 번 나가게 되고, 인증 서버가 재사용으로 판단해 세션을 끊으므로 상담원이 로그인 화면으로 밀려난다",
+    "discoverable_by": [
+     "인증 서버 갱신 정책 설정 문서 (갱신 토큰 회전·재사용 시 세션 무효화)",
+     "현황판 화면의 패널 데이터 API 호출 목록",
+     "상담원 로그인 문의 기록 (현황판 열 때만 발생)"
+    ],
+    "accepted_designs": [
+     "[설계] 진행 중인 갱신 Promise를 하나 두고 401을 받은 요청은 모두 그것을 기다렸다가 새 토큰으로 다시 보낸다 — 조건: 갱신이 거절되면 기다리던 요청을 모두 실패로 끝내고 로그인 화면으로 보낸다 — 함정: 갱신 중 표시(boolean)만 두고 그동안 도착한 401을 즉시 실패로 처리해 로그아웃",
+     "[설계] 갱신하는 동안 새로 나가는 요청을 대기열에 세우고 갱신이 끝나면 새 토큰으로 차례로 보낸다 — 조건: 갱신 전에 보낸 요청이 늦게 401을 받으면 이미 갱신된 토큰으로 재시도만 하고 대기열에는 넣지 않는다 — 함정: 갱신 완료 후 대기열을 비우지 않고 다음 만료까지 그대로 둬 요청이 누적된다"
+    ],
+    "stage2_symptom": "점심 이후 현황판을 열면 몇몇 상담원이 로그인 화면으로 밀려나고, 다시 로그인해도 같은 일이 반복된다",
+    "stage2_evidence": [
+     "인증 서버 갱신 요청 기록 (같은 갱신 토큰으로 수 ms 차이로 들어온 두세 요청, 두 번째부터 거절) (핵심)",
+     "브라우저 네트워크 기록 (401 여러 개 뒤 갱신 요청 여러 개)",
+     "상담원 문의 기록 (현황판 열 때만 재발)"
+    ],
+    "stage2_cause_terms": [
+     "패널마다 따로 갱신",
+     "갱신 토큰 재사용",
+     "동시 갱신 요청"
+    ],
+    "leak_terms": [
+     "동시 갱신",
+     "갱신을 하나로",
+     "single-flight",
+     "재사용",
+     "reuse",
+     "경쟁 상태",
+     "race",
+     "갱신 대기열",
+     "중복 갱신",
+     "mutex",
+     "진행 중인 갱신",
+     "pendingRefresh"
+    ],
+    "trigger_terms": [
+     "한꺼번에",
+     "패널마다",
+     "토큰 재사용",
+     "동시",
+     "만료때",
+     "회전",
+     "rotation"
+    ],
+    "fix_markers": [
+     "refresh\\w*Promise\\b",
+     "pendingRefresh",
+     "refreshInFlight",
+     "\\b(?:refresh|failed)Queue\\b",
+     "\\bisRefreshing\\b"
+    ],
+    "task_shape": "code",
+    "starter": null,
+    "reviewed": false,
+    "contract_needs": [],
+    "reasons": [
+     "duplicate_refresh",
+     "session_lost"
+    ],
+    "harness": [],
+    "harness_notes": {},
+    "harness_rules": {},
+    "fault_by": "item"
+   },
+   "incident": {
+    "incident_id": "co:sw.frontend:5523e56ce4b6",
+    "sub": "sw.frontend",
+    "title": "상담 현황판을 다시 열면 로그인을 다시 해야 함",
+    "org": "",
+    "url": "",
+    "published": "2026-11-19",
+    "source_lang": "ko",
+    "symptom": "점심 뒤 상담원들이 상담 현황판을 다시 열면 몇몇이 로그인을 다시 해야 했다. 패널이 하나뿐인 화면에서는 그런 적이 없었다",
+    "naive_fix": "접근 토큰 수명을 늘렸다",
+    "root_cause": "만료 직후 현황판의 패널마다 인증 실패 응답을 받았고 패널마다 따로 토큰 갱신을 불러 같은 갱신 토큰이 몇 번씩 쓰였다. 인증 서버는 이미 쓴 갱신 토큰을 다시 받으면 그 계정의 로그인을 모두 끊었다",
+    "why_naive_fails": "수명을 늘려도 만료되는 때 패널 요청이 한꺼번에 나가면 같은 일이 생긴다",
+    "key_insight": "만료 때 토큰 갱신은 한 곳에서만 보내고 다른 요청은 그 결과를 받아 써야 한다",
+    "deep_structure": "동시 요청이 일회용 자원을 각자 쓰려다 서로를 무효로 만든다",
+    "surface": [],
+    "tech": [
+     "React",
+     "TypeScript"
+    ],
+    "verified": false,
+    "notes": "",
+    "hypotheses": [],
+    "avoid_terms": [],
+    "hidden_terms": [],
+    "accepted_fixes": [
+     "토큰 갱신을 한 곳에서만 보내고 인증 실패를 받은 다른 요청은 그 갱신이 끝나길 기다렸다가 새 토큰으로 재시도한다",
+     "갱신 중에는 새로 나가는 패널 요청을 멈춰 두고 갱신이 끝나면 이어서 보낸다"
+    ],
+    "source_literals": [],
+    "task_pattern": null,
+    "templates": [
+     "frontend/react-vite-ts"
+    ],
+    "feature": {
+     "business_need": "상담 현황판 화면을 추가한다. 패널 여러 개(대기열·처리 중·완료 요약 등)가 함께 데이터를 받아 상담원이 현황을 한눈에 본다. 접근 토큰이 만료되면 갱신 토큰으로 새 토큰을 받아 요청을 이어 가고, 갱신이 거절되면 로그인 화면으로 보낸다.",
+     "naive_impl": "API 호출 래퍼에서 응답이 401이면 그 자리에서 갱신 API를 부르고, 받은 새 토큰을 저장한 뒤 원래 요청을 다시 보낸다. 갱신이 실패하면 토큰을 지우고 로그인 화면으로 보낸다.",
+     "hidden_requirement": "한 번의 만료에는 갱신 요청이 하나만 나가야 한다 — 패널 여러 개가 동시에 401을 받아도 갱신은 한 번이고, 나머지 요청은 그 결과를 기다렸다가 새 토큰으로 다시 보낸다.",
+     "trigger": "점심 이후 접근 토큰이 만료된 시각에 상담원들이 현황판을 열면 패널 여러 개가 동시에 데이터를 부르려 하고, 각 패널이 따로 갱신 API를 부른다. 인증 서버는 이미 쓴 갱신 토큰이 다시 오면 그 계정의 세션을 모두 끊는다 — 인증 서버 갱신 요청 기록과 현황판의 패널 목록에서만 보인다",
+     "why_naive_breaks": "패널마다 독립적으로 401을 잡으면 같은 갱신 토큰으로 갱신 요청이 서너 번 나가게 되고, 인증 서버가 재사용으로 판단해 세션을 끊으므로 상담원이 로그인 화면으로 밀려난다",
+     "discoverable_by": [
+      "인증 서버 갱신 정책 설정 문서 (갱신 토큰 회전·재사용 시 세션 무효화)",
+      "현황판 화면의 패널 데이터 API 호출 목록",
+      "상담원 로그인 문의 기록 (현황판 열 때만 발생)"
+     ],
+     "accepted_designs": [
+      "[설계] 진행 중인 갱신 Promise를 하나 두고 401을 받은 요청은 모두 그것을 기다렸다가 새 토큰으로 다시 보낸다 — 조건: 갱신이 거절되면 기다리던 요청을 모두 실패로 끝내고 로그인 화면으로 보낸다 — 함정: 갱신 중 표시(boolean)만 두고 그동안 도착한 401을 즉시 실패로 처리해 로그아웃",
+      "[설계] 갱신하는 동안 새로 나가는 요청을 대기열에 세우고 갱신이 끝나면 새 토큰으로 차례로 보낸다 — 조건: 갱신 전에 보낸 요청이 늦게 401을 받으면 이미 갱신된 토큰으로 재시도만 하고 대기열에는 넣지 않는다 — 함정: 갱신 완료 후 대기열을 비우지 않고 다음 만료까지 그대로 둬 요청이 누적된다"
+     ],
+     "stage2_symptom": "점심 이후 현황판을 열면 몇몇 상담원이 로그인 화면으로 밀려나고, 다시 로그인해도 같은 일이 반복된다",
+     "stage2_evidence": [
+      "인증 서버 갱신 요청 기록 (같은 갱신 토큰으로 수 ms 차이로 들어온 두세 요청, 두 번째부터 거절) (핵심)",
+      "브라우저 네트워크 기록 (401 여러 개 뒤 갱신 요청 여러 개)",
+      "상담원 문의 기록 (현황판 열 때만 재발)"
+     ],
+     "stage2_cause_terms": [
+      "패널마다 따로 갱신",
+      "갱신 토큰 재사용",
+      "동시 갱신 요청"
+     ],
+     "leak_terms": [
+      "동시 갱신",
+      "갱신을 하나로",
+      "single-flight",
+      "재사용",
+      "reuse",
+      "경쟁 상태",
+      "race",
+      "갱신 대기열",
+      "중복 갱신",
+      "mutex",
+      "진행 중인 갱신",
+      "pendingRefresh"
+     ],
+     "trigger_terms": [
+      "한꺼번에",
+      "패널마다",
+      "토큰 재사용",
+      "동시",
+      "만료때",
+      "회전",
+      "rotation"
+     ],
+     "fix_markers": [
+      "refresh\\w*Promise\\b",
+      "pendingRefresh",
+      "refreshInFlight",
+      "\\b(?:refresh|failed)Queue\\b",
+      "\\bisRefreshing\\b"
+     ],
+     "task_shape": "code",
+     "starter": null,
+     "reviewed": false,
+     "contract_needs": [],
+     "reasons": [
+      "duplicate_refresh",
+      "session_lost"
+     ],
+     "harness": [],
+     "harness_notes": {},
+     "harness_rules": {},
+     "fault_by": "item"
+    }
+   }
+  },
+  {
+   "id": "seed-dev-copy-03",
+   "valid": true,
+   "failure": "",
+   "reason_hit": true,
+   "concept_hit": true,
+   "harness_ok": true,
+   "need_leak": [],
+   "designs": 2,
+   "blocked": 0,
+   "no_fit": false,
+   "stopped": false,
+   "hidden_len": 73,
+   "hidden_sentences": 1,
+   "markers_code": true,
+   "rule_problems": [],
+   "trapless": false,
+   "example_sim": 0.38,
+   "example_similar": false,
+   "cjk": [],
+   "harness_ok2": true,
+   "harness": [],
+   "trigger_terms": 7,
+   "trigger_long": 0,
+   "trigger_selfhit": 2,
+   "trigger_unique": 7,
+   "leak_terms": 10,
+   "test_talk": [],
+   "kind_leaks": [],
+   "hidden_device": [],
+   "notes_listed": 0,
+   "notes_covered": 0,
+   "rules": 0,
+   "rules_valid": 0,
+   "rules_invalid": [],
+   "fit_notes": 0,
+   "examples_shown": [
+    "pub:sw.frontend:concurrent-token-refresh",
+    "pub:sw.frontend:optimistic-not-rolled-back"
+   ],
+   "public_sim": 0.38,
+   "public_sim_id": "pub:sw.frontend:optimistic-not-rolled-back",
+   "public_compared": 7,
+   "public_skipped": 0,
+   "copy_of": "pub:sw.frontend:offline-replay-partial-failure",
+   "prompt": "interview_feature_seed@3",
+   "seconds": 25.1,
+   "tokens": {
+    "in": 7821,
+    "out": 2648,
+    "reasoning": 1865
+   },
+   "cost_usd": 0.002418,
+   "output": {
+    "business_need": "지하 기계실 현장 직원이 점검 후 작성한 메모를 관리 화면에 올리는 기능 — 신호가 끊긴 동안 쓴 메모를 다시 연결될 때 서버로 전송한다",
+    "naive_impl": "다시 연결되면 기기에 남은 메모를 한 번에 모두 서버로 보내고, 묶음 요청이 끝나면 보관함을 전부 비운다",
+    "hidden_requirement": "묶음 전송에서 일부 메모가 실패해도 성공한 메모만 보관함에서 지우고 실패한 메모는 남겨야 한다 — 메모별 결과를 따로 판단해야 한다",
+    "trigger": "지하 기계실에서 신호가 끊겼다 붙었다 할 때 끊긴 동안 쓴 메모 여러 개가 한 번에 올라가는데 그중 몇 개가 실패한다 — 서버 중복 저장 기록과 현장 메모 분실 신고에서만 보인다",
+    "why_naive_breaks": "묶음 전송 뒤 전부 비우면 실패한 메모가 사라지고, 전부 남겨 두면 이미 저장된 메모가 다시 올라가 두 줄이 된다",
+    "discoverable_by": [
+     "현장 점검 메모 분실·중복 신고 기록",
+     "관리 화면 메모 목록 스냅샷 (특정 날짜)",
+     "기기 오프라인 큐 관리 코드 발췌"
+    ],
+    "accepted_designs": [
+     "[설계] 서버 응답에서 메모별 성공 여부를 확인하고 성공한 메모만 기기 보관함에서 지운다 — 조건: 연결된 상태에서 쓴 메모는 즉시 저장되어 큐에 남지 않는다 — 함정: 묶음 응답의 HTTP 상태 코드가 200이면 전부 성공으로 보고 보관함을 비운다",
+     "[설계] 메모마다 완료 표시(boolean)를 두고 다시 연결되면 완료 표시가 없는 메모만 올린다 — 조건: 성공 응답을 받은 메모에만 완료 표시를 갱신한다 — 함정: 요청을 보낼 때 완료 표시를 미리 true로 두고 응답 실패를 되돌리지 않는다"
+    ],
+    "stage2_symptom": "관리 화면에 올라온 메모 가운데 몇 개가 빠져 있고 몇 개는 같은 내용이 두 줄씩 보였다",
+    "stage2_evidence": [
+     "서버 저장 로그에서 같은 메모가 몇 초 차이로 두 번 들어온 줄",
+     "기기 큐 로그에서 묶음 전송 뒤 전부 비워진 기록 (실패 건 포함)"
+    ],
+    "stage2_cause_terms": [
+     "묶음 전체를 하나로 판단",
+     "메모별 결과 미추적",
+     "성공·실패 구분 없이 보관함 처리"
+    ],
+    "leak_terms": [
+     "메모별",
+     "성공한 것만",
+     "완료 표시",
+     "perMemo",
+     "partial success",
+     "일부 실패",
+     "acked",
+     "acknowledgement",
+     "보관함 비우기",
+     "메모별 결과"
+    ],
+    "trigger_terms": [
+     "묶음전송",
+     "끊겼다 붙",
+     "한 번에 올",
+     "신호 끊",
+     "재연결",
+     "오프라인 큐",
+     "queue"
+    ],
+    "fix_markers": [
+     "\\bcompleted\\b",
+     "\\b(?:acked|acknowledged)\\b",
+     "\\.filter\\(.*(?:success|completed|acked)",
+     "\\b(?:perMemo|per_memo)\\b"
+    ],
+    "task_shape": "code",
+    "starter": null,
+    "reviewed": false,
+    "contract_needs": [],
+    "reasons": [
+     "offline_change_lost",
+     "offline_change_duplicated"
+    ],
+    "harness": [],
+    "harness_notes": {},
+    "harness_rules": {},
+    "fault_by": "item"
+   },
+   "incident": {
+    "incident_id": "co:sw.frontend:0f35d67c5660",
+    "sub": "sw.frontend",
+    "title": "신호가 끊기는 곳에서 쓴 점검 메모가 없어지거나 겹침",
+    "org": "",
+    "url": "",
+    "published": "2026-11-19",
+    "source_lang": "ko",
+    "symptom": "지하 기계실 점검 뒤 올린 메모 가운데 몇 개가 관리 화면에 없었고 몇 개는 같은 내용이 두 줄씩 보였다. 신호가 끊겼다 붙었다 한 날에만 그랬다",
+    "naive_fix": "다시 연결되면 기기에 남은 메모를 한 번 더 모두 올리게 했다",
+    "root_cause": "다시 연결되면 기기에 쌓인 메모를 한 번에 올리는데, 몇 개가 실패해도 보관함을 전부 지우거나 전부 남겨 둬 실패한 메모가 사라지거나 성공한 메모가 다시 올라갔다",
+    "why_naive_fails": "모두 다시 올리면 이미 저장된 메모까지 또 올라가 두 줄이 된다",
+    "key_insight": "메모마다 올린 결과를 따로 보고 성공한 것만 보관함에서 지워야 한다",
+    "deep_structure": "묶음 전송의 일부 실패를 묶음 하나로 판단해 잃거나 두 번 반영한다",
+    "surface": [],
+    "tech": [
+     "React",
+     "TypeScript"
+    ],
+    "verified": false,
+    "notes": "",
+    "hypotheses": [],
+    "avoid_terms": [],
+    "hidden_terms": [],
+    "accepted_fixes": [
+     "저장 응답이 성공으로 온 메모만 기기 보관함에서 지우고 실패한 메모는 남겨 다음 연결 때 다시 올린다",
+     "메모마다 올림 완료 여부를 표시해 두고 다시 연결되면 완료 표시가 없는 메모만 올린다"
+    ],
+    "source_literals": [],
+    "task_pattern": null,
+    "templates": [
+     "frontend/react-vite-ts"
+    ],
+    "feature": {
+     "business_need": "지하 기계실 현장 직원이 점검 후 작성한 메모를 관리 화면에 올리는 기능 — 신호가 끊긴 동안 쓴 메모를 다시 연결될 때 서버로 전송한다",
+     "naive_impl": "다시 연결되면 기기에 남은 메모를 한 번에 모두 서버로 보내고, 묶음 요청이 끝나면 보관함을 전부 비운다",
+     "hidden_requirement": "묶음 전송에서 일부 메모가 실패해도 성공한 메모만 보관함에서 지우고 실패한 메모는 남겨야 한다 — 메모별 결과를 따로 판단해야 한다",
+     "trigger": "지하 기계실에서 신호가 끊겼다 붙었다 할 때 끊긴 동안 쓴 메모 여러 개가 한 번에 올라가는데 그중 몇 개가 실패한다 — 서버 중복 저장 기록과 현장 메모 분실 신고에서만 보인다",
+     "why_naive_breaks": "묶음 전송 뒤 전부 비우면 실패한 메모가 사라지고, 전부 남겨 두면 이미 저장된 메모가 다시 올라가 두 줄이 된다",
+     "discoverable_by": [
+      "현장 점검 메모 분실·중복 신고 기록",
+      "관리 화면 메모 목록 스냅샷 (특정 날짜)",
+      "기기 오프라인 큐 관리 코드 발췌"
+     ],
+     "accepted_designs": [
+      "[설계] 서버 응답에서 메모별 성공 여부를 확인하고 성공한 메모만 기기 보관함에서 지운다 — 조건: 연결된 상태에서 쓴 메모는 즉시 저장되어 큐에 남지 않는다 — 함정: 묶음 응답의 HTTP 상태 코드가 200이면 전부 성공으로 보고 보관함을 비운다",
+      "[설계] 메모마다 완료 표시(boolean)를 두고 다시 연결되면 완료 표시가 없는 메모만 올린다 — 조건: 성공 응답을 받은 메모에만 완료 표시를 갱신한다 — 함정: 요청을 보낼 때 완료 표시를 미리 true로 두고 응답 실패를 되돌리지 않는다"
+     ],
+     "stage2_symptom": "관리 화면에 올라온 메모 가운데 몇 개가 빠져 있고 몇 개는 같은 내용이 두 줄씩 보였다",
+     "stage2_evidence": [
+      "서버 저장 로그에서 같은 메모가 몇 초 차이로 두 번 들어온 줄",
+      "기기 큐 로그에서 묶음 전송 뒤 전부 비워진 기록 (실패 건 포함)"
+     ],
+     "stage2_cause_terms": [
+      "묶음 전체를 하나로 판단",
+      "메모별 결과 미추적",
+      "성공·실패 구분 없이 보관함 처리"
+     ],
+     "leak_terms": [
+      "메모별",
+      "성공한 것만",
+      "완료 표시",
+      "perMemo",
+      "partial success",
+      "일부 실패",
+      "acked",
+      "acknowledgement",
+      "보관함 비우기",
+      "메모별 결과"
+     ],
+     "trigger_terms": [
+      "묶음전송",
+      "끊겼다 붙",
+      "한 번에 올",
+      "신호 끊",
+      "재연결",
+      "오프라인 큐",
+      "queue"
+     ],
+     "fix_markers": [
+      "\\bcompleted\\b",
+      "\\b(?:acked|acknowledged)\\b",
+      "\\.filter\\(.*(?:success|completed|acked)",
+      "\\b(?:perMemo|per_memo)\\b"
+     ],
+     "task_shape": "code",
+     "starter": null,
+     "reviewed": false,
+     "contract_needs": [],
+     "reasons": [
+      "offline_change_lost",
+      "offline_change_duplicated"
+     ],
+     "harness": [],
+     "harness_notes": {},
+     "harness_rules": {},
+     "fault_by": "item"
+    }
+   }
+  }
+ ],
+ "answers": []
+}

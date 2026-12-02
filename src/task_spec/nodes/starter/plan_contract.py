@@ -59,6 +59,12 @@ from task_spec.starter.feasibility import fit_feasible_rows
 from task_spec.starter.header_values import fit_per_request
 from task_spec.starter.hidden_helpers import SETTING_MIN_ROWS, SETTING_PROBE, SETTING_PROBE_ALT
 from task_spec.starter.interface import fit_interface, interface_text, stale_name_problems
+from task_spec.starter.material_fit import (
+    FLAG_MATERIAL_FIT,
+    fit_capability,
+    hidden_devices,
+    without_item_faults,
+)
 from task_spec.starter.material_guide import contract_rules_text, with_guide
 from task_spec.starter.seed_rows import RESERVED_ROWS, fit_row_targets, fit_seed, peak_reasons
 from task_spec.starter.state_rule import fit_state
@@ -88,6 +94,9 @@ class PlanResult:
         default_factory=list
     )  # 코드가 맞춘 행 수 (seed_rows.fit_seed) — 승인 화면에 보임
     raw: PlanContractOutput | None = None  # 채택한 답의 LLM 원본 (코드가 맞추기 전) — 회귀 검사용
+    seed: FeatureSeed | None = (
+        None  # 재료 거름(starter.material_fit)을 거친 재료 — 빌드 단계가 같은 재료를 쓰게
+    )
 
     @property
     def ok(self) -> bool:
@@ -280,7 +289,7 @@ def template_mechanics(m: TemplateManifest) -> set[str]:
     """재료가 조절값을 나열해도 남기는 숨은 장치 — 지원자에게 보이지 않고 기본값이 있는 조절값(예: bursts 반복 수).
     재료 나열은 지원자가 자료에서 찾을 **운영 값**을 고르는 것이고, 숨은 장치는 재료와 무관한 템플릿 것이라 코드가 기본값으로 채운다
     (fill_hidden_defaults). 2026-11-13 갱신 손실 재료가 concurrency 를 나열하자 bursts 까지 걸러져 버스트 행 수를 못 정했다."""
-    return {p.name for p in m.harness_params if not p.visible and p.default is not None}
+    return hidden_devices(m)
 
 
 def fit_evidence_fragments(
@@ -653,6 +662,18 @@ async def plan_contract(
     forbidden_storage: 함정 틀이 금지한 저장 방식 (#318 검사 4) — 입력에 미리 알리고, 생성 뒤 검사가 엔티티 단위로 본다.
     check_terms: 누설 검사에만 더하는 말 — 재료의 원인 기술 용어 (LLM 입력에는 싣지 않는다, 설계 검사 #332 T-F7)."""
     res = PlanResult()
+    # 재료 거름 (#352 S-F14) — 이 템플릿의 채점 장치가 다룰 수 없는 재료 칸(숨은 장치 나열·항목별 실패 지정)을 계약 전에 뺀다. 맞춤·재사용
+    # 단계가 놓친 것 — 이 거름 전에 등록한 회사 재료와 승인된 명세 — 도 여기서 걸러진다. 승인된 명세 기록은 그대로 둔다 (계약 입력만)
+    if seed is not None:
+        seed, fitted = fit_capability(seed, template.manifest)
+        res.flags += [FLAG_MATERIAL_FIT + n for n in fitted]
+    res.seed = seed  # 빌드 단계(보정·생성)도 거른 재료를 쓴다 — 계약과 빌드가 같은 재료를 본다 (반박 검토 L5)
+    task, stripped = without_item_faults(task, template.manifest)
+    if stripped:
+        res.flags.append(
+            f"{FLAG_MATERIAL_FIT}명세 숨김 수용 기준 {', '.join(stripped)} 의 항목별 실패 지정을 계약에서 뺌 — 이 코딩 환경의 숨은 "
+            "테스트는 요청 항목별 실패를 걸 수 없어 그 실패는 채점하지 않음. 기준 글이 그 실패를 말하면 고쳐 다시 빌드"
+        )
     spec = SpecView.from_task(task)
     known = {
         p.name for p in template.manifest.harness_params

@@ -4,7 +4,8 @@
 (`{"run_id", "posting_id", "task": TaskItem}`) — 공통 과제는 공고·재료로만 만들어 지원자 문서가 들어가지 않는다(불변식 3).
 뽑은 파일과 출력은 모두 data/ 아래(git 밖).
 
-- 직군은 `task.source_incident`(`pub:<직군>:<사례>`)에서, 재료는 incidents/public_v1 의 그 직군 `feature`.
+- 직군은 `task.source_incident`(`pub:<직군>:<사례>` · 회사 재료 `co:<직군>:<12자>`)에서, 재료는 명세가 적은 그 재료의 `feature` —
+  공개 재료는 incidents/public_v1, 인터뷰가 만든 회사 재료는 `--incident-file` 로 넣는다 (찾지 못하면 다른 재료로 바꾸지 않고 멈춘다).
 - 백엔드는 실제 Java 템플릿 → `--loop` 이면 `build_and_repair` + 개발 서버 Gradle verifier. 다른 직군은 종이 단계 manifest 초안이라 계약까지만.
 
 출력: data/eval/build/<날짜>-alpha-<tag>/<run 앞 8자리>/ (contract-<n>.json · plan.json · loop-<n>/report.json · summary.json)
@@ -25,6 +26,7 @@ from pathlib import Path
 from typing import Any
 
 from eval.spec.run_feature import ModelOverride, make_client
+from eval.starter.materials import load_material, resolve_material
 from eval.starter.run_generate import PinnedVersions, _run_row, usage_by_prompt, write_rejected
 from eval.starter.run_paper import template_for
 from task_spec.nodes.starter.build import build_and_repair
@@ -32,7 +34,7 @@ from task_spec.nodes.starter.generate import BuildInputs
 from task_spec.nodes.starter.plan_contract import plan_contract
 from task_spec.prompting import PromptRegistry
 from task_spec.schemas import TaskItem
-from task_spec.spec.incidents import incident_by_id, load_incidents, load_interfaces
+from task_spec.spec.incidents import load_incidents, load_interfaces, with_incident
 from task_spec.starter.material_guide import load_guides
 from task_spec.starter.verify import verifier_for
 from task_spec.starter.verify.workspace import write_overlay as _write
@@ -66,6 +68,17 @@ async def main() -> None:
         help="단계별 모델 (--model 보다 우선) — 예: --model-for gen_hidden=opencode:glm-5.3",
     )
     ap.add_argument("--budget-usd", type=float, default=1.0)
+    ap.add_argument(
+        "--incident-file",
+        default=None,
+        metavar="PATH[#ID]",
+        help="명세가 쓴 회사 재료(co:…) — run_alpha --incident-file 과 같은 파일 (공개 재료 목록 밖이라 넣어야 찾는다)",
+    )
+    ap.add_argument(
+        "--allow-incident-file",
+        action="store_true",
+        help="run_alpha 와 같게 — 평가 리포트 밖 재료 파일 하나를 받는다 (경고, 가명화된 재료만)",
+    )
     ap.add_argument("--tag", default="")
     a = ap.parse_args()
 
@@ -73,9 +86,15 @@ async def main() -> None:
     task = TaskItem.model_validate(src["task"])
     sub = (task.source_incident or "").split(":")[1]
     # 명세가 쓴 재료 그대로 (run_alpha 와 같게) — 2026-11-10: 직군 기본 사례로 고정해 새 재료 명세에 풀 교착 재료의
-    # 숨은 요구·필요 요소(상태 전이·감사 기록·pool_size)가 붙어 계약이 실패했다
+    # 숨은 요구·필요 요소(상태 전이·감사 기록·pool_size)가 붙어 계약이 실패했다. 카탈로그에 없으면 다른 재료로 바꾸지 않고 멈춘다
     incidents = load_incidents(ROOT / "incidents" / "public_v1")
-    inc = incident_by_id(incidents, task.source_incident) or incidents[sub]
+    picked: dict[str, Any] | None = None
+    if a.incident_file:  # 인터뷰가 만든 회사 재료(co:…) — 명세를 만든 그 파일을 다시 넣어야 찾는다
+        material, picked = load_material(a.incident_file, sub, allow_file=a.allow_incident_file)
+        incidents = with_incident(incidents, material)
+    inc = resolve_material(incidents, task.source_incident, sub, by_posting=False)
+    if inc is None or inc.feature is None:
+        raise SystemExit(f"{sub} 에 기능형 재료가 없음")
     seed = inc.feature
     interface = load_interfaces(ROOT / "incidents" / "public_v1").get(
         inc.incident_id
@@ -83,7 +102,6 @@ async def main() -> None:
     guide = load_guides(ROOT / "incidents" / "public_v1").get(
         inc.incident_id
     )  # #256 재료 숨은 안내
-    assert seed is not None, f"{sub} 에 기능형 재료가 없음"
     template = template_for(sub)
     out = OUT / f"{date.today()}-alpha{('-' + a.tag) if a.tag else ''}" / src["run_id"][:8]
     out.mkdir(parents=True, exist_ok=True)
@@ -109,6 +127,7 @@ async def main() -> None:
         "model": a.model,
         "pins": a.pin,
         "models": a.model_for,
+        "incident_file": picked,  # --incident-file 로 넣은 재료 (경로·표본 id·재료 id·파일 sha256)
         "contracts": [],
         "loops": [],
     }
