@@ -16,7 +16,7 @@
 ```
 공고 + 이력서 → 명세 그래프 (POST /runs) → 명세 승인 (interrupt)
                                               │ 승인된 기능형 공통 과제
-채용담당자 인터뷰 (POST /interviews) → 인터뷰 과제 승인 (interrupt) ─┤ (공고의 공통 과제로 그대로 쓰임)
+채용담당자 인터뷰 (POST /interviews) → 인터뷰 과제 승인 (interrupt) ─┤ (공고의 공통 과제로 그대로 사용)
                                               ▼
               과제 생성 요청 (POST /common-tasks/{common_id}/builds) — 큐에 넣기만
                                               ▼
@@ -51,7 +51,7 @@ approval ─ approved → finalize → END  /  revise → draft_spec  /  rejecte
 | ④ | `approval` | LangGraph `interrupt()` — 승인 / 수정 요청 / 반려 | — |
 | ④ | `finalize` | 승인된 명세 확정, 공통 과제 저장 | 없음 |
 
-- 이력서는 "무엇을 확인할지"(경험 검증)에만 씁니다. 공통 과제는 공고만으로 만들어 같은 공고 지원자 모두 같은 과제를 받습니다.
+- 이력서는 "무엇을 확인할지"(경험 검증)에만 사용합니다. 공통 과제는 공고만으로 생성해 같은 공고 지원자 모두 같은 과제를 받습니다.
 - ③ 은 방향이 다른 두 경로(주장 → 역량 선택, 공고 역량 → 주장 확인)로 보고 ④ `compare` 가 규칙으로 합칩니다. 선택 경로만 고른 역량은 겹침으로 치지 않고 "확인 필요"로 표시합니다.
 
 단계별 판정 규칙·점수·검사는 [`docs/how-it-works.md`](docs/how-it-works.md) §1~§6, 그래프·State 설계 규칙은 [`.claude/skills/pipeline-graph/SKILL.md`](.claude/skills/pipeline-graph/SKILL.md).
@@ -74,15 +74,15 @@ approval ─ approved → finalize → END  /  revise → draft_spec  /  rejecte
 - 새로 만드는 기능형은 질문·자료 요청 횟수 한도가 없습니다 (2026-11-16, `analysis-stage.md` §4.4).
 - 기능형 1단계는 "분석 + 구현"입니다 — **문제 분석 판**(`draft_analysis_request`, #151)이 다 만든 명세를 배경 글·모호한 요청 글로 흐리고,
   공개 요구는 물어야 알 수 있는 요청자 지식(열림 조건 `ask_when` + 답)으로 둡니다. `CURRENT` v3 (2026-11-17).
-- 함정·원리는 실제 사례에 기댑니다 — 같은 회사의 공유 승인된 회사 사례가 먼저, 없으면 공개 사례(`incidents/public_v1/`).
+- 함정·원리는 실제 사례에 기댑니다 — 같은 회사에서 공유 승인한 회사 사례가 먼저, 없으면 공개 사례(`incidents/public_v1/`).
 
 ## 채용담당자 인터뷰 과제·회사 사례
 
-채용담당자가 대화로 팀의 실제 사례·기준 답안을 주면 그것으로 공통 과제를 만듭니다. 승인된 인터뷰 과제는 그 공고 지원자 실행에서 **만들거나 고치지 않고 그대로** 씁니다.
+채용담당자가 대화로 팀의 실제 사례·기준 답안을 주면 그것으로 공통 과제를 생성합니다. 승인한 인터뷰 과제는 그 공고 지원자 실행에서 **생성·수정 없이 그대로** 사용합니다.
 
 - 대화는 API + 상태(마법사)이고, 과제 만들기는 백그라운드 그래프(`seed → feature → request → slots → finish`, 이어서 하기 가능), 승인만 interrupt 그래프입니다.
-- 승인하면 인터뷰 사례가 회사 사례(`co:<직군>:…`)로 등록되고(공유 대기), 공유 승인을 따로 받은 사례만 같은 회사의 다른 공고가 씁니다.
-- 코딩 템플릿이 없는 직군은 사례형(명세가 곧 과제)으로 만듭니다.
+- 승인하면 인터뷰 사례를 회사 사례(`co:<직군>:…`)로 등록하고(공유 대기), 공유 승인을 따로 받은 사례만 같은 회사의 다른 공고에서 사용합니다.
+- 코딩 템플릿이 없는 직군은 사례형(명세가 곧 과제)으로 생성합니다.
 
 자세히: [`docs/how-it-works.md`](docs/how-it-works.md) §7, [`docs/design/recruiter-interview.md`](docs/design/recruiter-interview.md).
 
@@ -195,7 +195,7 @@ uv run python -m task_spec.builder --once    # 작업 하나만 처리하고 끝
 | `GET` | `/runs/{run_id}` | 실행 상태 (`running` · `awaiting_approval` · `done` · `rejected` · `failed`), 승인 대기 초안·요약 |
 | `GET` | `/runs/{run_id}/events` | 진행 상황 SSE |
 | `POST` | `/runs/{run_id}/approve` | 승인 결정으로 그래프 resume |
-| `POST` | `/runs/{run_id}/resume` | 재시작으로 끊겼거나(`interrupted`) 노드 오류로 멈춘(`failed`) 실행을 멈춘 노드부터 잇기 |
+| `POST` | `/runs/{run_id}/resume` | 서버 재시작으로 멈춘(`interrupted`) 실행·노드 오류로 멈춘(`failed`) 실행을 멈춘 노드부터 재개 |
 | `DELETE` | `/runs/{run_id}` | 멈춘 실행(`failed`·`interrupted`)과 그 지원자 파일·체크포인트 지우기. 끝난 실행은 409 |
 | `GET` | `/runs/{run_id}/spec` | 승인 확정본 (확정 전에는 404) |
 | `GET` | `/healthz` | DB·온톨로지 버전·LLM 키 설정 여부 |
