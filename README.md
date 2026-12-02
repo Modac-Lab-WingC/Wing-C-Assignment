@@ -84,7 +84,7 @@ approval ─ approved → finalize → END  /  revise → draft_spec  /  rejecte
 - 승인하면 인터뷰 사례를 회사 사례(`co:<직군>:…`)로 등록하고(공유 대기), 공유 승인을 따로 받은 사례만 같은 회사의 다른 공고에서 사용합니다.
 - 코딩 템플릿이 없는 직군은 사례형(명세가 곧 과제)으로 생성합니다.
 
-자세히: [`docs/how-it-works.md`](docs/how-it-works.md) §7, [`docs/design/recruiter-interview.md`](docs/design/recruiter-interview.md).
+자세히: [`docs/how-it-works-interview.md`](docs/how-it-works-interview.md) (단계별 동작·검사·함정 틀·승인), [`docs/design/recruiter-interview.md`](docs/design/recruiter-interview.md).
 
 ## 과제 생성 (builder)
 
@@ -356,6 +356,7 @@ data/           git 밖 — 원본·가명화본·실행 결과·온톨로지 �
 | 문서 | 내용 |
 |---|---|
 | [`how-it-works.md`](docs/how-it-works.md) | **지금 동작 설명** — 단계별 입력·처리·판정 기준·출력 (설계 문서보다 먼저 참조) |
+| [`how-it-works-interview.md`](docs/how-it-works-interview.md) | **채용담당자 인터뷰 동작 설명** — 사례 수집·과제 생성 그래프·검토 표시·함정 틀·승인 |
 | [`task-spec-schema.md`](docs/design/task-spec-schema.md) | 과제 명세 스키마 (SSOT — `schemas/domain.py` 와 같은 PR 에서 고침) |
 | [`feature-task-backend.md`](docs/design/feature-task-backend.md) | 기능 개발형 공통 과제 — 유형 선택, 숨은 요구, 두 단계, 평가 |
 | [`starter-templates.md`](docs/design/starter-templates.md) | 시작 코드 템플릿·검증·응시용/채점용 이미지·전달 |
