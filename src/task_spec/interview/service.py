@@ -1,7 +1,8 @@
 """채용담당자 인터뷰 업무 (D1, #262). 포크 api/routers/interviews.py 의 단계 처리를 FastAPI 밖으로 옮겼다.
 
 흐름: 기존 공고에서 시작(create) → ② 팀 맥락(message, 고정 질문) → ③ 사례 대화(message, LLM 후속 질문)
-→ ④ 처음 시도한 대응(trap) → ⑤ 성공 기준·기준 답안·답안 검증(success) → ⑥ 사례·답안 확인(validate·confirm).
+→ ④ 처음 시도한 대응(trap) → ⑤ 성공 기준·기준 답안·답안 검증(success — 사례 프롬프트 v5 이상은 기준 답안 전에 사례 정리 턴)
+→ ⑥ 사례·답안 확인(validate·confirm).
 앞 단계로 돌아가기(revise·project), 단계별 임시 저장(save_drafts), 폐기(discard), 보관 기간 정리(sweep).
 
 지키는 것:
@@ -70,8 +71,13 @@ from task_spec.interview.generation import thread_id as generation_thread_id
 from task_spec.interview.incident import (
     align_incident_evidence,
     attach_interview_cases,
+    cleanup_output_model,
+    conditions_told,
     edited_incident,
+    fill_cleanup_draft,
+    fix_output_model,
     incident_digest,
+    incident_output,
     prepare_incident,
     substantive_quote,
     validate_incident,
@@ -199,7 +205,7 @@ from task_spec.schemas.interview_approval import InterviewApprovalDecision, Inte
 from task_spec.schemas.interview_incident import (
     IncidentFact,
     IncidentInterviewInput,
-    IncidentInterviewOutput,
+    IncidentInterviewOutputV5,
 )
 from task_spec.schemas.interview_state import (
     ANSWER_MAX,
@@ -246,6 +252,8 @@ logger = logging.getLogger(__name__)
 
 INCIDENT_PROMPT = "interview_incident_extended"
 D1_PROMPTS = (INCIDENT_PROMPT, ANSWER_PROMPT, CHECK_PROMPT)
+# ⑤ 정리 턴이 바꾸는 사례 칸 (#351 순서 3 H2 — ④·⑤ 답에서 나오는 칸만, _cleanup_incident)
+_CLEANUP_FIELDS: tuple[IncidentFact, ...] = ("accepted_fixes", "naive_fix", "why_naive_fails")
 _LLM_ERRORS = (SchemaViolation, EmptyResponse, TransientLLMError, ValueError)
 # 화면의 9단계 번호 (포크 DESIGN.md) — 그 단계를 제출하면 그 단계의 원문 임시 저장을 지운다
 STEP_CHAT, STEP_TRAP, STEP_SUCCESS, STEP_REVIEW = "3", "4", "5", "6"
@@ -307,6 +315,18 @@ class _MaterialCheck(NamedTuple):
     provenance: list[Provenance]
     gaps: list[str]
     analysis: MaterialAnalysis | None = None
+
+
+class _IncidentDraft(NamedTuple):
+    """사례 프롬프트 한 번의 결과 — 초안(미완성이면 None) · 빠진 칸 · 다음 질문 · 근거 인용(원문 대조·글 검사를 거친) ·
+    사례 인터뷰 글의 발생 조건(초안이 있을 때 — interview.incident.conditions_told) · provenance."""
+
+    draft: PublicIncident | None
+    missing: list[IncidentFact]
+    question: str
+    evidence: dict[IncidentFact, list[str]]
+    conditions: str
+    provenance: Provenance
 
 
 class _FrameResult(NamedTuple):
@@ -512,7 +532,7 @@ class InterviewService:
             **state.model_dump(mode="json"),
             "generation": self._generation_summary(row),
             # ⑥ 사례 확인 화면의 칸 점검 (#351, LLM 없음) — 담당자가 고칠 수 있을 때 README 칸 규칙을 어긴 곳을 보인다. 막지 않는다
-            "incident_checks": content_flags(incident, material=False)
+            "incident_checks": content_flags(incident, material=False, fix_tags=self._fix_tags_on())
             if incident is not None
             and state.stage not in CLOSED_STAGES
             and state.incident_source
@@ -827,6 +847,111 @@ class InterviewService:
             raise InterviewInvalid("빈 답변은 저장할 수 없습니다")
         return answer
 
+    def _incident_context(self, state: InterviewState) -> dict[str, Any]:
+        """사례 프롬프트의 context_json — 프로젝트 글·공고 줄·④ 답·팀 맥락 (가명화한 상태 글만)."""
+        context: dict[str, Any] = {
+            "brief": [],  # 포크의 채용 방향 문답(D3) — 기존 공고에서 시작하면 비어 있다
+            "project": state.project.model_dump(),
+            "jd_text": state.jd_text,
+            "trap_answers": state.trap_answers.model_dump() if state.trap_answers else None,
+        }
+        team = state.team_context.model_dump(exclude_none=True)
+        if team:
+            context["assessment_context"] = team
+        return context
+
+    @staticmethod
+    def _incident_sources(state: InterviewState) -> list[str]:
+        """사례 근거 원문 — 담당자 진술만 (프로젝트 글·③ 대화의 담당자 답·④ 답). 공고 줄은 맥락이다 (⑤ answer_sources 와 같은 원문).
+        공고 줄을 인용하면 그 칸을 다시 묻는다 — 예전에는 ③ 이 공고 인용을 받아 주고 ⑤ 가 같은 503 을 되풀이했다 (#351 M15, 프롬프트도
+        공고를 근거로 쓰지 말라 함)."""
+        trap = state.trap_answers.model_dump() if state.trap_answers else {}
+        return [
+            *state.project.model_dump().values(),
+            *(m.text for m in state.incident_messages if m.role == "user"),
+            *(v for v in trap.values() if isinstance(v, str)),
+        ]
+
+    async def _incident_draft(
+        self,
+        state: InterviewState,
+        mapping: RunMapping,
+        *,
+        incident_id: str,
+        context: dict[str, Any],
+        source: str,
+        on_delta: TextCallback | None = None,
+        base: PublicIncident | None = None,
+    ) -> _IncidentDraft:
+        """사례 프롬프트 한 번 — 대화 전체와 맥락을 보내 사례 초안(또는 빠진 칸·다음 질문)을 받는다. ③ 턴과 ⑤ 정리 턴이 같이 쓴다.
+
+        출력 모델은 프롬프트 판의 것 — v4 IncidentInterviewOutput 은 그대로, v5 IncidentInterviewOutputV5 는 v4 꼴로 바꿔(incident_output)
+        같은 검사를 탄다. 근거 인용은 원문(source)에서만, 수치는 담당자 진술 + 모델이 본 공고 줄·팀 맥락 값에서 (#351 M16 — 팀 맥락 답의 수가
+        거짓 503 이었다). 칸 이름의 숫자('90일')는 넣지 않는다 — 모든 칸에서 '90' 을 허용하게 된다 (반박 검토 10)."""
+        llm, prompts = self._require_ready()
+        template = prompts.get(INCIDENT_PROMPT)
+        stored_json = self._stored_json(mapping)
+        result = await self._llm(
+            call_korean(
+                llm,
+                assemble(
+                    template,
+                    IncidentInterviewInput(
+                        sub=state.incident_sub,
+                        context_json=stored_json(context),
+                        conversation_json=stored_json(model_conversation(state.incident_messages)),
+                    ),
+                    ontology_version=self.ontology_version,
+                ),
+                # v5 — 정답 조치를 README 꼴로 바꿀 수 있는지도 출력 검증에서 (빈 조치 글은 형식 재요청). ⑤ 정리 턴(base)은 정답 조치
+                # 밖 칸을 비워도 받는다 (cleanup_output_model — 비운 칸은 지금 초안에서 채운다)
+                fix_output_model(
+                    cleanup_output_model(template.output_model)
+                    if base is not None
+                    else template.output_model
+                ),
+                on_delta=on_delta,
+            )
+        )
+        parsed = fill_cleanup_draft(result.parsed, base) if base is not None else result.parsed
+        output = incident_output(parsed)
+        evidence, _ = align_incident_evidence(output.evidence, source)
+        check = self._check(mapping)
+        # 근거 인용도 LLM 글이다 — 저장·응답 전에 같은 검사 (privacy-auditor L2)
+        evidence = {field: [check(q) for q in quotes] for field, quotes in evidence.items()}
+        if base is not None:
+            # ⑤ 정리 턴 — 정리 턴이 바꾸지 않는 칸의 근거는 지금 상태의 근거로 (모델은 정답 조치 근거만 인용하고 나머지를 빼곤 해 '미완성'
+            # 으로 정리 턴 3/10 이 실패했다, 2026-12-01 dev). 정리 턴이 바꾸는 칸은 모델 근거가 있으면 그것, 없으면 지금 근거.
+            # 발생 조건 요약(완성 판정에만)이 비면 지금 근거 인용으로 — 정리 턴은 발생 조건을 바꾸지 않는다
+            evidence = state.incident_evidence | {
+                k: v for k, v in evidence.items() if v and k in _CLEANUP_FIELDS
+            }
+            if not output.conditions.strip():
+                told = " / ".join(state.incident_evidence.get("conditions", []))
+                output = output.model_copy(update={"conditions": told})
+        draft, missing, question = prepare_incident(
+            output.model_copy(update={"evidence": evidence}),
+            incident_id=incident_id,
+            sub=state.incident_sub,
+            source=source,
+            check=check,
+            number_source=number_source(state, source),
+        )
+        # 발생 조건은 증상이 아니라 사례 인터뷰 글에 — 담당자 말 그대로(근거 인용) (H1)
+        conditions = "" if draft is None else conditions_told(evidence, output.conditions, check)
+        return _IncidentDraft(draft, missing, question, evidence, conditions, result.provenance)
+
+    def _fix_tags_on(self) -> bool:
+        """정답 조치 태그 점검을 켤지 (M9 — #351 순서 3, 사용자 결정: 인터뷰 경로만). 사례 프롬프트가 태그를 구조로 쓰는 판(v5 이상 —
+        IncidentInterviewOutputV5)일 때만 — v4 사례는 태그가 없어 모든 조치가 걸린다. 공유·재사용 회사 사례는 켜지 않는다 (옛 사례가 모두
+        걸려 신호가 약하다)."""
+        return self.prompts is not None and self._incident_cleanup_on(self.prompts)
+
+    def _incident_cleanup_on(self, prompts: PromptRegistry) -> bool:
+        """⑤ 정리 턴을 돌릴지 — 사례 프롬프트 출력이 v5 구조(IncidentInterviewOutputV5)일 때만. v4 는 정리 모드 지시가 없다 —
+        CURRENT 를 v4 로 되돌리면 정리 턴도 함께 꺼진다 (코드 되돌림 없음)."""
+        return issubclass(prompts.get(INCIDENT_PROMPT).output_model, IncidentInterviewOutputV5)
+
     async def _incident_turn(
         self,
         state: InterviewState,
@@ -840,66 +965,23 @@ class InterviewService:
         trap_step: ④ 제출에서 부른다 — 다른 칸이 빠져 ③ 으로 돌아가면 질문 앞에 이유를 붙이고, 처음 대응이 여전히
         빠지면 저장하지 않고 오류 (④ 를 고쳐 다시 내면 된다). ③ 에서 그렇게 되면 ④ 로 돌려보낸다.
         """
-        llm, prompts = self._require_ready()
-        context: dict[str, Any] = {
-            "brief": [],  # 포크의 채용 방향 문답(D3) — 기존 공고에서 시작하면 비어 있다
-            "project": state.project.model_dump(),
-            "jd_text": state.jd_text,
-            "trap_answers": state.trap_answers.model_dump() if state.trap_answers else None,
-        }
-        team = state.team_context.model_dump(exclude_none=True)
-        if team:
-            context["assessment_context"] = team
-        conversation = model_conversation(state.incident_messages)
-        stored_json = self._stored_json(mapping)
+        self._require_ready()
         if state.incident_id is None:
             state.incident_id = new_incident_id(state.incident_sub)
         try:
-            result = await self._llm(
-                call_korean(
-                    llm,
-                    assemble(
-                        prompts.get(INCIDENT_PROMPT),
-                        IncidentInterviewInput(
-                            sub=state.incident_sub,
-                            context_json=stored_json(context),
-                            conversation_json=stored_json(conversation),
-                        ),
-                        ontology_version=self.ontology_version,
-                    ),
-                    IncidentInterviewOutput,
-                    on_delta=on_delta,
-                )
-            )
-            # 근거 인용은 담당자 진술에서만 — 공고 줄은 맥락이다 (⑤ answer_sources 와 같은 원문). 공고 줄을 인용하면 그 칸을 다시
-            # 묻는다 — 예전에는 ③ 이 공고 인용을 받아 주고 ⑤ 가 같은 503 을 되풀이했다 (#351 M15, 프롬프트도 공고를 근거로 쓰지 말라 함)
-            source = "\n".join(
-                [
-                    *context["project"].values(),
-                    *(m.text for m in state.incident_messages if m.role == "user"),
-                    *(
-                        v
-                        for v in (
-                            state.trap_answers.model_dump() if state.trap_answers else {}
-                        ).values()
-                        if isinstance(v, str)
-                    ),
-                ]
-            )
-            # 수치는 담당자 진술 + 모델이 본 공고 줄·팀 맥락 값에서 (#351 M16 — 팀 맥락 답의 수가 거짓 503 이었다). 칸 이름의 숫자('90일')는
-            # 넣지 않는다 — 모든 칸에서 '90' 을 허용하게 된다 (반박 검토 10). 비고(notes)는 생성 입력이 아니라 대조에서 뺀다 (incident.py)
-            allowed_numbers = number_source(state, source)
-            evidence, _ = align_incident_evidence(result.parsed.evidence, source)
-            check = self._check(mapping)
-            # 근거 인용도 LLM 글이다 — 저장·응답 전에 같은 검사 (privacy-auditor L2)
-            evidence = {field: [check(q) for q in quotes] for field, quotes in evidence.items()}
-            draft, missing, question = prepare_incident(
-                result.parsed.model_copy(update={"evidence": evidence}),
+            turn = await self._incident_draft(
+                state,
+                mapping,
                 incident_id=state.incident_id,
-                sub=state.incident_sub,
-                source=source,
-                check=self._check(mapping),
-                number_source=allowed_numbers,
+                context=self._incident_context(state),
+                source="\n".join(self._incident_sources(state)),
+                on_delta=on_delta,
+            )
+            draft, missing, question, evidence = (
+                turn.draft,
+                turn.missing,
+                turn.question,
+                turn.evidence,
             )
             if draft is not None:
                 if state.trap_answers is not None:
@@ -908,7 +990,7 @@ class InterviewService:
                         state.trap_answers,
                         written_from_trap=_quotes_trap(evidence, state.trap_answers),
                     )
-                draft = attach_interview_cases(draft, state)
+                draft = attach_interview_cases(draft, state, conditions=turn.conditions)
         except _LLM_ERRORS as exc:
             logger.warning("interview_incident_rejected type=%s", type(exc).__name__)
             raise InterviewUnavailable(
@@ -944,7 +1026,7 @@ class InterviewService:
             if draft
             else "incident_interview"
         )
-        state.incident_provenance = [*state.incident_provenance, result.provenance]
+        state.incident_provenance = [*state.incident_provenance, turn.provenance]
         if question:
             state.incident_messages = [
                 *state.incident_messages,
@@ -1024,6 +1106,79 @@ class InterviewService:
             return await self._save(row, revision, state, mapping, steps=(STEP_TRAP,))
 
     # ================================================================ ⑤ 성공 기준 → 기준 답안 → 검증
+    async def _cleanup_incident(self, state: InterviewState, mapping: RunMapping) -> bool:
+        """⑤ 정리 턴 (#351 순서 3 H2) — success 가 성공 기준을 저장한 뒤 기준 답안 전에 부른다 (사례 프롬프트 v5 이상만,
+        _incident_cleanup_on). 평가(eval/interview)가 이 메서드를 감싸 결과를 센다 — 이름·반환을 바꾸지 않는다.
+
+        사례 프롬프트를 한 번 더 불러 대화를 마친 사례 전체를 다시 쓴다 (프롬프트 '정리 모드' — context_json 에 success_answers): 담당자가
+        인정한 대안(alternatives)을 정답 조치로, 불변 조건(invariants)을 그 조치의 조건으로. context_json·근거 원문에 ⑤ 답(성공 기준·보충
+        답 — 가명화한 상태 글)을 더한다. 사례 전체를 다시 쓰므로 ⑤ 를 다시 내도 조치가 쌓이지 않는다.
+        완성 초안이면 초안·근거(incident_evidence)를 바꾸고 ④ 답을 다시 적용해(④ 답을 인용해 두 칸을 썼으면 모델 글 — #352 M3 남은 길) True.
+        미완성·형식 오류·LLM 오류면 이전 초안을 그대로 두고 로그만 남겨 False — ⑤ 를 막지 않는다. ③ 턴과 달리 ⑤ 답·보충 답을 지우지
+        않는다 (reset_answers 없음). 검증 지문은 이 초안으로 맞는다 — success 가 바뀐 초안으로 기준 답안·검증(check_answer 의
+        incident_sha256)을 만들고 ⑥ 이 같은 초안으로 대조한다."""
+        before, trap, success = state.incident_draft, state.trap_answers, state.success_answers
+        if before is None or trap is None or success is None:
+            return False
+        answers = success.model_dump()
+        # 보충 답 — 질문은 ⑤ 모델 글(검사를 거친)이라 맥락으로만, 근거 원문에는 담당자 답만 (⑤ answer_sources 와 같다)
+        clarifications = [
+            {"question": c.question, "answer": c.answer} for c in state.answer_clarifications
+        ]
+        context = self._incident_context(state)
+        context["success_answers"] = answers | (
+            {"clarifications": clarifications} if clarifications else {}
+        )
+        # 근거 원문 = ③ 원문 + ⑤ 답 — ⑤ 검증 원문(answer_sources)에 다 들어 있어 정리한 근거 인용으로 검증(check_answer)이 막히지 않는다
+        source = "\n".join(
+            [
+                *self._incident_sources(state),
+                *(v for v in answers.values() if isinstance(v, str) and v.strip()),
+                *(c.answer for c in state.answer_clarifications),
+            ]
+        )
+        turn: _IncidentDraft | None = None
+        try:
+            turn = await self._incident_draft(
+                state,
+                mapping,
+                incident_id=before.incident_id,
+                context=context,
+                source=source,
+                base=before,
+            )
+            if turn.draft is None:
+                logger.warning(
+                    "interview_incident_cleanup_incomplete missing=%d", len(turn.missing)
+                )
+                # 쓰지 않은 호출도 쓴 비용은 남긴다 (llm-client — 실패 호출도 provenance, 반박 검토 2차 4)
+                state.incident_provenance = [*state.incident_provenance, turn.provenance]
+                return False
+            # ④·⑤ 에서 나오는 칸만 바꾼다 — 정답 조치(⑤ 대안·불변 조건)·흔한 처방·실패 이유(④ 답). 그 밖의 칸은 지금 초안 그대로: ⑥ 에서
+            # 담당자가 고친 뒤 ④ 로 돌아와 ⑤ 를 다시 내도 그 수정이 덮이지 않는다 (반박 검토 2차 1 — 상태에 '고쳤음' 칸을 둘 수 없다,
+            # 되돌리기 안전). v4 도 ④ 로 돌아오면 흔한 처방·실패 이유를 새 ④ 답으로 덮는다
+            merged = before.model_copy(update={k: getattr(turn.draft, k) for k in _CLEANUP_FIELDS})
+            draft = _with_trap(merged, trap, written_from_trap=_quotes_trap(turn.evidence, trap))
+            cleaned = attach_interview_cases(draft, state)
+        except (*_LLM_ERRORS, InterviewError) as exc:
+            logger.warning("interview_incident_cleanup_failed type=%s", type(exc).__name__)
+            # 초안을 받은 뒤(④ 답 적용·인터뷰 글 만들기) 실패해도 그 호출의 비용은 남긴다 (반박 검토 3차 2)
+            spent = turn.provenance if turn is not None else getattr(exc, "provenance", None)
+            if spent is not None:
+                state.incident_provenance = [*state.incident_provenance, spent]
+            return False
+        state.incident_draft = cleaned
+        state.incident_evidence = state.incident_evidence | {
+            k: v for k, v in turn.evidence.items() if k in _CLEANUP_FIELDS
+        }
+        state.incident_provenance = [*state.incident_provenance, turn.provenance]
+        logger.info(
+            "interview_incident_cleaned fixes_before=%d fixes=%d",
+            len(before.accepted_fixes),
+            len(cleaned.accepted_fixes),
+        )
+        return True
+
     def _record_validation(self, state: InterviewState, record: AnswerValidationRecord) -> None:
         state.answer_validation = record
         state.unconfirm()
@@ -1054,6 +1209,9 @@ class InterviewService:
             self._require_interview_case(state)
             if state.incident_draft is None or state.trap_answers is None:
                 raise InterviewInvalid("사례와 처음 시도한 대응을 먼저 확인해 주세요")
+            # ⑤ 첫 제출 — ③·④ 가 ⑤ 답을 지운 뒤(reset_answers) 처음 내는 것. 보충 질문 라운드(⑤ 답이 이미 있다)와 ⑥ 에서 ⑤ 로
+            # 돌아와 다시 내는 것(incident_review 단계이거나 revise 로 돌아와 ⑤ 답이 남아 있다)은 아니다 — 정리 턴은 첫 제출에서만
+            first_submission = state.stage == "success_interview" and state.success_answers is None
             llm, prompts = self._require_ready()
             mapping = self._mapping(interview_id)
             raw = dict(
@@ -1076,6 +1234,10 @@ class InterviewService:
             except ValueError as exc:
                 raise InterviewInvalid(str(exc)) from None
             state.success_answers = SuccessAnswers(**success)
+            # ⑤ 정리 턴 (#351 순서 3 H2) — 대안·불변 조건을 사례의 정답 조치로. 실패하면 이전 초안으로 그대로 이어 간다.
+            # 첫 제출에서만 — 다시 내는 ⑤ 에서 돌리면 ⑥ 에서 담당자가 고친 초안을 대화에서 다시 쓴 사례로 덮는다 (반박 검토 High)
+            if first_submission and self._incident_cleanup_on(prompts):
+                await self._cleanup_incident(state, mapping)
             check = self._check(mapping)
             stored_json = self._stored_json(mapping)
             incident = state.incident_draft
@@ -1603,6 +1765,13 @@ class InterviewService:
             )
         return MadeTask(task=g.task, provenance=list(g.task_provenance), flags=list(g.task_flags))
 
+    def _shown_examples(self, provenance: Sequence[Provenance]) -> list[PublicIncident]:
+        """재료 생성 입력에 보인 공개 재료 — provenance 의 예시 id(fewshot_ids)를 서비스 공개 재료에서 되찾는다 (없는 id 는 건너뜀).
+        재료 v3 는 이 공개 재료(catalog)에서 예시를 고르므로 보인 예시는 모두 찾는다."""
+        ids = dict.fromkeys(i for p in provenance for i in p.fewshot_ids)
+        found = (incident_by_id(self.public_incidents, i) for i in ids)
+        return [inc for inc in found if inc is not None]
+
     async def _material_check(
         self, coding: PublicIncident, inp: _GenerationInputs, *, shared: bool = False
     ) -> _MaterialCheck:
@@ -1768,7 +1937,11 @@ class InterviewService:
             if inp.interview:
                 self._registrable(inp.incident)
             # 사례 칸 점검 (#351) — 사례형은 사례가 곧 생성 입력이다. 쓰지 않는 기능형 칸은 보지 않는다
-            flags = content_flags(inp.incident, material=False) if inp.interview else []
+            flags = (
+                content_flags(inp.incident, material=False, fix_tags=self._fix_tags_on())
+                if inp.interview
+                else []
+            )
             return {"coding_incident": inp.incident, "seed_provenance": [], "seed_flags": flags}
         if step == "seed":
             if inp.interview:
@@ -1787,14 +1960,20 @@ class InterviewService:
                         public_examples=seed_examples(
                             self.public_incidents or {}, inp.coding_template
                         ),
+                        catalog=self.public_incidents,  # 재료 v3 예시 후보 — 서비스가 읽은 공개 재료 그대로
                     )
                 )
                 self._registrable(coding)
                 checked = await self._material_check(coding, inp)
                 framed = await self._trap_frame(coding, inp, checked.analysis)
-                # 사례·재료 칸 점검 (#351, LLM 없음) — README 칸 규칙·함정 관문·한자·공개 예시 닮음. 막지 않고 표시만
-                examples = seed_example_incidents(self.public_incidents or {}, inp.coding_template)
-                checks = content_flags(coding, examples=examples)
+                # 사례·재료 칸 점검 (#351, LLM 없음) — README 칸 규칙·함정 관문·한자·공개 예시 닮음. 막지 않고 표시만.
+                # 닮음은 이번 재료 생성에 실제로 보인 예시와 — provenance 에 기록한 예시 id (v2 는 앞 두 건, v3 는 주제가 먼 재료).
+                # v2 예시 목록과 비교하면 v3 가 보이지 않은 예시를 닮았다고 하고 보인 예시는 놓친다 (재료 검토 H1)
+                checks = content_flags(
+                    coding,
+                    examples=self._shown_examples(seed_provenance),
+                    fix_tags=self._fix_tags_on(),
+                )
                 return {
                     "coding_incident": coding,
                     "seed_provenance": [*seed_provenance, *checked.provenance, *framed.provenance],

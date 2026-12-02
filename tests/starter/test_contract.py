@@ -707,7 +707,8 @@ def test_fit_covers_connects_loose_elements_by_their_own_refs() -> None:
         TaskContract.model_validate(_contract()),
         [],
     )
-    # refs 가 공개 수용 기준뿐이면 잇지 않는다 — 어느 요구와 관련인지 계약에서 알 수 없다 (#180: 예전엔 covers[p2] 를 만들어 통과)
+    # refs 가 공개 수용 기준뿐이고 명세에 그 기준이 확인하는 요구가 없으면(예전 판 명세) 잇지 않는다 — 어느 요구와 관련인지 알 수 없다
+    # (#180: 예전엔 covers[p2] 를 만들어 통과)
     only_ac = _spec(req_ids=("r1",))
     fitted, _ = fit_covers(contract, only_ac)
     assert "p2" not in fitted.covers
@@ -718,6 +719,40 @@ def test_fit_covers_connects_loose_elements_by_their_own_refs() -> None:
         "연결되지 않은 계약 요소",
         "e2",
     )
+
+
+def test_fit_covers_links_acceptance_only_refs_to_the_requirements_they_verify() -> None:
+    """2026-12-01 알파 (Java, 인터뷰 재료): 공개 테스트로 재고를 확인하는 조회 API 가 refs 에 수용 기준 p1 만 적어 '연결되지 않은 요소'
+    재요청 3회가 모두 실패했다 (같은 과제를 다시 돌리면 통과 — 모델 답에 따라 갈림). 명세는 그 기준이 확인하는 요구를 안다
+    (acceptance_public[].req_ids) — 코드가 그 요구에 잇는다. 공개 요구가 아닌 id 는 잇지 않는다."""
+    c = _contract()
+    c["covers"] = {"r1": ["e1", "m1", "m2"]}
+    contract = TaskContract.model_validate(c)
+    spec = _spec(
+        req_ids=("r1",), ac_reqs={"p2": ("r1", "r9")}
+    )  # e2 refs r2·p2 — r2 는 공개 요구가 아님
+    fitted, notes = fit_covers(contract, spec)
+    assert fitted.covers["r1"] == ["e1", "m1", "m2", "e2"] and "r9" not in fitted.covers
+    assert _has(notes, "e2", "covers r1", "공개 수용 기준이 확인하는 요구로")
+    assert not _has(
+        check_contract(
+            fitted, HiddenPlan.model_validate(_plan()), spec, _manifest(), BACKEND_SEED
+        ).problems,
+        "연결되지 않은 계약 요소",
+    )
+
+
+def test_spec_view_reads_which_requirements_each_acceptance_verifies() -> None:
+    """SpecView.ac_reqs — 명세의 공개 수용 기준 → 확인하는 공개 요구. 예전 판 명세(req_ids 비어 있음)는 싣지 않는다."""
+    from tests.starter.test_plan_contract import _task
+
+    task = _task(
+        acceptance_public=[
+            {"ac_id": "p1", "text": "성공한 변경 1건이면 이력 1건", "req_ids": ["r1"]},
+            {"ac_id": "p2", "text": "조회 결과는 최신순"},
+        ]
+    )
+    assert SpecView.from_task(task).ac_reqs == {"p1": ("r1",)}
 
 
 def test_acceptance_criterion_keys_are_dropped_from_covers() -> None:
