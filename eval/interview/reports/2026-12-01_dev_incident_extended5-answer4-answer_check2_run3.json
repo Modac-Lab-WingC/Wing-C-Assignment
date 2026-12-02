@@ -1,0 +1,945 @@
+{
+ "split": "dev",
+ "versions": {
+  "interview_incident_extended": 5,
+  "interview_answer": 4,
+  "interview_answer_check": 2
+ },
+ "model": "opencode:qwen3.8-flash",
+ "meta": {
+  "versions": {
+   "interview_incident_extended": 5,
+   "interview_answer": 4,
+   "interview_answer_check": 2
+  },
+  "pins": {
+   "interview_incident_extended": 5
+  },
+  "prompts": {
+   "interview_incident_extended": {
+    "version": 5,
+    "model": "opencode:qwen3.8-flash",
+    "eval": "pending",
+    "sha256": "259782a348ff",
+    "prompt_sha256": "fddb1314722e"
+   },
+   "interview_answer": {
+    "version": 4,
+    "model": "opencode:qwen3.8-flash",
+    "eval": "pending",
+    "sha256": "9ae193863a25",
+    "prompt_sha256": "79f98e7d434e"
+   },
+   "interview_answer_check": {
+    "version": 2,
+    "model": "opencode:qwen3.8-flash",
+    "eval": "pending",
+    "sha256": "a152374dc5b7",
+    "prompt_sha256": "23140b911c19"
+   }
+  },
+  "prompts_used": [
+   "interview_answer@4",
+   "interview_answer_check@2",
+   "interview_incident_extended@5"
+  ],
+  "cleanup": {
+   "on": true,
+   "calls": 11
+  },
+  "git": {
+   "head": "a129bba53c504282c18d36e7b643c0ad88aa5c82",
+   "dirty": true,
+   "changed": 26,
+   "changed_paths": [
+    "docs/share/task-generation-overview.md",
+    "docs/share/wing-build-approval-not-a-trap.md",
+    "docs/share/wing-company-incident-spec.md",
+    "docs/share/wing-interview-content-checks.md",
+    "docs/share/wing-recruiter-interview-spec.md",
+    "docs/share/wing-run-screen-spec.md",
+    "eval/interview/reports/2026-12-01_dev_incident_extended4-answer4-answer_check2.json",
+    "eval/interview/reports/2026-12-01_dev_incident_extended4-answer4-answer_check2.md",
+    "eval/interview/reports/2026-12-01_dev_incident_extended4-answer4-answer_check2_run2.json",
+    "eval/interview/reports/2026-12-01_dev_incident_extended4-answer4-answer_check2_run2.md",
+    "eval/interview/reports/2026-12-01_dev_incident_extended5-answer4-answer_check2.json",
+    "eval/interview/reports/2026-12-01_dev_incident_extended5-answer4-answer_check2.md",
+    "eval/interview/reports/2026-12-01_dev_incident_extended5-answer4-answer_check2_run2.json",
+    "eval/interview/reports/2026-12-01_dev_incident_extended5-answer4-answer_check2_run2.md",
+    "eval/interview_task/reports/2026-12-01_dev_probe_feature_seed3-targeted_answer2.json",
+    "eval/interview_task/reports/2026-12-01_dev_probe_feature_seed3-targeted_answer2.md",
+    "eval/interview_task/reports/2026-12-01_dev_probe_feature_seed3-targeted_answer2_run2.json",
+    "eval/interview_task/reports/2026-12-01_dev_probe_feature_seed3-targeted_answer2_run2.md",
+    "eval/interview_task/reports/2026-12-01_dev_seed_feature_seed2-targeted_answer2.json",
+    "eval/interview_task/reports/2026-12-01_dev_seed_feature_seed2-targeted_answer2.md"
+   ]
+  },
+  "criteria_sha256": {
+   "incident": "7c29f652ab2d"
+  }
+ },
+ "summary": {
+  "samples": 5,
+  "completion": 0.8,
+  "reasks": 0,
+  "leading": 1,
+  "unavailable_ratio": 0.265,
+  "targeted": 0.818,
+  "incident_turns_mean": 2.2,
+  "clarify_rounds": 0,
+  "trap_returns": 0,
+  "step_seconds_mean": 23.4,
+  "step_seconds_p90": 57.4,
+  "tokens": {
+   "in": 105046,
+   "out": 66834,
+   "reasoning": 43319
+  },
+  "cost_usd": 0.0472,
+  "cost_per_incident": 0.0094,
+  "incident_samples": 5,
+  "incident_missing": 0,
+  "incident_rule_clean": 1.0,
+  "incident_fix_tagged": 1.0,
+  "fix_trap_cases": 0.75,
+  "alt_reflected": 1.0,
+  "cleanup_ok": 0.909,
+  "naive_raw": 2,
+  "incident_symptom_condition": 0,
+  "symptom_leading": 0,
+  "surface_arrow": 1.0,
+  "incident_cjk": 0,
+  "trap_cases": 4,
+  "cleanup_calls": 11,
+  "source_literals_filled": 4,
+  "hypotheses_filled": 0,
+  "criteria": {
+   "completion": {
+    "rule": ">= 0.8",
+    "pass": true
+   },
+   "reasks": {
+    "rule": "<= 1",
+    "pass": true
+   },
+   "unavailable_ratio": {
+    "rule": "<= 0.2",
+    "pass": false
+   },
+   "incident_missing": {
+    "rule": "<= 0",
+    "pass": true
+   },
+   "incident_fix_tagged": {
+    "rule": ">= 0.9",
+    "pass": true
+   },
+   "fix_trap_cases": {
+    "rule": ">= 0.75",
+    "pass": true
+   },
+   "alt_reflected": {
+    "rule": ">= 0.8",
+    "pass": true
+   },
+   "cleanup_ok": {
+    "rule": ">= 0.8",
+    "pass": true
+   },
+   "naive_raw": {
+    "rule": "<= 0",
+    "pass": false
+   },
+   "incident_symptom_condition": {
+    "rule": "<= 0",
+    "pass": true
+   },
+   "symptom_leading": {
+    "rule": "<= 0",
+    "pass": true
+   },
+   "incident_rule_clean": {
+    "rule": ">= 0.8",
+    "pass": true
+   },
+   "surface_arrow": {
+    "rule": ">= 0.8",
+    "pass": true
+   },
+   "incident_cjk": {
+    "rule": "<= 0",
+    "pass": true
+   }
+  },
+  "passed": false
+ },
+ "results": [
+  {
+   "id": "dev-01-payment-duplicate",
+   "tags": [
+    "이름",
+    "재시도"
+   ],
+   "completed": true,
+   "end_stage": "competencies",
+   "incident_turns": 2,
+   "reasks": [],
+   "leading": [],
+   "targeted": [
+    true,
+    true
+   ],
+   "llm_steps": 5,
+   "unavailable": 0,
+   "clarify_rounds": 0,
+   "trap_returns": 0,
+   "validation_passed": true,
+   "issues": [],
+   "failure": "",
+   "step_seconds": [
+    4.7,
+    4.8,
+    10.7,
+    24.4,
+    57.4
+   ],
+   "tokens": {
+    "in": 22061,
+    "out": 12745,
+    "reasoning": 7992
+   },
+   "cost_usd": 0.009299,
+   "prompts_used": [
+    "interview_answer@4",
+    "interview_answer_check@2",
+    "interview_incident_extended@5"
+   ],
+   "transcript": [
+    {
+     "role": "assistant",
+     "text": "선택한 공고의 업무 중 이번 과제로 다룰 실제 문제 한 가지를 알려주세요. 공고와 앞선 답변에 없는 사례 내용을 보태 주세요."
+    },
+    {
+     "role": "user",
+     "text": "결제팀 [PERSON_1] 대리가 처음 알렸는데, 결제 대행사 응답이 늦을 때 같은 주문이 두 번 결제되는 일이 있었습니다."
+    },
+    {
+     "role": "assistant",
+     "text": "결제 대행사 응답이 늦을 때 같은 주문이 두 번 결제된 현상을 확인하셨군요. 그 때 시스템 내부에서 어떤 동작이 일어나서 중복 결제가 발생했는지, 확인된 원인을 알려주세요."
+    },
+    {
+     "role": "user",
+     "text": "결제 로그에서 같은 주문 번호로 승인이 두 번 기록된 것을 확인했고, 결제 요청에 요청 식별 키가 없어서 재시도가 새 결제로 처리된 것이 원인이었습니다."
+    },
+    {
+     "role": "assistant",
+     "text": "요청 식별 키 부재가 재시도를 새 결제로 만든 원인이었군요. 그 뒤 실제로 어떤 조치를 취해서 중복 결제가 멈췄는지 알려주세요."
+    },
+    {
+     "role": "user",
+     "text": "주문 번호로 요청 식별 키를 만들어 같은 키로 다시 오면 처음 결과를 돌려주게 바꿨고, 그 뒤로 같은 조건에서 중복 승인이 생기지 않았습니다."
+    }
+   ],
+   "incident": {
+    "incident_id": "co:sw.backend:1e53522bf28c",
+    "sub": "sw.backend",
+    "title": "결제 대행사 응답 지연 시 요청 식별 키 부재로 인한 중복 결제",
+    "org": "[ORG_1]",
+    "url": "",
+    "published": "",
+    "source_lang": "ko",
+    "symptom": "결제 대행사 응답이 늦을 때 같은 주문 번호로 승인이 두 번 기록됨",
+    "naive_fix": "앱의 자동 재시도를 껐다.",
+    "root_cause": "결제 요청에 요청 식별 키가 없어, 응답 지연으로 발생한 재시도가 새 결제로 처리되어 중복 승인이 발생",
+    "why_naive_fails": "네트워크가 잠깐 끊기면 결제가 그대로 실패해 문의가 늘었다. 중복의 원인은 재시도가 아니라 같은 요청을 구분하지 못한 것이므로, 재시도를 끄면 정상 복구만 막혔다.",
+    "key_insight": "재시도 횟수보다 같은 요청을 구분할 식별 키의 유무가 중복의 직접 원인",
+    "deep_structure": "외부 의존성 응답 지연 시 재시도가 불가피한 구조에서는 재시도 억제보다 요청의 멱등성을 보장하는 식별 키 설계가 근본 해결책",
+    "surface": [
+     "결제 대행사 응답 → 외부 API 응답",
+     "주문 번호 → 거래 고유 식별자",
+     "중복 결제 → 중복 처리"
+    ],
+    "tech": [
+     "REST API"
+    ],
+    "verified": false,
+    "notes": "공고 맥락: 결제 API 개발과 장애 대응, 90일 기대 성과: 반복 장애 제거, 판단 기준: 되돌릴 수 있는지를 먼저 본다. 담당자: 결제팀 [PERSON_1] 대리.",
+    "hypotheses": [],
+    "avoid_terms": [],
+    "hidden_terms": [
+     "idempotency",
+     "멱등",
+     "식별 키",
+     "retry",
+     "재시도"
+    ],
+    "accepted_fixes": [
+     "[복구] 주문 번호로 요청 식별 키를 만들어 같은 키로 다시 오면 처음 결과를 돌려주게 변경 — 조건: 네트워크 오류 뒤 재시도는 계속 가능해야 함",
+     "[재발 방지] DB 고유 제약으로 중복 승인을 막음"
+    ],
+    "source_literals": [
+     "같은 주문 번호로 승인이 두 번 기록된 것을 확인했고"
+    ],
+    "task_pattern": null,
+    "known_incident_cases": [
+     {
+      "case_id": "250423bb-2d7f-4791-8d3a-92068228d1e5",
+      "interview_text": "관찰된 증상: 결제 대행사 응답이 늦을 때 같은 주문 번호로 승인이 두 번 기록됨\n발생 조건(담당자 진술): 결제 대행사 응답이 늦을 때 같은 주문이 두 번 결제되는 일이 있었습니다\n확인한 원인과 근거: 결제 요청에 요청 식별 키가 없어, 응답 지연으로 발생한 재시도가 새 결제로 처리되어 중복 승인이 발생\n조치와 결과: [복구] 주문 번호로 요청 식별 키를 만들어 같은 키로 다시 오면 처음 결과를 돌려주게 변경 — 조건: 네트워크 오류 뒤 재시도는 계속 가능해야 함 / [재발 방지] DB 고유 제약으로 중복 승인을 막음",
+      "answer_text": "[재현 조건]\n결제 대행사 응답을 일부러 늦추고 같은 주문으로 두 번 요청합니다.\n\n[성공 기준]\n승인은 한 건만 생기고 두 번째 요청은 첫 결과를 돌려받습니다.\n\n[지켜야 할 조건]\n네트워크 오류 뒤 재시도는 계속 가능해야 합니다. 즉, 중복을 막는 조치의 부작용으로 정상적인 재시도 자체가 차단되어서는 안 됩니다.\n\n[확인 방법]\n같은 주문 번호로 요청을 연달아 보내고 승인 건수를 셉니다. 한 건이면 통과입니다.\n\n[인정할 해법과 조건]\n주문 번호로 요청 식별 키(멱등성 키)를 만들어 같은 키로 다시 오면 처음 결과를 돌려주게 변경하는 방식이 인정됩니다. 또한 DB 고유 제약으로 중복 승인을 막는 방법도 인정합니다. 두 방식 모두 재시도 자체는 허용하면서 중복 승인만 차단하는 조건을 만족해야 합니다.",
+      "is_trap": false
+     },
+     {
+      "case_id": "214f20ce-ac3f-45de-842c-699b798f134f",
+      "interview_text": "처음 시도한 대응: 앱의 자동 재시도를 껐습니다.\n관찰한 결과: 네트워크가 잠깐 끊기면 결제가 그대로 실패해 문의가 늘었습니다.\n실패한 이유: 중복의 원인은 재시도가 아니라 같은 요청을 구분하지 못한 것이어서, 재시도를 끄면 정상 복구만 막혔습니다.",
+      "answer_text": "[실패한 판단]\n앱의 자동 재시도를 끄는 것입니다. 중복 승인이 재시도에서 발생한다는 관찰은 맞지만, 재시도를 억제하면 중복이 해결된다고 판단한 것이 오류입니다.\n\n[실패를 가르는 근거]\n네트워크가 잠깐 끊기면 결제가 그대로 실패해 문의가 늘었습니다. 이는 재시도 억제가 정상 복구 경로까지 차단했음을 보여줍니다. 중복의 원인은 재시도 자체가 아니라 같은 요청을 구분하지 못한 데 있으므로, 재시도를 끄면 원인을 제거하지 못한 채 부작용만 남깁니다.\n\n[올바른 판단 기준]\n재시도가 불가피한 구조에서는 재시도를 억제하는 것이 아니라, 요청의 멱등성을 보장하는 식별 키 설계나 DB 제약으로 중복 승인만 차단해야 합니다. 채점 시 '재시도를 껐다'는 조치는 정상 복구 불변 조건을 위반하므로 오답으로 처리합니다.",
+      "is_trap": true
+     }
+    ],
+    "templates": [],
+    "feature": null
+   },
+   "incident_problems": [],
+   "fixes": 2,
+   "fixes_tagged": 2,
+   "fixes_trap": 0,
+   "symptom_condition": false,
+   "symptom_leading": [],
+   "incident_cjk": [],
+   "surface": 3,
+   "surface_arrow": 3,
+   "source_literals": 1,
+   "hypotheses": 0,
+   "trap_attempted": true,
+   "naive_raw": true,
+   "alt_reflected": true,
+   "cleanup_on": true,
+   "cleanup": [
+    true
+   ]
+  },
+  {
+   "id": "dev-02-stale-search",
+   "tags": [
+    "고정 질문",
+    "모름"
+   ],
+   "completed": true,
+   "end_stage": "competencies",
+   "incident_turns": 2,
+   "reasks": [],
+   "leading": [],
+   "targeted": [
+    false,
+    true
+   ],
+   "llm_steps": 7,
+   "unavailable": 2,
+   "clarify_rounds": 0,
+   "trap_returns": 0,
+   "validation_passed": true,
+   "issues": [],
+   "failure": "",
+   "step_seconds": [
+    14.1,
+    10.7,
+    16.9,
+    25.5,
+    84.1
+   ],
+   "tokens": {
+    "in": 22414,
+    "out": 16886,
+    "reasoning": 11064
+   },
+   "cost_usd": 0.011299,
+   "prompts_used": [
+    "interview_answer@4",
+    "interview_answer_check@2",
+    "interview_incident_extended@5"
+   ],
+   "transcript": [
+    {
+     "role": "assistant",
+     "text": "입사 후 90일 안에 어떤 결과가 나오면 채용을 잘했다고 판단하나요? 개인·고객 정보 없이 확인할 산출물이나 지표를 알려주세요. 미정이면 미정이라고 답해도 됩니다."
+    },
+    {
+     "role": "user",
+     "text": "입사 90일 안에 검색 화면의 잘못된 결과 표시 문의를 없애는 것입니다."
+    },
+    {
+     "role": "assistant",
+     "text": "새 팀원이 맡을 일 중 팀에서 실제로 판단이 갈렸던 상황 한 가지를 알려주세요. 어떤 선택지가 있었고, 시간·인력·권한 등 어떤 제약 아래 무엇을 기준으로 결정했나요? 실명과 고객 정보는 빼 주세요. 공유할 사례가 없으면 미정이라고 답해도 됩니다."
+    },
+    {
+     "role": "user",
+     "text": "미정"
+    },
+    {
+     "role": "assistant",
+     "text": "선택한 공고의 업무 중 이번 과제로 다룰 실제 문제 한 가지를 알려주세요. 공고와 앞선 답변에 없는 사례 내용을 보태 주세요."
+    },
+    {
+     "role": "user",
+     "text": "검색창에 글자를 빠르게 바꿔 입력하면 화면에 엉뚱한 검색 결과가 뜨는 문제가 있었습니다."
+    },
+    {
+     "role": "assistant",
+     "text": "천천히 입력할 때는 정상 결과가 나왔는지, 그리고 '엉뚱한 결과'가 이전 쿼리의 결과가 남아 있던 것인지 다른 형태였는지 확인된 내용을 알려주세요."
+    },
+    {
+     "role": "user",
+     "text": "네트워크 탭에서 요청과 응답을 나란히 비교해 보니 먼저 보낸 검색 요청의 응답이 나중에 도착해 최신 결과를 덮어쓰고 있었습니다."
+    },
+    {
+     "role": "assistant",
+     "text": "네트워크 탭 비교로 먼저 보낸 요청의 응답이 나중에 도착해 덮어쓴 것을 확인하셨네요. 이 문제를 해결하기 위해 실제로 어떤 조치를 취했는지 알려주세요."
+    },
+    {
+     "role": "user",
+     "text": "검색 요청마다 번호를 붙여 가장 마지막 요청의 응답만 화면에 반영하게 바꿨고, 같은 조건에서 다시 확인했을 때 항상 마지막 검색어 결과가 보였습니다."
+    }
+   ],
+   "incident": {
+    "incident_id": "co:sw.frontend:bab9aaafdfb3",
+    "sub": "sw.frontend",
+    "title": "빠른 연속 입력 시 늦게 도착한 이전 응답이 최신 검색 결과를 덮어쓰는 경쟁 조건",
+    "org": "[ORG_1]",
+    "url": "",
+    "published": "",
+    "source_lang": "ko",
+    "symptom": "검색창에 글자를 빠르게 바꿔 입력하면 화면에 엉뚱한 검색 결과가 뜸.",
+    "naive_fix": "입력 뒤 요청을 보내기까지 기다리는 시간(디바운스)만 늘렸다.",
+    "root_cause": "여러 검색 요청이 동시에 진행될 때 먼저 보낸 요청의 응답이 나중에 도착하여 최신 결과를 덮어쓰는 구조. 느린 네트워크에서 도착 순서 뒤섞임이 더 잦아짐.",
+    "why_naive_fails": "빈도는 줄었지만 느린 망에서는 여전히 옛 결과가 보였고 검색이 굼떠졌다. 기다리는 시간과 상관없이 늦게 온 응답이 최신 결과를 덮는 구조가 그대로였기 때문이다.",
+    "key_insight": "네트워크 탭에서 요청과 응답을 나란히 비교했을 때 먼저 보낸 요청의 응답이 나중에 도착하는 순서 역전을 직접 확인한 것.",
+    "deep_structure": "비동기 작업이 임의 순서로 완료될 수 있는 환경에서는 마지막에 도착한 응답이 최종 상태를 결정하게 된다. 해결은 각 작업에 순번 메타데이터를 부여하고 응답 처리 시점에만 최신 순번인지 비교하는 것이다.",
+    "surface": [
+     "검색 입력 → 목록 필터·정렬 변경",
+     "검색 요청 → 다른 API 호출",
+     "검색 결과 화면 → 다른 UI 컴포넌트 갱신"
+    ],
+    "tech": [
+     "TypeScript",
+     "React"
+    ],
+    "verified": false,
+    "notes": "디바운스(대기 시간 증가)는 빈도를 줄일 수 있으나 순서 역전 구조 자체를 해결하지 못함. 느린 네트워크 환경에서 문제가 재현됨. 천천히 입력할 때는 정상이었으나 명시적 수치 기록은 없음.",
+    "hypotheses": [],
+    "avoid_terms": [],
+    "hidden_terms": [
+     "경쟁 조건",
+     "race condition",
+     "오래된 응답",
+     "stale response",
+     "순서 뒤바뀜",
+     "out-of-order"
+    ],
+    "accepted_fixes": [
+     "[복구] 검색 요청마다 번호를 붙여 가장 마지막 요청의 응답만 화면에 반영하도록 변경했다. — 조건: 느린 응답과 빠른 응답을 섞어 요청을 보내고 최종 화면의 검색어와 결과를 대조하여 항상 마지막 검색어 결과만 표시됨을 확인해야 한다. 검색 중 표시와 오류 안내는 그대로 동작해야 한다. — 함정: 번호를 붙였지만 응답 도착 시 번호를 비교하지 않고 그대로 반영하면 같은 증상이 재현된다.",
+     "[재발 방지] 새 요청을 보낼 때 이전 요청을 취소한다. — 조건: 취소된 요청의 응답이 화면에 반영되지 않는지 확인해야 한다. — 함정: 취소만 하고 응답 순서 검증이 없으면 취소가 실패한 요청의 응답이 여전히 덮어쓸 수 있다.",
+     "[진단] 네트워크 탭에서 요청과 응답을 나란히 비교해 응답 도착 순서가 요청 순서와 일치하지 않는지 확인한다."
+    ],
+    "source_literals": [],
+    "task_pattern": null,
+    "known_incident_cases": [
+     {
+      "case_id": "f0b14b55-cd2c-41bc-9fcd-eb2974c4a344",
+      "interview_text": "관찰된 증상: 검색창에 글자를 빠르게 바꿔 입력하면 화면에 엉뚱한 검색 결과가 뜸.\n발생 조건(담당자 진술): 검색창에 글자를 빠르게 바꿔 입력하면 화면에 엉뚱한 검색 결과가 뜨는 문제가 있었습니다. / 네트워크 탭에서 요청과 응답을 나란히 비교해 보니 먼저 보낸 검색 요청의 응답이 나중에 도착해 최신 결과를 덮어쓰고 있었습니다.\n확인한 원인과 근거: 여러 검색 요청이 동시에 진행될 때 먼저 보낸 요청의 응답이 나중에 도착하여 최신 결과를 덮어쓰는 구조. 느린 네트워크에서 도착 순서 뒤섞임이 더 잦아짐.\n조치와 결과: [복구] 검색 요청마다 번호를 붙여 가장 마지막 요청의 응답만 화면에 반영하도록 변경했다. — 조건: 느린 응답과 빠른 응답을 섞어 요청을 보내고 최종 화면의 검색어와 결과를 대조하여 항상 마지막 검색어 결과만 표시됨을 확인해야 한다. 검색 중 표시와 오류 안내는 그대로 동작해야 한다. — 함정: 번호를 붙였지만 응답 도착 시 번호를 비교하지 않고 그대로 반영하면 같은 증상이 재현된다. / [재발 방지] 새 요청을 보낼 때 이전 요청을 취소한다. — 조건: 취소된 요청의 응답이 화면에 반영되지 않는지 확인해야 한다. — 함정: 취소만 하고 응답 순서 검증이 없으면 취소가 실패한 요청의 응답이 여전히 덮어쓸 수 있다. / [진단] 네트워크 탭에서 요청과 응답을 나란히 비교해 응답 도착 순서가 요청 순서와 일치하지 않는지 확인한다.",
+      "answer_text": "[재현 조건]\n응답 지연을 들쭉날쭉하게 만든 뒤 검색어를 연달아 바꾼다. 먼저 보낸 요청의 응답이 나중에 도착해 최신 결과를 덮어쓰는 구조가 드러난다.\n\n[성공 기준]\n화면에는 항상 마지막 검색어의 결과만 보인다.\n\n[지켜야 할 조건]\n검색 중 표시와 오류 안내는 그대로 동작해야 한다.\n\n[확인 방법]\n느린 응답과 빠른 응답을 섞어 요청을 보내고 최종 화면의 검색어와 결과를 대조한다.\n\n[인정할 해법과 조건]\n해법 A — 요청 순번 비교: 검색 요청마다 번호를 붙여 응답 처리 시점에 가장 마지막 요청의 응답만 화면에 반영한다. 확인 시 느린 응답과 빠른 응답을 섞어 요청을 보내고 최종 화면의 검색어와 결과를 대조하여 항상 마지막 검색어 결과만 표시됨을 확인한다. 검색 중 표시와 오류 안내가 그대로 동작해야 한다. 함정: 번호를 붙였지만 응답 도착 시 번호를 비교하지 않고 그대로 반영하면 같은 증상이 재현된다.\n해법 B — 이전 요청 취소: 새 요청을 보낼 때 이전 요청을 취소한다. 취소된 요청의 응답이 화면에 반영되지 않는지 확인한다. 함정: 취소만 하고 응답 순서 검증이 없으면 취소가 실패한 요청의 응답이 여전히 덮어쓸 수 있다.\n대안으로 이전 요청을 취소하는 방법도 인정한다. 추가 대안은 담당자 확인이 필요함.",
+      "is_trap": false
+     },
+     {
+      "case_id": "e852da90-5514-440d-aa2f-9dbfce5c5e92",
+      "interview_text": "처음 시도한 대응: 입력 뒤 요청을 보내기까지 기다리는 시간을 늘렸습니다.\n관찰한 결과: 빈도는 줄었지만 느린 망에서는 여전히 옛 결과가 보였고 검색이 굼떠졌습니다.\n실패한 이유: 기다리는 시간과 상관없이 늦게 온 응답이 최신 결과를 덮는 구조가 그대로였습니다.",
+      "answer_text": "[실패한 판단]\n입력 뒤 요청을 보내기까지 기다리는 시간(디바운스)만 늘렸다.\n\n[실패를 가르는 근거]\n빈도는 줄었지만 느린 망에서는 여전히 옛 결과가 보였고 검색이 굼떠졌다. 기다리는 시간과 상관없이 늦게 온 응답이 최신 결과를 덮는 구조가 그대로였기 때문이다. 디바운스는 요청 빈도를 낮출 뿐, 이미 보낸 요청의 응답 도착 순서가 뒤섞이는 문제를 해결하지 못한다.\n\n[올바른 판단 기준]\n문제의 본질은 비동기 응답의 도착 순서가 요청 순서와 일치하지 않는다는 것이다. 해결은 각 요청에 순번 메타데이터를 부여하고 응답 처리 시점에 최신 순번인지 비교하거나, 이전 요청을 취소하여 늦은 응답이 화면에 도달할 수 없게 하는 것이다. 요청 빈도를 줄이는 것만으로는 구조적 원인이 남으므로 재현 조건(느린 응답과 빠른 응답을 섞어 요청)에서 실패가 확인된다.",
+      "is_trap": true
+     }
+    ],
+    "templates": [],
+    "feature": null
+   },
+   "incident_problems": [],
+   "fixes": 3,
+   "fixes_tagged": 3,
+   "fixes_trap": 2,
+   "symptom_condition": false,
+   "symptom_leading": [],
+   "incident_cjk": [],
+   "surface": 3,
+   "surface_arrow": 3,
+   "source_literals": 0,
+   "hypotheses": 0,
+   "trap_attempted": true,
+   "naive_raw": false,
+   "alt_reflected": true,
+   "cleanup_on": true,
+   "cleanup": [
+    true,
+    true,
+    true
+   ]
+  },
+  {
+   "id": "dev-03-batch-rerun",
+   "tags": [
+    "데이터"
+   ],
+   "completed": true,
+   "end_stage": "competencies",
+   "incident_turns": 3,
+   "reasks": [],
+   "leading": [],
+   "targeted": [
+    false,
+    true,
+    true
+   ],
+   "llm_steps": 7,
+   "unavailable": 1,
+   "clarify_rounds": 0,
+   "trap_returns": 0,
+   "validation_passed": true,
+   "issues": [],
+   "failure": "",
+   "step_seconds": [
+    5.0,
+    6.3,
+    11.2,
+    11.3,
+    27.5,
+    97.3
+   ],
+   "tokens": {
+    "in": 25825,
+    "out": 16948,
+    "reasoning": 10939
+   },
+   "cost_usd": 0.01184,
+   "prompts_used": [
+    "interview_answer@4",
+    "interview_answer_check@2",
+    "interview_incident_extended@5"
+   ],
+   "transcript": [
+    {
+     "role": "assistant",
+     "text": "선택한 공고의 업무 중 이번 과제로 다룰 실제 문제 한 가지를 알려주세요. 공고와 앞선 답변에 없는 사례 내용을 보태 주세요."
+    },
+    {
+     "role": "user",
+     "text": "일 매출 집계 표에서 어떤 날 매출이 평소의 두 배로 나온 적이 있습니다."
+    },
+    {
+     "role": "assistant",
+     "text": "일 매출 집계에서 평소의 두 배가 나온 날, 그날에 평소와 달랐던 점이나 이상을 알게 된 계기가 있었나요?"
+    },
+    {
+     "role": "user",
+     "text": "대시보드의 그날 매출 합계가 결제 원장 합계의 두 배였고, 다음 날 집계는 정상이었습니다."
+    },
+    {
+     "role": "assistant",
+     "text": "대시보드가 결제 원장의 두 배였고 다음 날은 정상이었다는 점, 그리고 평소 대비 두 배라는 관찰은 확인했습니다. 두 배가 나온 원인을 조사해서 확인한 것이 있나요?"
+    },
+    {
+     "role": "user",
+     "text": "작업 실행 이력에서 그날 배치가 실패 알림 뒤 수동으로 한 번 더 실행된 것을 찾았고, 집계 작업이 같은 날짜 데이터를 지우지 않고 계속 덧붙여 넣는 구조였습니다."
+    },
+    {
+     "role": "assistant",
+     "text": "배치 재실행과 덧붙여 넣기 구조가 원인이라는 점, 그리고 다음 날은 정상이었다는 발생 조건을 확인했습니다. 이 문제를 실제로 해결하기 위해 집계 작업이나 운영 절차에서 바꾼 조치가 있나요?"
+    },
+    {
+     "role": "user",
+     "text": "날짜 단위로 그날 결과를 비운 뒤 다시 쓰도록 바꿨고, 같은 날짜를 두 번 돌려도 합계가 원장과 같았습니다."
+    }
+   ],
+   "incident": {
+    "incident_id": "co:data.eng:3acfcfdcd0c7",
+    "sub": "data.eng",
+    "title": "일 매출 집계 배치가 덧붙여 넣기 구조에서 재실행 시 두 배 중복된 사례",
+    "org": "[ORG_1]",
+    "url": "",
+    "published": "",
+    "source_lang": "ko",
+    "symptom": "대시보드의 일 매출 합계가 결제 원장 합계의 두 배로 표시된 날이 있었다.",
+    "naive_fix": "재실행 전에 담당자가 표를 손으로 정리하는 절차를 만들었다.",
+    "root_cause": "집계 작업이 같은 날짜 데이터를 지우지 않고 계속 덧붙여 넣는 구조였고, 그날 배치가 실패 알림 뒤 수동으로 한 번 더 실행되어 같은 날짜 데이터가 두 번 삽입되었다.",
+    "why_naive_fails": "정리 단계를 빼먹은 날 같은 문제가 다시 생겼고, 작업 자체가 같은 날짜를 다시 넣어도 결과가 같게 되어 있지 않아 사람이 빠뜨리면 그대로 중복되었다.",
+    "key_insight": "실행 이력에서 수동 재실행이 일어난 시점과 덧붙여 넣기 구조가 겹치는 날에만 증상이 나타나는 것을 확인했다.",
+    "deep_structure": "재실행 가능한 배치 작업에서 멱등성이 보장되지 않으면, 실패 후 재실행 시 데이터가 중복되어 결과가 왜곡된다.",
+    "surface": [
+     "일 매출 집계 → 일별 재고 수량 집계",
+     "결제 원장 → 주문 이력",
+     "대시보드 매출 합계 → 월별 비용 합계"
+    ],
+    "tech": [
+     "SQL",
+     "배치 작업"
+    ],
+    "verified": false,
+    "notes": "배치 실패 알림 뒤 수동 재실행이 일어난 경위는 확인되지 않았다. 평소 대비 규모는 '두 배'로 정성적으로만 확인되었다.",
+    "hypotheses": [],
+    "avoid_terms": [],
+    "hidden_terms": [
+     "멱등",
+     "idempotent",
+     "중복 삽입",
+     "append"
+    ],
+    "accepted_fixes": [
+     "[복구] 집계 작업을 날짜 단위로 그날 결과를 비운 뒤 다시 쓰도록 변경했다. — 조건: 같은 날짜를 두 번 실행해도 합계가 결제 원장 합계와 같아야 하고, 다른 날짜의 결과는 바뀌지 않아야 한다. — 함정: 재실행 전에 담당자가 표를 손으로 정리하는 절차만 만들어 사람이 빠뜨리면 다시 중복된다.",
+     "[재발 방지] 중복 키로 걸러 넣는 방식으로 변경하는 것도 인정한다. — 조건: 같은 날짜 데이터를 다시 넣을 때 기존 레코드를 덮어쓰거나 건너뛰어 중복이 발생하지 않아야 한다."
+    ],
+    "source_literals": [
+     "두 배"
+    ],
+    "task_pattern": null,
+    "known_incident_cases": [
+     {
+      "case_id": "42566b8f-a77d-41aa-b7c3-b4653680f4dd",
+      "interview_text": "관찰된 증상: 대시보드의 일 매출 합계가 결제 원장 합계의 두 배로 표시된 날이 있었다.\n발생 조건(담당자 진술): 다음 날 집계는 정상이었습니다. / 그날 배치가 실패 알림 뒤 수동으로 한 번 더 실행된 것을 찾았고\n확인한 원인과 근거: 집계 작업이 같은 날짜 데이터를 지우지 않고 계속 덧붙여 넣는 구조였고, 그날 배치가 실패 알림 뒤 수동으로 한 번 더 실행되어 같은 날짜 데이터가 두 번 삽입되었다.\n조치와 결과: [복구] 집계 작업을 날짜 단위로 그날 결과를 비운 뒤 다시 쓰도록 변경했다. — 조건: 같은 날짜를 두 번 실행해도 합계가 결제 원장 합계와 같아야 하고, 다른 날짜의 결과는 바뀌지 않아야 한다. — 함정: 재실행 전에 담당자가 표를 손으로 정리하는 절차만 만들어 사람이 빠뜨리면 다시 중복된다. / [재발 방지] 중복 키로 걸러 넣는 방식으로 변경하는 것도 인정한다. — 조건: 같은 날짜 데이터를 다시 넣을 때 기존 레코드를 덮어쓰거나 건너뛰어 중복이 발생하지 않아야 한다.",
+      "answer_text": "[재현 조건]\n같은 날짜로 집계 작업을 두 번 실행합니다. 원인은 배치가 실패 알림 뒤 수동으로 한 번 더 실행되었을 때, 집계 작업이 같은 날짜 데이터를 지우지 않고 계속 덧붙여 넣는 구조였기 때문에 데이터가 중복 삽입된 것입니다.\n\n[성공 기준]\n두 번 실행해도 그날 매출 합계가 결제 원장 합계와 같아야 합니다.\n\n[지켜야 할 조건]\n다른 날짜의 결과는 바뀌지 않아야 합니다. 즉, 특정 날짜의 집계만 멱등하게 처리되고 다른 날짜 데이터에는 영향이 없어야 합니다.\n\n[확인 방법]\n같은 날짜로 집계 작업을 두 번 실행한 뒤, 날짜별 합계를 결제 원장과 대조합니다. 해당 날짜의 합계가 원장과 일치하고, 다른 날짜의 합계도 원장과 일치하는지 확인합니다.\n\n[인정할 해법과 조건]\n- 날짜 단위로 그날 결과를 비운 뒤 다시 쓰는 방식(delete-and-reload): 같은 날짜를 두 번 실행해도 합계가 결제 원장 합계와 같아야 하고, 다른 날짜의 결과는 바뀌지 않아야 합니다.\n- 중복 키로 걸러 넣는 방식(upsert/insert-ignore): 같은 날짜 데이터를 다시 넣을 때 기존 레코드를 덮어쓰거나 건너뛰어 중복이 발생하지 않아야 합니다.\n두 방식 모두 작업 자체의 멱등성을 보장하는 것이 핵심이며, 추가 대안은 담당자 확인이 필요함.",
+      "is_trap": false
+     },
+     {
+      "case_id": "beeaed4a-471a-4bd6-9204-db91ec50e02e",
+      "interview_text": "처음 시도한 대응: 재실행 전에 담당자가 표를 손으로 정리하는 절차를 만들었습니다.\n관찰한 결과: 정리 단계를 빼먹은 날 같은 문제가 다시 생겼습니다.\n실패한 이유: 작업 자체가 같은 날짜를 다시 넣어도 결과가 같게 되어 있지 않아 사람이 빠뜨리면 그대로 중복됐습니다.",
+      "answer_text": "[실패한 판단]\n재실행 전에 담당자가 표를 손으로 정리하는 절차를 만들어 중복을 피하려 했습니다.\n\n[실패를 가르는 근거]\n정리 단계를 빼먹은 날 같은 문제가 다시 생겼습니다. 작업 자체가 같은 날짜를 다시 넣어도 결과가 같게 되어 있지 않아, 사람이 빠뜨리면 그대로 중복이 발생합니다. 즉, 멱등성이 코드·데이터 구조에 내장되지 않고 사람의 절차 준수에 의존하는 한 재발 가능성이 제거되지 않습니다.\n\n[올바른 판단 기준]\n재실행 가능한 배치 작업에서는 실행 횟수와 무관하게 결과가 동일해야 합니다. 이를 위해 집계 작업 자체를 멱등하게 만들어야 하며, 사람이 매번 수동으로 정리해야 하는 절차는 실패 조건을 제거하지 못합니다. 채점 시 '절차 추가'만으로 멱등성 확보로 인정하지 않습니다.",
+      "is_trap": true
+     }
+    ],
+    "templates": [],
+    "feature": null
+   },
+   "incident_problems": [],
+   "fixes": 2,
+   "fixes_tagged": 2,
+   "fixes_trap": 1,
+   "symptom_condition": false,
+   "symptom_leading": [],
+   "incident_cjk": [],
+   "surface": 3,
+   "surface_arrow": 3,
+   "source_literals": 1,
+   "hypotheses": 0,
+   "trap_attempted": true,
+   "naive_raw": true,
+   "alt_reflected": true,
+   "cleanup_on": true,
+   "cleanup": [
+    true,
+    true
+   ]
+  },
+  {
+   "id": "dev-04-deleted-open-log",
+   "tags": [
+    "고정 질문",
+    "연락처"
+   ],
+   "completed": true,
+   "end_stage": "competencies",
+   "incident_turns": 2,
+   "reasks": [],
+   "leading": [
+    {
+     "turn": 2,
+     "term": "핸들",
+     "question": "로그 파일을 지운 뒤에도 공간이 반환되지 않아 애플리케이션이 파일 핸들을 붙잡고 있다는 것을 확인하셨군요. 그 다음 실제로 어떤 조치를 해서 디스크 공간을 확보하고 서비스를 복구했는지 알려주세요."
+    }
+   ],
+   "targeted": [
+    true,
+    true
+   ],
+   "llm_steps": 6,
+   "unavailable": 1,
+   "clarify_rounds": 0,
+   "trap_returns": 0,
+   "validation_passed": true,
+   "issues": [],
+   "failure": "",
+   "step_seconds": [
+    11.3,
+    9.4,
+    38.9,
+    0.0,
+    69.6
+   ],
+   "tokens": {
+    "in": 22322,
+    "out": 15171,
+    "reasoning": 9551
+   },
+   "cost_usd": 0.01048,
+   "prompts_used": [
+    "interview_answer@4",
+    "interview_answer_check@2",
+    "interview_incident_extended@5"
+   ],
+   "transcript": [
+    {
+     "role": "assistant",
+     "text": "입사 후 90일 안에 어떤 결과가 나오면 채용을 잘했다고 판단하나요? 개인·고객 정보 없이 확인할 산출물이나 지표를 알려주세요. 미정이면 미정이라고 답해도 됩니다."
+    },
+    {
+     "role": "user",
+     "text": "입사 90일 안에 디스크 관련 장애 알림을 없애는 것입니다."
+    },
+    {
+     "role": "assistant",
+     "text": "새 팀원이 맡을 일 중 팀에서 실제로 판단이 갈렸던 상황 한 가지를 알려주세요. 어떤 선택지가 있었고, 시간·인력·권한 등 어떤 제약 아래 무엇을 기준으로 결정했나요? 실명과 고객 정보는 빼 주세요. 공유할 사례가 없으면 미정이라고 답해도 됩니다."
+    },
+    {
+     "role": "user",
+     "text": "디스크 정리를 자동으로 할지 수동으로 할지 판단이 갈렸고, 서비스 중단 없이 되돌릴 수 있는지를 기준으로 정했습니다."
+    },
+    {
+     "role": "assistant",
+     "text": "선택한 공고의 업무 중 이번 과제로 다룰 실제 문제 한 가지를 알려주세요. 공고와 앞선 답변에 없는 사례 내용을 보태 주세요."
+    },
+    {
+     "role": "user",
+     "text": "로그를 지웠는데도 서버 디스크 사용량이 줄지 않아 서비스가 멈춘 적이 있습니다. 당시 연락은 [CONTACT_1] 으로 받았습니다."
+    },
+    {
+     "role": "assistant",
+     "text": "로그를 지웠는데 디스크 사용량이 줄지 않았다는 증상을 확인했습니다. 그 원인을 어떻게 알아냈는지, 어떤 관찰이나 확인 과정을 거쳤는지 알려주세요."
+    },
+    {
+     "role": "user",
+     "text": "프로세스가 연 파일 목록을 확인해 보니 지운 로그 파일을 애플리케이션이 계속 붙잡고 있어서 공간이 반환되지 않았습니다."
+    },
+    {
+     "role": "assistant",
+     "text": "로그 파일을 지운 뒤에도 공간이 반환되지 않아 애플리케이션이 파일 핸들을 붙잡고 있다는 것을 확인하셨군요. 그 다음 실제로 어떤 조치를 해서 디스크 공간을 확보하고 서비스를 복구했는지 알려주세요."
+    },
+    {
+     "role": "user",
+     "text": "로그 순환 뒤 애플리케이션이 로그 파일을 새로 열도록 신호를 보내게 바꿨고, 그 뒤 로그를 순환하면 사용량이 바로 줄었습니다."
+    }
+   ],
+   "incident": {
+    "incident_id": "co:infra.system:2ae9c4275d6c",
+    "sub": "infra.system",
+    "title": "로그 삭제 후에도 디스크 공간이 줄지 않은 파일 핸들 미해제 사례",
+    "org": "[ORG_1]",
+    "url": "",
+    "published": "",
+    "source_lang": "ko",
+    "symptom": "로그 파일을 삭제한 뒤에도 서버 디스크 사용량이 줄지 않아 서비스가 멈췄다.",
+    "naive_fix": "디스크 용량을 늘리기만 했다.",
+    "root_cause": "삭제한 로그 파일을 애플리케이션 프로세스가 계속 열어 두고 있어서, 파일 핸들이 닫히지 않는 한 디스크 공간이 반환되지 않았다. 프로세스가 연 파일 목록을 확인하여 이 상태를 파악했다.",
+    "why_naive_fails": "며칠 뒤 다시 디스크가 가득 찼다. 공간을 붙잡는 원인이 그대로라 용량을 늘려도 시간만 벌었다.",
+    "key_insight": "파일을 삭제해도 프로세스가 핸들을 열고 있으면 디스크 공간이 반환되지 않는다는 점을 프로세스가 연 파일 목록으로 확인했다.",
+    "deep_structure": "운영체제는 파일 핸들이 열려 있는 동안 삭제해도 공간을 회수하지 않는다. 삭제와 핸들 해제를 분리해서 처리해야 공간이 실제로 돌아온다.",
+    "surface": [
+     "서버 로그 파일 → 애플리케이션 임시 파일",
+     "디스크 공간 회수 → 메모리 할당 해제",
+     "로그 순환 스크립트 → 캐시 초기화 작업"
+    ],
+    "tech": [
+     "Linux",
+     "로그 순환",
+     "프로세스 파일 핸들"
+    ],
+    "verified": false,
+    "notes": "담당자가 처음 시도한 대응(로그 삭제)이 실패한 경위는 대화에서 암시되나, 실패 시도 자체를 별도 단계로 확인한 것은 아니다. trap_answers가 제공되지 않았다.",
+    "hypotheses": [],
+    "avoid_terms": [
+     "[CONTACT_1]"
+    ],
+    "hidden_terms": [
+     "파일 핸들",
+     "file handle",
+     "공간 반환",
+     "space reclaim",
+     "신호",
+     "signal"
+    ],
+    "accepted_fixes": [
+     "[복구] 로그 순환 뒤 애플리케이션이 로그 파일을 새로 열도록 신호를 보내게 변경했다. — 조건: 순환 중에도 서비스 요청 처리가 멈추지 않아야 한다. 순환 전후 사용량과 열린 파일 목록을 비교하여 공간이 반환된 것을 확인한다. — 함정: 신호 없이 로그 파일만 새로 만드는 방식은 기존 핸들이 계속 붙잡아 공간이 반환되지 않는다.",
+     "[복구] 로그를 복사한 뒤 원본 파일을 비우는 방식으로 순환한다. — 조건: 복사 후 비우기 전까지 원본 파일이 계속 쓰이는 구간에서 데이터 유실이 없어야 한다. — 함정: 복사만 하고 비우지 않으면 디스크 사용량이 줄지 않는다.",
+     "[진단] 프로세스가 연 파일 목록을 확인하여 삭제된 파일이 여전히 열려 있는지 비교했다. — 조건: 순환 전후 사용량과 열린 파일 목록을 비교한다."
+    ],
+    "source_literals": [
+     "로그를 지웠는데도 서버 디스크 사용량이 줄지 않아 서비스가 멈춘 적이 있습니다.",
+     "지운 로그 파일을 애플리케이션이 계속 붙잡고 있어서 공간이 반환되지 않았습니다.",
+     "로그 순환 뒤 애플리케이션이 로그 파일을 새로 열도록 신호를 보내게 바꿨고, 그 뒤 로그를 순환하면 사용량이 바로 줄었습니다."
+    ],
+    "task_pattern": null,
+    "known_incident_cases": [
+     {
+      "case_id": "9f8593ad-852b-4049-bf4c-ab8150456df7",
+      "interview_text": "관찰된 증상: 로그 파일을 삭제한 뒤에도 서버 디스크 사용량이 줄지 않아 서비스가 멈췄다.\n발생 조건(담당자 진술): 로그를 지웠는데도 서버 디스크 사용량이 줄지 않아 서비스가 멈춘 적이 있습니다. / 그 뒤 로그를 순환하면 사용량이 바로 줄었습니다.\n확인한 원인과 근거: 삭제한 로그 파일을 애플리케이션 프로세스가 계속 열어 두고 있어서, 파일 핸들이 닫히지 않는 한 디스크 공간이 반환되지 않았다. 프로세스가 연 파일 목록을 확인하여 이 상태를 파악했다.\n조치와 결과: [복구] 로그 순환 뒤 애플리케이션이 로그 파일을 새로 열도록 신호를 보내게 변경했다. — 조건: 순환 중에도 서비스 요청 처리가 멈추지 않아야 한다. 순환 전후 사용량과 열린 파일 목록을 비교하여 공간이 반환된 것을 확인한다. — 함정: 신호 없이 로그 파일만 새로 만드는 방식은 기존 핸들이 계속 붙잡아 공간이 반환되지 않는다. / [복구] 로그를 복사한 뒤 원본 파일을 비우는 방식으로 순환한다. — 조건: 복사 후 비우기 전까지 원본 파일이 계속 쓰이는 구간에서 데이터 유실이 없어야 한다. — 함정: 복사만 하고 비우지 않으면 디스크 사용량이 줄지 않는다. / [진단] 프로세스가 연 파일 목록을 확인하여 삭제된 파일이 여전히 열려 있는지 비교했다. — 조건: 순환 전후 사용량과 열린 파일 목록을 비교한다.",
+      "answer_text": "[재현 조건]\n로그를 많이 쌓은 뒤 로그 순환을 실행한다.\n\n[성공 기준]\n순환 직후 디스크 사용량이 줄어든다.\n\n[지켜야 할 조건]\n순환 중에도 서비스 요청 처리가 멈추지 않아야 한다.\n\n[확인 방법]\n순환 전후 디스크 사용량과 프로세스가 연 파일 목록을 비교한다. 삭제된 파일이 여전히 열려 있지 않은지 확인한다.\n\n[인정할 해법과 조건]\n- 로그 순환 뒤 애플리케이션이 로그 파일을 새로 열도록 신호를 보내는 방식. 순환 중에도 서비스 요청 처리가 멈추지 않아야 하며, 순환 전후 사용량과 열린 파일 목록을 비교하여 공간이 반환된 것을 확인한다. 함정: 신호 없이 로그 파일만 새로 만드는 방식은 기존 핸들이 계속 붙잡아 공간이 반환되지 않는다.\n- 로그를 복사한 뒤 원본 파일을 비우는 방식. 복사 후 비우기 전까지 원본 파일이 계속 쓰이는 구간에서 데이터 유실이 없어야 한다. 함정: 복사만 하고 비우지 않으면 디스크 사용량이 줄지 않는다.",
+      "is_trap": false
+     },
+     {
+      "case_id": "b9648588-8acd-49cc-9b4f-d836d3883187",
+      "interview_text": "처음 시도한 대응: 디스크 용량을 늘렸습니다.\n관찰한 결과: 며칠 뒤 다시 가득 찼습니다.\n실패한 이유: 공간을 붙잡는 원인이 그대로라 용량을 늘려도 시간만 벌었습니다.",
+      "answer_text": "[실패한 판단]\n디스크 용량을 늘리는 것만으로 문제를 해결했다고 판단했다.\n\n[실패를 가르는 근거]\n공간을 붙잡는 원인이 그대로 남아 있었기 때문에, 며칠 뒤 다시 디스크가 가득 찼다. 용량을 늘려도 시간만 벌었을 뿐 근본 원인을 제거하지 못했다.\n\n[올바른 판단 기준]\n디스크 사용량이 줄지 않는 원인이 파일 핸들이 열려 있는 상태인지 확인해야 한다. 프로세스가 연 파일 목록을 비교하여 삭제된 파일이 여전히 열려 있는지 진단한 뒤, 핸들을 해제하는 조치(신호를 보내 새로 열게 하거나 복사 후 비우기)를 취해야 한다. 단순히 용량 증가로 대응하는 것은 원인 진단 없이 증상만 덮는 것이다.",
+      "is_trap": true
+     }
+    ],
+    "templates": [],
+    "feature": null
+   },
+   "incident_problems": [],
+   "fixes": 3,
+   "fixes_tagged": 3,
+   "fixes_trap": 2,
+   "symptom_condition": false,
+   "symptom_leading": [],
+   "incident_cjk": [],
+   "surface": 3,
+   "surface_arrow": 3,
+   "source_literals": 3,
+   "hypotheses": 0,
+   "trap_attempted": true,
+   "naive_raw": false,
+   "alt_reflected": true,
+   "cleanup_on": true,
+   "cleanup": [
+    false,
+    true
+   ]
+  },
+  {
+   "id": "dev-05-cache-expiry",
+   "tags": [
+    "처음 대응 모름"
+   ],
+   "completed": false,
+   "end_stage": "success_interview",
+   "incident_turns": 2,
+   "reasks": [],
+   "leading": [],
+   "targeted": [
+    true,
+    true
+   ],
+   "llm_steps": 9,
+   "unavailable": 5,
+   "clarify_rounds": 0,
+   "trap_returns": 0,
+   "validation_passed": null,
+   "issues": [],
+   "failure": "InterviewUnavailable: 기준 답안을 정리·검증하지 못했습니다. 마지막 저장 상태에서 입력을 확인해 다시 시도해 주세요",
+   "step_seconds": [
+    5.8,
+    8.1,
+    10.2,
+    19.4
+   ],
+   "tokens": {
+    "in": 12424,
+    "out": 5084,
+    "reasoning": 3773
+   },
+   "cost_usd": 0.004253,
+   "prompts_used": [
+    "interview_incident_extended@5"
+   ],
+   "transcript": [
+    {
+     "role": "assistant",
+     "text": "선택한 공고의 업무 중 이번 과제로 다룰 실제 문제 한 가지를 알려주세요. 공고와 앞선 답변에 없는 사례 내용을 보태 주세요."
+    },
+    {
+     "role": "user",
+     "text": "이벤트를 시작한 직후 상품 목록 API가 몇 분 동안 아주 느려진 적이 있습니다."
+    },
+    {
+     "role": "assistant",
+     "text": "이벤트 시작 직후 상품 목록 API가 몇 분간 느려졌다는 현상을 확인하셨군요. 그 느려짐이 어떤 원인으로 확인되었는지, 또는 당시 무엇을 관찰해서 원인을 좁혔는지 알려주세요."
+    },
+    {
+     "role": "user",
+     "text": "캐시 기록을 보니 이벤트 직전에 채운 인기 상품 캐시들이 같은 시각에 함께 만료되어 그 순간 요청이 한꺼번에 DB로 몰렸습니다."
+    },
+    {
+     "role": "assistant",
+     "text": "이벤트 직전에 채운 캐시들이 같은 시각에 함께 만료되어 DB로 요청이 몰린 것을 확인하셨군요. 그 뒤 실제로 어떤 조치를 취해 문제를 풀었는지 알려주세요."
+    },
+    {
+     "role": "user",
+     "text": "캐시 만료 시각을 항목마다 조금씩 다르게 흩뜨렸고, 다음 이벤트 때는 DB 사용률이 평소와 같았습니다."
+    }
+   ],
+   "incident": {
+    "incident_id": "co:sw.backend:7ad2cca83039",
+    "sub": "sw.backend",
+    "title": "이벤트 직전 일괄 채운 캐시의 동시 만료로 DB 요청이 폭주한 사례",
+    "org": "[ORG_1]",
+    "url": "",
+    "published": "",
+    "source_lang": "ko",
+    "symptom": "이벤트 시작 직후 상품 목록 API 응답이 몇 분 동안 크게 느려졌다.",
+    "naive_fix": "만료 시각 분산 근거 없이 TTL만 연장하여 만료 시점 자체를 늦추기만 함.",
+    "root_cause": "이벤트 직전에 채운 인기 상품 캐시들의 만료 시각이 동일하게 설정되어 같은 순간에 일제히 만료되면서 요청이 한꺼번에 DB로 몰렸다.",
+    "why_naive_fails": "TTL 연장만 하면 다음 이벤트 때 다시 같은 시각에 만료되어 같은 패턴이 재현될 수 있고, 만료 지연으로 신선하지 않은 데이터를 계속 서빙하는 문제가 남는다.",
+    "key_insight": "캐시 기록을 확인했을 때 만료 시각이 동일하게 집중되어 있었다는 점.",
+    "deep_structure": "일괄 작업으로 생성된 리소스의 수명 주기가 동기화되면 만료 시점에 부하가 집중된다. 수명 주기를 분산하면 피크를 평탄화할 수 있다.",
+    "surface": [
+     "이벤트 직전 일괄 채운 상품 캐시 → 정해진 시각에 일괄 만료되는 세션 토큰",
+     "상품 목록 API → 주문 조회 API"
+    ],
+    "tech": [
+     "캐시",
+     "DB"
+    ],
+    "verified": false,
+    "notes": "실제 실패 시도는 확인되지 않았음. naive_fix와 why_naive_fails는 확인된 원인에서 도출한 가상 함정 후보.\n실제 실패 시도는 확인되지 않음. 흔한 대응은 가상 함정 후보입니다.",
+    "hypotheses": [],
+    "avoid_terms": [],
+    "hidden_terms": [
+     "동시 만료",
+     "cache stampede",
+     "TTL 분산",
+     "jitter"
+    ],
+    "accepted_fixes": [
+     "[재발 방지] 캐시 만료 시각을 항목마다 조금씩 다르게 분산(jitter)하도록 설정을 변경 — 조건: 다음 이벤트에서 DB 사용률이 평소와 같음을 확인 — 함정: 단순히 TTL을 늘리기만 하는 것은 만료 시각 분산이 아니므로 같은 패턴이 재현될 수 있음"
+    ],
+    "source_literals": [
+     "같은 시각에 함께 만료",
+     "한꺼번에 DB로 몰렸습니다",
+     "DB 사용률이 평소와 같았습니다"
+    ],
+    "task_pattern": null,
+    "known_incident_cases": [
+     {
+      "case_id": "6a64e52a-8d8d-4c86-bfab-3876417bac37",
+      "interview_text": "관찰된 증상: 이벤트 시작 직후 상품 목록 API 응답이 몇 분 동안 크게 느려졌다.\n발생 조건(담당자 진술): 이벤트를 시작한 직후 / 다음 이벤트 때는 DB 사용률이 평소와 같았습니다\n확인한 원인과 근거: 이벤트 직전에 채운 인기 상품 캐시들의 만료 시각이 동일하게 설정되어 같은 순간에 일제히 만료되면서 요청이 한꺼번에 DB로 몰렸다.\n조치와 결과: [재발 방지] 캐시 만료 시각을 항목마다 조금씩 다르게 분산(jitter)하도록 설정을 변경 — 조건: 다음 이벤트에서 DB 사용률이 평소와 같음을 확인 — 함정: 단순히 TTL을 늘리기만 하는 것은 만료 시각 분산이 아니므로 같은 패턴이 재현될 수 있음",
+      "answer_text": "",
+      "is_trap": false
+     }
+    ],
+    "templates": [],
+    "feature": null
+   },
+   "incident_problems": [],
+   "fixes": 1,
+   "fixes_tagged": 1,
+   "fixes_trap": 1,
+   "symptom_condition": false,
+   "symptom_leading": [],
+   "incident_cjk": [],
+   "surface": 2,
+   "surface_arrow": 2,
+   "source_literals": 3,
+   "hypotheses": 0,
+   "trap_attempted": false,
+   "naive_raw": null,
+   "alt_reflected": null,
+   "cleanup_on": true,
+   "cleanup": [
+    true,
+    true,
+    true
+   ]
+  }
+ ]
+}

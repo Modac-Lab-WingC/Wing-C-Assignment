@@ -181,16 +181,32 @@ def check_output(
     )
 
 
-def prompts_with_current(tmp: Path) -> PromptRegistry:
-    """인터뷰 프롬프트 판 파일 + CURRENT (레포에는 평가 전이라 CURRENT 가 없다)."""
+# 기존 인터뷰 테스트의 가짜 응답은 사례 v4 꼴(IncidentInterviewOutput — PublicIncident 통째)·재료 v2 꼴(FeatureSeed 통째)이라 두 프롬프트를
+# 그 판으로 고정한다 — CURRENT 가 사례 v5(2026-12-01)·재료 v3(2026-12-02)로 올라간 뒤에도 옛 판 갈래(CURRENT 를 되돌린 경우) 테스트로
+# 남는다. 새 판 갈래는 tests/interview/test_case_v5.py·test_seed_v3.py 가 pins 로
+_LEGACY_PINS: dict[str, int] = {"interview_incident_extended": 4, "interview_feature_seed": 2}
+
+
+def prompts_with_current(tmp: Path, pins: dict[str, int] | None = None) -> PromptRegistry:
+    """인터뷰 프롬프트 판 파일 + CURRENT — 레포에 CURRENT 가 있으면 그 판, 없으면(평가 전 새 작업) 가장 높은 판. 사례 프롬프트는 v4·재료는
+    v2 로 고정 (_LEGACY_PINS — 옛 가짜 응답 꼴). pins 로 판을 고른다 (사례 v5·재료 v3 갈래 — test_case_v5·test_seed_v3).
+    레지스트리는 CURRENT 를 읽을 때마다 파일에서 읽으므로 한 테스트에서 두 번 부르면 tmp 를 달리한다."""
     root = tmp / "prompts"
     for task in PROMPTS:
         src, dst = REPO / "prompts" / task, root / task
-        dst.mkdir(parents=True)
+        dst.mkdir(parents=True, exist_ok=True)
         versions = sorted(src.glob("v*.md"))
         for f in versions:
             shutil.copy(f, dst / f.name)
-        (dst / "CURRENT").write_text(f"v{max(int(f.stem[1:]) for f in versions)}\n")
+        repo_current = src / "CURRENT"
+        pinned = _LEGACY_PINS | (pins or {})
+        if task in pinned:
+            current = f"v{pinned[task]}"
+        elif repo_current.is_file():
+            current = repo_current.read_text().strip()
+        else:
+            current = f"v{max(int(f.stem[1:]) for f in versions)}"
+        (dst / "CURRENT").write_text(f"{current}\n")
     return PromptRegistry(root)
 
 

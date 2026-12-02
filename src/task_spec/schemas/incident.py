@@ -59,6 +59,23 @@ class HarnessRule(Schema):
     round: Literal["exact", "nearest", "up", "down"] = "exact"
 
 
+def check_fix_markers(v: list[str]) -> list[str]:
+    """정답 장치 표지 정규식 검증 — FeatureSeed 와 재료 v3 출력(FeatureSeedDraftV3)이 같이 쓴다."""
+    for i, rx in enumerate(v):
+        try:
+            re.compile(rx)
+        except re.error as exc:
+            # re.error 는 ValueError 가 아니라 Pydantic 이 검증 오류로 바꾸지 않는다 — LLM 클라이언트의 형식 재시도를 지나쳐 '모델을
+            # 부르지 못했습니다'로 끝났다 (#351). 값은 싣지 않는다 (모델 출력 — 로그·오류 요약으로 간다)
+            # re.error.msg 에도 패턴 조각(그룹 이름·이스케이프)이 실린다 — 위치만 (반박 검토 9)
+            raise ValueError(f"fix_markers[{i}] 정규식이 아님 (위치 {exc.pos})") from None
+        except (OverflowError, RecursionError):
+            # 반복 횟수가 너무 큰 꼴('\d{4294967296}')·괄호가 너무 깊은 꼴 — re.error 도 ValueError 도 아니라 위와 같은 길로 샜다
+            # (#351 리뷰)
+            raise ValueError(f"fix_markers[{i}] 정규식이 아님 (컴파일 한도 넘음)") from None
+    return v
+
+
 class FeatureSeed(Schema):
     """공개 사례 → 기능 개발형(1단계 구현 → 2단계 디버깅) 공통 과제 재료 [2026-11-06 사용자 결정].
 
@@ -100,19 +117,7 @@ class FeatureSeed(Schema):
     @field_validator("fix_markers")
     @classmethod
     def _markers_compile(cls, v: list[str]) -> list[str]:
-        for i, rx in enumerate(v):
-            try:
-                re.compile(rx)
-            except re.error as exc:
-                # re.error 는 ValueError 가 아니라 Pydantic 이 검증 오류로 바꾸지 않는다 — LLM 클라이언트의 형식 재시도를 지나쳐 '모델을
-                # 부르지 못했습니다'로 끝났다 (#351). 값은 싣지 않는다 (모델 출력 — 로그·오류 요약으로 간다)
-                # re.error.msg 에도 패턴 조각(그룹 이름·이스케이프)이 실린다 — 위치만 (반박 검토 9)
-                raise ValueError(f"fix_markers[{i}] 정규식이 아님 (위치 {exc.pos})") from None
-            except (OverflowError, RecursionError):
-                # 반복 횟수가 너무 큰 꼴('\d{4294967296}')·괄호가 너무 깊은 꼴 — re.error 도 ValueError 도 아니라 위와 같은 길로 샜다
-                # (#351 리뷰)
-                raise ValueError(f"fix_markers[{i}] 정규식이 아님 (컴파일 한도 넘음)") from None
-        return v
+        return check_fix_markers(v)
 
     starter: str | None = None  # 검증된 시작 코드 예제 (data/feature_starters/<id>) — 없으면 명세만
     reviewed: bool = False  # 사람이 검토했는지 — false 면 명세 review_flags 에 남긴다

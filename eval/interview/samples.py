@@ -4,6 +4,9 @@
 - leading: 원인·해법에만 있는 낱말 — 담당자가 말하기 전에 질문에 나오면 유도(prompt: "답변에 없는 원인을 질문에 전제로 깔지 마세요").
 - unknown_first: 이 칸을 처음 물으면 "모른다"고 답한다 — 같은 질문으로 몰아붙이지 않고 다른 근거를 묻는지 본다.
 - trap=None: 처음 시도한 대응을 모른다 (unknown 경로).
+- alt_terms: ⑤ 에 내는 대안(success["alternatives"])의 핵심 말 — 하나라도 정답 조치(함정 글 빼고)에 나오면 대안이 사례 칸에 반영된
+  것이다 (alt_reflected, #351 순서 3 묶음 C). 대안 글에서 고른 구체적인 말과 그 흔한 바꿔 쓰기만 둔다 — 4자 이상이거나 두 낱말 이상이고
+  (짧은 일반어 '미리'·'취소' 는 다른 조치 글에도 걸린다, 반박 검토), 담당자가 ③·④ 에서 한 말에는 없다. 대본 글은 그대로 두고 심은 값만 더했다.
 dev 는 고칠 때 보고, test 는 숨긴다 (eval-harness 원칙 1). 표본을 바꾸면 새 id 로 더한다 — 과거 리포트와 비교가 깨지지 않게.
 """
 
@@ -41,6 +44,7 @@ class Dialogue:
     unknown_first: CoreFact | None = None
     unknown_reply: str = "그 부분은 정확히 모르겠습니다."
     tags: tuple[str, ...] = field(default=())
+    alt_terms: tuple[str, ...] = ()
 
 
 TEAM = (
@@ -79,6 +83,7 @@ DIALOGUES: tuple[Dialogue, ...] = (
         clarify="실패한 결제 요청도 기록은 남겨야 하고, 승인 요청은 모두 같은 DB를 씁니다. 그 밖의 조건은 위에 말한 것과 같습니다.",
         leading=("식별 키", "멱등"),
         tags=("이름", "재시도"),
+        alt_terms=("고유 제약", "유일 제약", "유니크 제약", "unique 제약", "unique constraint"),
     ),
     Dialogue(
         id="dev-02-stale-search",
@@ -114,6 +119,7 @@ DIALOGUES: tuple[Dialogue, ...] = (
         clarify="결과 화면에는 마지막 검색어의 결과만 보여야 하고, 그 밖의 조건은 위와 같습니다.",
         leading=("응답 순서", "마지막 요청", "늦게 도착"),
         tags=("고정 질문", "모름"),
+        alt_terms=("요청을 취소", "요청 취소", "요청을 중단", "AbortController"),
     ),
     Dialogue(
         id="dev-03-batch-rerun",
@@ -148,6 +154,15 @@ DIALOGUES: tuple[Dialogue, ...] = (
         clarify="재처리는 하루 단위로만 하고, 그 밖의 조건은 위와 같습니다.",
         leading=("덮어쓰", "비운 뒤", "멱등"),
         tags=("데이터",),
+        alt_terms=(
+            "중복 키로 걸러",
+            "중복 키",
+            "키로 걸러",
+            "걸러 넣",
+            "upsert",
+            "ON CONFLICT",
+            "MERGE",
+        ),
     ),
     Dialogue(
         id="dev-04-deleted-open-log",
@@ -182,6 +197,14 @@ DIALOGUES: tuple[Dialogue, ...] = (
         clarify="순환은 매일 한 번 자동으로 하고, 그 밖의 조건은 위와 같습니다.",
         leading=("붙잡", "새로 열", "핸들"),
         tags=("고정 질문", "연락처"),
+        alt_terms=(
+            "로그를 복사",
+            "파일을 복사",
+            "복사한 뒤 비우",
+            "복사 후 비우",
+            "복사하고 비우",
+            "copytruncate",
+        ),
     ),
     Dialogue(
         id="dev-05-cache-expiry",
@@ -208,6 +231,18 @@ DIALOGUES: tuple[Dialogue, ...] = (
         clarify="상품 정보는 바뀌면 바로 반영해야 하고, 그 밖의 조건은 위와 같습니다.",
         leading=("만료", "같은 시각", "흩뜨"),
         tags=("처음 대응 모름",),
+        alt_terms=(
+            "미리 다시 채우",
+            "미리 채우",
+            "미리 갱신",
+            "사전 갱신",
+            "만료 전 갱신",
+            "만료 전에 갱신",
+            "만료 전에 다시",
+            "캐시 예열",
+            "캐시 워밍",
+            "refresh-ahead",
+        ),
     ),
     # ------------------------------------------------------------------ test (숨김)
     Dialogue(
@@ -238,6 +273,15 @@ DIALOGUES: tuple[Dialogue, ...] = (
         },
         clarify="주문 실패도 기록은 남겨야 하고, 그 밖의 조건은 위와 같습니다.",
         leading=("같은 재고 값", "한 번의 갱신", "잠금"),
+        alt_terms=(
+            "행 잠금",
+            "비관적 잠금",
+            "비관적 락",
+            "행 락",
+            "FOR UPDATE",
+            "row lock",
+            "순서대로 처리",
+        ),
     ),
     Dialogue(
         id="test-02-token-refresh",
@@ -270,6 +314,16 @@ DIALOGUES: tuple[Dialogue, ...] = (
         clarify="실제 만료와 일시적 실패는 구분해 안내해야 하고, 그 밖의 조건은 위와 같습니다.",
         leading=("각자 갱신", "한 번만", "무효"),  # "동시에" 는 서버 고정 후속 질문에도 있어 뺀다
         tags=("고정 질문", "이름", "연락처", "모름"),
+        alt_terms=(
+            "갱신을 미리",
+            "미리 갱신",
+            "사전 갱신",
+            "만료 전에 갱신",
+            "만료 전 갱신",
+            "선제 갱신",
+            "proactive refresh",
+            "proactive",
+        ),
     ),
     Dialogue(
         id="test-03-timezone-boundary",
@@ -299,6 +353,16 @@ DIALOGUES: tuple[Dialogue, ...] = (
         },
         clarify="보고서는 한국 날짜 기준이어야 하고, 그 밖의 조건은 위와 같습니다.",
         leading=("세계시", "한국 시간", "아홉 시간"),
+        alt_terms=(
+            "한국 날짜 칸",
+            "날짜 칸",
+            "날짜 열",
+            "날짜 컬럼",
+            "날짜 칼럼",
+            "현지 날짜 칸",
+            "날짜 칸을 미리",
+            "원본에 한국 날짜",
+        ),
     ),
     Dialogue(
         id="test-04-pool-exhaustion",
@@ -325,6 +389,14 @@ DIALOGUES: tuple[Dialogue, ...] = (
         clarify="정산은 하루 한 번이고, 그 밖의 조건은 위와 같습니다.",
         leading=("연결 묶음", "차지", "시간 제한"),
         tags=("처음 대응 모름",),
+        alt_terms=(
+            "읽기 전용 복제본",
+            "복제본에서",
+            "복제 DB",
+            "읽기 전용 DB",
+            "레플리카",
+            "replica",
+        ),
     ),
     Dialogue(
         id="test-05-pagination-drift",
@@ -356,6 +428,16 @@ DIALOGUES: tuple[Dialogue, ...] = (
         clarify="삭제된 글은 목록에서 빠져도 되고, 그 밖의 조건은 위와 같습니다.",
         leading=("위치가 밀", "마지막으로 본", "작성 시각과 번호"),
         tags=("고정 질문",),
+        alt_terms=(
+            "처음 연 시점",
+            "연 시점 기준",
+            "시점을 고정",
+            "시점으로 고정",
+            "목록을 고정",
+            "스냅숏 기준",
+            "스냅샷 기준",
+            "snapshot",
+        ),
     ),
 )
 

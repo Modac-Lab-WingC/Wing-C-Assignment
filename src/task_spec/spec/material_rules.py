@@ -12,15 +12,15 @@ from __future__ import annotations
 
 import difflib
 import re
-from collections.abc import Iterable, Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Iterable, Sequence
+from dataclasses import dataclass, field
 from typing import Any
 
 from task_spec.llm.hanja import CJK
 from task_spec.schemas import FeatureSeed, PublicIncident
 from task_spec.schemas.template import TemplateManifest
-from task_spec.spec.draft import _phrase
-from task_spec.spec.feature import _in_text, _term_rx
+from task_spec.spec.draft import _norm, _phrase
+from task_spec.spec.feature import _in_text, _term_rx, kind_name
 from task_spec.spec.incidents import match_terms, mentions, surface_dropped
 from task_spec.starter.traps import design_trap
 
@@ -88,13 +88,85 @@ def harness_talk_fields(seed: FeatureSeed) -> list[str]:
 
 
 def kind_leaks(seed: FeatureSeed) -> list[str]:
-    """금지어·2단계 원인 개념을 품은 자료 종류 이름 — 생성 모델이 이름을 자료 제목으로 그대로 써 늘 재요청에 걸린다."""
+    """금지어·2단계 원인 개념을 품은 자료 종류 이름 — 생성 모델이 이름을 자료 제목으로 그대로 써 늘 재요청에 걸린다. 평가 지표·칸 점검의
+    대조 (README 규칙 그대로 — 예전 리포트와 같은 기준). 재료 맞춤의 검사는 이보다 넓다 (leak_free_kinds)."""
     terms = [*seed.leak_terms, *seed.stage2_cause_terms]
     return [
         kind
         for kind in [*seed.discoverable_by, *seed.stage2_evidence]
         if [t for t in terms if t and _term_rx(t).search(kind)]
     ]
+
+
+def term_hits(text: str, terms: Iterable[str], *, loose: Iterable[str] = ()) -> list[str]:
+    """text 에 나온 낱말 — 명세 검사의 제목 대조보다 넓게 (재료 맞춤의 자료 이름 검사). 풀이 괄호 꼴은 나눠 보고(match_terms), 글자·숫자가
+    없는 낱말(빈칸·구두점)은 보지 않는다 — 모든 이름에 걸린다. 한 글자 낱말도 본다 (명세의 금지어 대조 _term_rx 가 그렇게 잰다). 한글은
+    띄어쓰기를 무시하고 영문은 낱말 경계로(_in_text), 구분 기호로 이은 꼴도(_phrase — 원 사례 원인 용어의 제목 대조) 본다. loose 의
+    낱말은 나누지 않은 원래 값 그대로 띄어쓰기·대소문자를 뺀 부분 문자열로도 본다 — 명세의 '먼저 말할 개념' 대조(2단계 원인 개념 앞
+    STAGE2_CONCEPT_TERMS 개, spec.feature._concepts — 두 글자 이상)가 그렇게 잰다 ('lock' 은 'Block' 에도 걸린다). 나눈 조각은 경계
+    없이 보지 않는다 — 'ACK(확인 응답)' 의 'ACK' 가 'rollback' 에 걸려 하지 않아도 될 거절이 났다 (반박 검토 3차 1)."""
+    whole = list(dict.fromkeys(t for t in loose if t))
+    flat = _norm(text)
+    hits = [
+        t
+        for t in match_terms([*terms, *whole])
+        if _WORD.search(t) and (_in_text(t, text) or bool(_phrase(t).search(text)))
+    ]
+    hits += [t for t in whole if len(_norm(t)) >= 2 and _norm(t) in flat and t not in hits]
+    return hits
+
+
+_WORD = re.compile(r"[^\W_]")  # 글자·숫자 하나 이상
+
+
+@dataclass(frozen=True)
+class KindFix:
+    """자료 종류 목록을 맞춘 결과 — 남은 목록, 뺀 자료·괄호 설명을 지운 자료·걸렸지만 그대로 둔 자료(protect — 모두 원래 글·걸린 낱말)."""
+
+    kept: list[str]
+    dropped: list[tuple[str, list[str]]]
+    trimmed: list[tuple[str, list[str]]]
+    flagged: list[tuple[str, list[str]]] = field(default_factory=list)
+
+
+def leak_free_kinds(
+    kinds: Sequence[str],
+    terms: Sequence[str],
+    *,
+    loose: Sequence[str] = (),
+    names_only: Sequence[str] = (),
+    protect: Callable[[int, str, str], bool] | None = None,
+) -> KindFix:
+    """자료 종류 목록에서 금지 낱말을 걷어낸 것 — README '자료 종류 이름' 규칙을 재료 맞춤에서 코드로 지킨다
+    (interview.task.fit_kind_names). 이름(괄호 앞 — kind_name)에 terms·loose·names_only 가 있으면 그 자료를 뺀다 — 생성기가 이름을
+    제목으로 써 제목 검사가 고칠 수 없는 재요청을 낸다. 괄호 설명에만 terms·loose 가 있으면 설명을 지운다 — 설명은 본문 값이 되는데
+    1단계 본문은 숨은 말 검사를 하지 않아 지원자에게 보인다. names_only 는 이름만 본다 (2단계 원 사례 원인 용어 — 명세는 2단계 본문에서
+    그 말을 보지 않는다). protect(순번, 자료, 지울 글 — 뺄 때는 자료 전체)가 참이면 빼거나 지우지 않고 그대로 둔 채 flagged 에 남긴다
+    (정보를 잃는 경우 — 부르는 쪽이 정한다). 대조는 term_hits (명세 검사보다 넓다). 지운 이름이 이미 있으면 한 번만."""
+    kept: list[str] = []
+    dropped: list[tuple[str, list[str]]] = []
+    trimmed: list[tuple[str, list[str]]] = []
+    flagged: list[tuple[str, list[str]]] = []
+    for i, kind in enumerate(kinds):
+        name = kind_name(kind).strip()
+        named = list(
+            dict.fromkeys([*term_hits(name, terms, loose=loose), *term_hits(name, names_only)])
+        )
+        described = [] if named else term_hits(kind, terms, loose=loose)
+        if not named and not described:
+            kept.append(kind)
+            continue
+        hits = named or described
+        drop = bool(named) or not name
+        if protect is not None and protect(i, kind, kind if drop else kind[len(kind_name(kind)) :]):
+            kept.append(kind)
+            flagged.append((kind, hits))
+        elif drop:
+            dropped.append((kind, hits))
+        else:
+            kept.append(name)
+            trimmed.append((kind, hits))
+    return KindFix(list(dict.fromkeys(kept)), dropped, trimmed, flagged)
 
 
 def visible_leaks(seed: FeatureSeed) -> list[str]:
