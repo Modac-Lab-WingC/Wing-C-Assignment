@@ -56,6 +56,12 @@ from task_spec.schemas import (
 from task_spec.schemas.interview_state import ANSWER_MAX, GeneralQuestion, TargetedQuestion
 from task_spec.schemas.pseudo_text import PseudonymizedText
 from task_spec.schemas.template import TemplateManifest
+from task_spec.spec.analysis_request import FLAG_ALL_MENTIONED as ANALYSIS_FLAG_ALL_MENTIONED
+from task_spec.spec.analysis_request import FLAG_ARTIFACT_STATES as ANALYSIS_FLAG_ARTIFACT_STATES
+from task_spec.spec.analysis_request import FLAG_INVALID as ANALYSIS_FLAG_INVALID
+from task_spec.spec.analysis_request import FLAG_LEAK as ANALYSIS_FLAG_LEAK
+from task_spec.spec.analysis_request import FLAG_NO_MENTION as ANALYSIS_FLAG_NO_MENTION
+from task_spec.spec.analysis_request import FLAG_OVERLAP as ANALYSIS_FLAG_OVERLAP
 from task_spec.spec.analysis_request import apply_analysis, draft_analysis_request
 from task_spec.spec.build import build_common
 from task_spec.spec.common import (
@@ -63,7 +69,13 @@ from task_spec.spec.common import (
     FLAG_COMPANY_INCIDENT_LEGACY,
     plan_common,
 )
-from task_spec.spec.draft import DraftContext, apply, draft_task
+from task_spec.spec.draft import (
+    FLAG_DRAFT_INVALID,
+    FLAG_DRAFT_INVALID_LEGACY,
+    DraftContext,
+    apply,
+    draft_task,
+)
 from task_spec.spec.feature import (
     DESIGN_REST_MAX,
     STAGE2_CONCEPT_TERMS,
@@ -1022,6 +1034,82 @@ def with_content_flags(
             ]
         )
     )
+
+
+# ⑧ 검토 표시의 꼬리말 — 머리말이 아니라 꼬리말이어야 서버의 startswith 거르기(with_content_flags·_revise_task)와 Wing 의
+# 머리말 묶음(사례 점검·재료 점검·요청 글·사실)이 그대로 동작한다. 순서는 '본문 + 수정 전 판정 + 확장 슬롯' 하나로 고정한다.
+# 확장 슬롯 꼬리말은 화면용(spec.review_flags)에만 붙인다 — Wing ⑧ 화면은 spec.review_flags 만 보여 주는데 생성 때 슬롯 표시를
+# 넣지 않아, 슬롯 문제(방해 자료 수 등)를 모른 채 승인됐다
+_SLOT_TAIL_HEAD = " (확장 슬롯 "
+# 담당자가 고친 항목(공통 과제·슬롯)의 판정 표시 꼬리말 — 고친 글을 다시 검사하지 않으므로 그 판정이 고치기 전 글의 것임을 밝힌다
+# (재계산은 ⑧ 과제 글 편집 화면이 생길 때 — 합친 표시 문장은 '; ' 로 쪼갤 수 없다, spec/draft.py 방해 자료 수 문제).
+# 과제·슬롯 문장에 저장한다: 빌드는 승인된 과제만 만들고(⑧ 고치기는 승인 전 초안이라 표시 id 에 묶인 판정이 아직 없다)
+# 빌드·평가 키트가 과제 표시를 가져가므로 거기서도 수정 전 판정으로 보여야 한다
+FLAG_STALE_TAIL = " (수정 전 판정)"
+# 글을 보고 내린 판정 표시 — 생성 실패·코드가 고침·사례 출처 같은 사실 기록은 글을 고쳐도 그대로라 넣지 않는다
+JUDGMENT_FLAGS = (
+    FLAG_DRAFT_INVALID,
+    FLAG_DRAFT_INVALID_LEGACY,
+    ANALYSIS_FLAG_INVALID,
+    ANALYSIS_FLAG_OVERLAP,
+    ANALYSIS_FLAG_LEAK,
+    ANALYSIS_FLAG_ARTIFACT_STATES,
+    ANALYSIS_FLAG_NO_MENTION,
+    ANALYSIS_FLAG_ALL_MENTIONED,
+)
+
+
+def slot_tail(slot: TaskItem) -> str:
+    return f"{_SLOT_TAIL_HEAD}{slot.task_id} · {slot.target_competencies[0].label})"
+
+
+def shown_slot_flags(task: TaskItem) -> list[str]:
+    """확장 슬롯 표시를 ⑧ 화면용으로 — 어느 슬롯 것인지 꼬리말로 밝힌다 (공통 과제 표시로 읽히지 않게)."""
+    return [f + slot_tail(s) for s in task.slots for f in s.review_flags]
+
+
+def flag_base(flag: str) -> str:
+    """꼬리말을 뗀 표시 — 생성·수정 경로가 화면용 표시와 과제·슬롯의 표시를 견줄 때 (이전 꼴 날 문자열도 같은 값)."""
+    if flag.endswith(")") and (i := flag.rfind(_SLOT_TAIL_HEAD)) >= 0:
+        flag = flag[:i]
+    return flag.removesuffix(FLAG_STALE_TAIL)
+
+
+def mark_stale(flags: Iterable[str]) -> list[str]:
+    """판정 표시에 '수정 전 판정' 꼬리말 — 이미 붙은 것은 그대로 (여러 번 고쳐도 한 번만)."""
+    return [
+        f + FLAG_STALE_TAIL
+        if f.startswith(JUDGMENT_FLAGS) and not f.endswith(FLAG_STALE_TAIL)
+        else f
+        for f in flags
+    ]
+
+
+def with_server_flags(task: TaskItem, old: TaskItem) -> TaskItem:
+    """담당자가 보낸 과제의 표시를 옛 판 것으로 — 표시는 서버가 정한다 (화면이 표시를 지우거나 바꿔 보내도 남는다).
+    슬롯은 task_id 로 짝짓는다 (확장 슬롯 구성은 task_frame 이 고정)."""
+    before = {s.task_id: s.review_flags for s in old.slots}
+    slots = [
+        s.model_copy(update={"review_flags": list(before.get(s.task_id, []))}) for s in task.slots
+    ]
+    return task.model_copy(update={"review_flags": list(old.review_flags), "slots": slots})
+
+
+def _text(task: TaskItem) -> dict[str, Any]:
+    return task.model_dump(mode="json", exclude={"review_flags", "slots"})
+
+
+def mark_edited(old: TaskItem, new: TaskItem) -> TaskItem:
+    """글이 바뀐 항목(공통 과제·슬롯 각각)의 판정 표시에 '수정 전 판정' — 안 바뀐 항목의 판정은 지금 글의 것이라 그대로."""
+    before = {s.task_id: s for s in old.slots}
+    slots = [
+        s.model_copy(update={"review_flags": mark_stale(s.review_flags)})
+        if s.task_id not in before or _text(s) != _text(before[s.task_id])
+        else s
+        for s in new.slots
+    ]
+    flags = mark_stale(new.review_flags) if _text(new) != _text(old) else new.review_flags
+    return new.model_copy(update={"review_flags": flags, "slots": slots})
 
 
 def copies_answer(text: str, incident: PublicIncident) -> bool:

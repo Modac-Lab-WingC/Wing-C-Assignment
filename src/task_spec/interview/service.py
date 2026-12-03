@@ -127,10 +127,12 @@ from task_spec.interview.task import (
     coding_template,
     copies_answer,
     evaluation_criteria,
+    flag_base,
     hidden_requirements,
     interface_flags,
     interview_template,
     kept_competencies,
+    mark_edited,
     mentions_artifact_id,
     prepare_coding_incident,
     pseudonymize_changes,
@@ -138,11 +140,13 @@ from task_spec.interview.task import (
     ready_coding_incident,
     seed_example_incidents,
     seed_examples,
+    shown_slot_flags,
     targeted_draft_texts,
     task_frame,
     task_kind_for,
     with_content_flags,
     with_interview_flag,
+    with_server_flags,
 )
 from task_spec.interview.text import (
     CASE_OPENING,
@@ -2236,7 +2240,8 @@ class InterviewService:
                 evaluation_criteria=evaluation_criteria(task),
                 generation_provenance=provenance,
                 review_flags=with_content_flags(
-                    [*made.flags, *task.review_flags, *reuse, *seed_flags],
+                    # 확장 슬롯 표시도 — Wing ⑧ 화면은 spec.review_flags 만 보여 준다 (예전에는 고친 뒤에야 나타났다)
+                    [*made.flags, *task.review_flags, *shown_slot_flags(task), *reuse, *seed_flags],
                     task,
                     coding_incident,
                     targeted,  # 숨은 조건도 답 초안 입력이다 (답은 아직 없다)
@@ -2456,9 +2461,13 @@ class InterviewService:
             if task.behavioral_anchors is None:
                 raise InterviewInvalid("평가 행동 기준은 비울 수 없습니다")
             _, common_store = self._require_tasks()
+            # 표시는 서버가 정한다 — 화면이 보낸 표시는 가명화·검증 전에 옛 판 것으로 되돌린다. 고친 항목의 판정 표시는 고친 글로 다시
+            # 검사하지 않으므로 '수정 전 판정' 꼬리말을 붙인다 (mark_edited — 예전에는 보낸 표시를 그대로 받아 옛 판정이 꼬리말 없이 남았다)
+            task = with_server_flags(task, old)
             edited = await self._apply_edit(
                 TaskItem, task.model_dump(mode="json"), old.model_dump(mode="json"), mapping
             )
+            edited = mark_edited(old, edited)
             new_general, new_targeted = questions_for(edited)
             if not new_general or not new_targeted:
                 raise InterviewInvalid(
@@ -2495,19 +2504,23 @@ class InterviewService:
                 interface=interface,
             )
             new_task = saved.task
-            old_flags = {*old.review_flags, *(f for slot in old.slots for f in slot.review_flags)}
-            new_flags = [
-                *new_task.review_flags,
-                *(f for slot in new_task.slots for f in slot.review_flags),
-            ]
-            # 생성기 표시(과제 밖)는 두되, 서술 실패·자동 검증 실패 표시는 담당자가 고친 글에 더는 없으면 뺀다
+            # 화면용 표시 = 생성기 표시(과제 밖) + 과제 표시 + 확장 슬롯 표시(꼬리말). 견줄 때는 꼬리말을 뗀다(flag_base) — 꼬리말 붙은
+            # 표시가 옛 과제 표시와 어긋나 '생성기 표시'로 살아남으면 고칠 때마다 같은 표시가 쌓인다. 옛 슬롯의 날 문자열도 같은 값이라
+            # 이 변경 전 고치기가 섞어 둔 꼬리말 없는 슬롯 표시도 꼬리말 붙은 것으로 바뀐다
+            old_flags = {
+                flag_base(f)
+                for f in (*old.review_flags, *(f for s in old.slots for f in s.review_flags))
+            }
+            new_flags = [*new_task.review_flags, *shown_slot_flags(new_task)]
+            new_bases = {flag_base(f) for f in new_flags}
+            # 생성기 표시는 두되, 서술 실패·자동 검증 실패 표시는 과제에 더는 없으면 뺀다
             kept = [
                 f
                 for f in spec.review_flags
-                if f not in old_flags
+                if flag_base(f) not in old_flags
                 and not (
                     f.startswith((FLAG_DRAFT_FAILED, FLAG_DRAFT_INVALID, FLAG_DRAFT_INVALID_LEGACY))
-                    and f not in new_flags
+                    and flag_base(f) not in new_bases
                 )
             ]
             state.spec = spec.model_copy(
