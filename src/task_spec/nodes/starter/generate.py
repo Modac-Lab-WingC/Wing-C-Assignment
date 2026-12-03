@@ -63,6 +63,7 @@ from task_spec.starter.hidden_helpers import (
     render_contract_case,
     render_persistence_check,
     row_use_consts,
+    seed_counts,
 )
 from task_spec.starter.init_scripts import ensure_statements
 from task_spec.starter.java_imports import ensure_java_imports
@@ -375,7 +376,9 @@ def public_input(
         harness_api=api,
         slots=slots_text(m, "public_test"),
         contract=contract_markdown(contract, tables=m.naming.table),
-        public_tests=_lines([public_test_line(contract, t, plan) for t in contract.public_tests]),
+        public_tests=_lines(
+            [public_test_line(contract, t, plan, counts=is_java(m)) for t in contract.public_tests]
+        ),
         requirements=_lines([f"{r.req_id} {r.text}" for r in task.requirements]),
         acceptance_public=_lines([f"{a.ac_id} {a.text}" for a in task.acceptance_public]),
         revision_note=note or NONE,
@@ -389,15 +392,31 @@ def _with_guide_text(doc: str, extra: str) -> str:
     return extra.lstrip() if doc == NONE else doc.rstrip("\n") + extra
 
 
-def public_test_line(contract: TaskContract, t: PublicTest, plan: HiddenPlan | None = None) -> str:
-    """pt 한 줄 + 계약이 정한 쓸 행의 상수 (rows → PUBLIC_… — #164: 경계 행·걸러질 행을 테스트가 짐작하지 않게)."""
+def public_test_line(
+    contract: TaskContract, t: PublicTest, plan: HiddenPlan | None = None, *, counts: bool = True
+) -> str:
+    """pt 한 줄 + 계약이 정한 쓸 행의 상수 (rows → PUBLIC_… — #164: 경계 행·걸러질 행을 테스트가 짐작하지 않게)
+    + 그 행 엔티티의 맞춘 시드 행 수 상수 (SEED_… — #356: 계약 글의 건수는 코드가 행을 덧붙이기 전 값). 상수는 Java 공개 도우미
+    (PublicCase)에만 있어 counts=False(다른 템플릿)면 붙이지 않는다."""
     line = f"{t.test_id} ({t.ac_id}) {t.checks}"
     uses = []
     for u in t.rows:
         consts = row_use_consts(contract, u, plan)
         vals = ", ".join(f"{k}={v}" for k, v in u.values.items())
         uses.append(f"{consts[0]} ({vals})" if consts else f"({vals} — 상수 없음)")
-    return line + (f" — 쓸 행: {'; '.join(uses)}" if uses else "")
+    wanted = {(u.entity_id, None, None) for u in t.rows} | {
+        (u.entity_id, k, str(v)) for u in t.rows for k, v in u.values.items()
+    }
+    shown = [
+        f"{c.const} = {c.rows}"
+        for c in (seed_counts(contract) if counts and t.rows else [])
+        if (c.entity_id, c.field, None if c.value is None else str(c.value)) in wanted
+    ]
+    return (
+        line
+        + (f" — 쓸 행: {'; '.join(uses)}" if uses else "")
+        + (f" — 맞춘 시드 행 수: {'; '.join(shown)}" if shown else "")
+    )
 
 
 def hidden_input(

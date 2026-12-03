@@ -205,6 +205,16 @@ class RepairAction:
         return self.pool is COMPILE
 
 
+@dataclass(frozen=True)
+class DesignExclusion:
+    """판정에서 뺄 허용 설계 후보 하나 (_exclusions) — 빌드는 남는 허용 설계가 케이스마다 통과 근거로 남을 때만 뺀다."""
+
+    label: str
+    cases: tuple[str, ...]  # 이 설계가 떨어지는 숨은 케이스 (모두 아래 조건)
+    passing: tuple[tuple[str, ...], ...]  # 케이스마다 그 케이스를 통과한 다른 허용 설계
+    flag: str  # 승인자 표시
+
+
 @dataclass
 class RepairPlan:
     actions: list[RepairAction] = field(default_factory=list)
@@ -218,6 +228,10 @@ class RepairPlan:
     # 다시 만들기 전에 조절값부터 맞춰 볼 (흔한 구현 라벨, 숨은 케이스) — 흔한 구현이 허용 설계 장치 없이 통과했고 그 사유에 보정할
     # 숨긴 조절값이 있다 (#301 PR 2, starter/calibrate.py). 빌드가 보정을 돌리고, 못 맞추면 이 칸 없이 다시 배정한다
     calibrate: list[tuple[str, str]] = field(default_factory=list)
+    # 판정에서 뺄 허용 설계 후보 (DesignExclusion) — 같은 실패는 unresolved 에도 있다. 빌드가 빼면(build._exclude_designs) 그 설계
+    # 없이 다시 배정하고, 못 빼면(남는 허용 설계가 없음) unresolved 대로 끝난다. 2026-11-14·11-25 naver002: 다시 만든 d2 가 JPA 할당
+    # id 의 save(=merge)로 흔한 구현처럼 중복 처리했고, d1 은 통과·흔한 구현은 의도한 사유로 실패했는데 빌드 전체가 failed
+    exclude: list[DesignExclusion] = field(default_factory=list)
 
     @property
     def passed(self) -> bool:
@@ -883,6 +897,61 @@ def _signature(message: str) -> str:
     return " ".join(re.sub(r"\d+", "#", message).split())[:200]
 
 
+def _caught_as_intended(c: HiddenCase, naive: Sequence[TargetRun]) -> bool:
+    """흔한 구현이 그 케이스에서 의도한 사유로 떨어지는가 (함정을 의도대로 잡음)."""
+    return c.intended_reason is not None and any(
+        (n_res := n.case(c.case_id)) is not None
+        and n_res.result == "ASSERT"
+        and n_res.reason == c.intended_reason
+        for n in naive
+    )
+
+
+def _exclusions(
+    runs: Sequence[TargetRun],
+    trapped: Mapping[str, Sequence[tuple[HiddenCase, TestResult, tuple[str, ...]]]],
+) -> list[DesignExclusion]:
+    """판정에서 뺄 허용 설계 후보 — 그 설계 구현을 다시 만들고 숨은 테스트도 한 번 의심해 다시 만든 뒤, 떨어지는 숨은 케이스마다
+    다른 허용 설계는 통과하고 흔한 구현은 의도한 사유로 잡힌다(trapped). 그중 하나는 이 설계도 그 의도한 사유로 떨어져야 하고(흔한
+    구현과 같은 함정 — 메시지 꼴만 같은 것은 근거로 삼지 않는다), 다른 케이스는 같은 사유이거나 사유 없는 단언이어야 하며(다른
+    사유 코드는 다른 결함), 그 밖의 실패(기동·컴파일·공개·기존 테스트, trapped 밖의 숨은 케이스)가 없어야 한다 — 빼면 그 실패까지
+    판정에서 사라지기 때문이다. 사유 없는 단언은 표시에 [-] 로 남아 승인자가 본다 (2026-11-14 naver002 hc2 가 이 꼴). 2026-11-14·11-25 naver002: 다시 만든 d2 가 JPA 할당 id 의 save(=merge)로
+    흔한 구현처럼 중복 처리했고, d1 은 통과·흔한 구현은 의도한 사유로 실패했는데 빌드 전체가 failed 였다."""
+    out: list[DesignExclusion] = []
+    for r in runs:
+        got = trapped.get(r.target, ())
+        if not any(
+            c.intended_reason is not None and res.reason == c.intended_reason for c, res, _ in got
+        ):
+            continue
+        explained = {c.case_id for c, _, _ in got}
+        if (
+            any(
+                res.reason not in (None, c.intended_reason) for c, res, _ in got
+            )  # 다른 사유 = 다른 결함
+            or r.setup != "ok"
+            or r.compile_errors
+            or any(
+                t.result != "PASS" and not (t.group == "hidden" and t.name in explained)
+                for t in r.tests
+            )
+        ):
+            continue
+        tagged = "·".join(f"{c.case_id} [{res.reason or '-'}]" for c, res, _ in got)
+        witnesses = ", ".join(sorted({p for _, _, ps in got for p in ps}))
+        out.append(
+            DesignExclusion(
+                r.target,
+                tuple(c.case_id for c, _, _ in got),
+                tuple(ps for _, _, ps in got),
+                f"허용 설계 {r.target} 제외 — 다시 생성한 구현이 {tagged} 에서 실패 (흔한 구현과 같은 의도한 사유 포함) · "
+                f"같은 케이스를 허용 설계 {witnesses} 가 통과하고 흔한 구현은 의도한 사유로 실패 · "
+                f"{r.target} 방식 답안의 통과 여부는 사람 확인 (구현 결함 또는 숨은 테스트가 그 방식을 막음)",
+            )
+        )
+    return out
+
+
 def _broke_existing(run: TargetRun, starter: TargetRun) -> list[TestResult]:
     passed = {t.name for t in starter.results("existing") if t.result == "PASS"}
     return [t for t in run.results("existing") if t.result != "PASS" and t.name in passed]
@@ -1366,12 +1435,13 @@ def _gate4(
     naive: Sequence[TargetRun] = (),
     regen_log: Mapping[str, RegenNote] | None = None,
     passed_before: Mapping[str, Collection[str]] | None = None,
-) -> tuple[list[RepairAction], list[str]]:
+) -> tuple[list[RepairAction], list[str], list[DesignExclusion]]:
     """regen_log: 산출물 키 → 마지막으로 다시 만든 이유. passed_before: 참조 구현 라벨 → 그 설계의 어느 판이든 지금 숨은 테스트로
     통과한 케이스 (숨은 테스트·시작 코드를 다시 만들면 비운다 — build). 이전 판이 통과한 케이스에서 떨어지면 테스트가 아니라
     구현의 퇴행이다 — 테스트를 의심하지 않고 구현을 다시 만든다 (REGRESS 풀, #183)."""
     actions: list[RepairAction] = []
     unresolved: list[str] = []
+    trapped: dict[str, list[tuple[HiddenCase, TestResult, tuple[str, ...]]]] = {}
     log = regen_log or {}
     before = passed_before or {}
 
@@ -1431,6 +1501,15 @@ def _gate4(
             if (got := r.case(c.case_id)) is not None and got.result == "PASS"
         ]
         for r, res in failed:
+            if (
+                exhausted(regen_counts, "gen_accepted", r.target)
+                and c.case_id not in before.get(r.target, ())
+                and passing
+                and exhausted(regen_counts, "gen_hidden", pool=DESIGN)
+                and _caught_as_intended(c, naive)
+            ):
+                # 아래 갈래는 그대로 (빌드가 이 설계를 못 빼면 예전처럼 끝난다) — 제외 후보만 모은다 (_exclusions)
+                trapped.setdefault(r.target, []).append((c, res, tuple(passing)))
             if not exhausted(regen_counts, "gen_accepted", r.target):
                 actions.append(
                     RepairAction(
@@ -1527,7 +1606,7 @@ def _gate4(
                 unresolved.append(
                     f"허용 설계 {r.target} 가 다시 생성한 뒤에도 {c.case_id} 실패 — 설계 조건 부족 또는 숨은 테스트 과함 (사람 확인)"
                 )
-    return actions, unresolved
+    return actions, unresolved, _exclusions(runs, trapped)
 
 
 def _grading_env(runs: Sequence[TargetRun], terms: RepairTerms | None) -> list[str]:
@@ -1684,7 +1763,7 @@ def assign(
             res.weak += [w for w in weak if w not in res.weak]
     accepted = [r for r in judged if r.kind == "ref_accepted"]
     if accepted:
-        acts, unresolved = _gate4(
+        acts, unresolved, exclude = _gate4(
             accepted,
             plan,
             counts,
@@ -1694,6 +1773,7 @@ def assign(
         )
         actions += acts
         res.unresolved += unresolved
+        res.exclude += exclude
     res.actions = [
         replace(a, note=a.note + KEEP_NAIVE)
         if a.generator == "gen_naive" and a.pool in (GENERAL, COMPILE)

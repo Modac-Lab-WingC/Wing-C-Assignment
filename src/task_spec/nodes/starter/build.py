@@ -1488,25 +1488,39 @@ async def _build_and_repair(
             shared = set(b.template.files("project")) | {
                 f.path for f in out.overlays[STARTER].files
             }  # 이미 있는 파일 — 모든 구현이 다시 쓰면 원인 후보
-            assign_now = partial(
-                assign,
-                report,
-                b.plan,
-                out.overlays,
-                missed,
-                out.regen_counts,
-                shared,
-                terms=b.template.manifest.repair_terms,
-                fix_markers=markers,
-                feature_reasons=b.seed.reasons if b.seed is not None else (),
-                regen_log=out.regen_log,
-                passed_before=out.passed_before,
-                new_tests=new_api_tests(b.contract),
-                contract=b.contract,
+            assign_with = (
+                partial(  # 보고서만 빼고 묶는다 — 허용 설계를 빼면 줄인 보고서로 다시 배정
+                    assign,
+                    plan=b.plan,
+                    overlays=out.overlays,
+                    missed_traps=missed,
+                    regen_counts=out.regen_counts,
+                    shared_paths=shared,
+                    terms=b.template.manifest.repair_terms,
+                    fix_markers=markers,
+                    feature_reasons=b.seed.reasons if b.seed is not None else (),
+                    regen_log=out.regen_log,
+                    passed_before=out.passed_before,
+                    new_tests=new_api_tests(b.contract),
+                    contract=b.contract,
+                )
             )
+            assign_now = partial(assign_with, report)
             # 조절값 보정 (#301 PR 2) — 다시 검증할 회차가 남아 있을 때만 (보정한 값은 다음 회차의 전체 검증이 판정한다, ③)
             tunable = _calibratable(out, b, verifier, report) if round_no < max_rounds else ()
             plan = assign_now(calibrate=tunable)
+            gone = _exclude_designs(out, plan) if passed is None else set()
+            if gone:
+                # 결함 있는 허용 설계를 빼고 그 설계 없이 다시 배정한다 — 다시 검증하지 않는다 (남은 구현의 결과는 이 보고서 그대로).
+                # 관문 수리 중(passed)에는 빼지 않는다 — 되돌릴 통과 상태에 그 설계가 들어 있다
+                report = report.model_copy(
+                    update={"runs": [r for r in report.runs if r.target not in gone]}
+                )
+                out.reports[-1] = report
+                out.snapshots[-1] = dict(out.overlays)
+                assign_now = partial(assign_with, report)
+                tunable = _calibratable(out, b, verifier, report) if round_no < max_rounds else ()
+                plan = assign_now(calibrate=tunable)
             if plan.calibrate:
                 cal = out.calibration = await _calibrate(out, b, verifier, plan.calibrate)
                 if cal.status == "calibrated":
@@ -1682,6 +1696,26 @@ async def _build_and_repair(
                 )
             return out
     return out
+
+
+def _exclude_designs(out: BuildOutcome, plan: RepairPlan) -> set[str]:
+    """판정에서 허용 설계 빼기 (RepairPlan.exclude, repair._exclusions) — 다시 만든 구현이 흔한 구현과 같은 함정에 빠지고 그 설계의
+    다른 실패는 없는데, 다른 허용 설계는 그 케이스들을 통과. 남는 허용 설계가 있고, 케이스마다 통과한 설계가 남을 때만 뺀다 — 아니면
+    빼지 않고 unresolved 대로 끝난다. 구현 생성 실패·하네스 설정 의존 제외(drop)와 같은 규칙: 오버레이에서 지우고 승인자 표시를 남긴다."""
+    if not plan.exclude:
+        return set()
+    gone = {e.label for e in plan.exclude}
+    keep = {k for k, o in out.overlays.items() if o.kind == "ref_accepted"} - gone
+    if not keep or any(not set(ps) & keep for e in plan.exclude for ps in e.passing):
+        return set()
+    shown: set[str] = set()
+    for e in plan.exclude:
+        if e.label not in shown:
+            shown.add(e.label)
+            out.review_flags.append(e.flag)
+        out.overlays.pop(e.label, None)
+    logger.info("build excluded accepted designs: %s", sorted(gone))
+    return gone
 
 
 def _calibratable(

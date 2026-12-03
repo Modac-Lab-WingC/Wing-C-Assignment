@@ -230,27 +230,22 @@ def render_seed_sql(
     rule = manifest.seed_sql
     if rule is None:
         return None
-    rows_of = {s.entity_id: s.rows for s in contract.seed}
-    by_name = {m.name: m.entity_id for m in contract.entities}
     out = [HEADER]
     for m, s, table in _seeded(contract, manifest):
         if s.rows == 0:
             out.append(f"-- {m.name}: 0행 (처음엔 비어 있음)")
             continue
-        fields = _insert_fields(m, s)
-        fk_rows = {fk: rows_of.get(by_name.get(target, ""), 0) for fk, target in m.fk_pairs()}
+        fields = _insert_fields(m, s)  # 열 순서 = _row_cells 의 칸 순서
         block = table_block(schema_sql or "", table)
         declared = table_columns(block) if block else {}
         cols = [
             declared_name(declared, c)
             for c in ["id", *(column(f.name, rule.column_style) for f in fields)]
         ]
-        groups = sorted(s.groups, key=lambda g: g.first)
-        values: list[str] = []
-        for row in range(1, s.rows + 1):
-            g = next((x.values for x in groups if x.first <= row <= x.last), {})
-            cells = [str(row), *(_literal(_value(f, row, dict(g), fk_rows)) for f in fields)]
-            values.append("(" + ", ".join(cells) + ")")
+        values = [  # 행 값은 _row_cells 하나로 — 공개 테스트 건수 상수(seed_rows.rows_with)가 같은 값을 센다
+            "(" + ", ".join([str(row), *(_literal(v) for _, v in cells)]) + ")"
+            for row, cells in enumerate(_row_cells(contract, m, s), start=1)
+        ]
         out.append(f"-- {m.name}: {s.rows}행 (id 1~{s.rows})")
         for part in _chunks(values, rule.chunk):
             out.append(f"INSERT INTO {table} ({', '.join(cols)}) VALUES\n" + ",\n".join(part) + ";")
@@ -260,26 +255,42 @@ def render_seed_sql(
     return GeneratedFile(path=rule.path, content="\n".join(out) + "\n")
 
 
+def _row_cells(
+    contract: TaskContract, m: Entity, s: SeedRule
+) -> list[list[tuple[ContractField, object]]]:
+    """시드 SQL 이 넣는 행마다 (칸, 값) — 열 순서는 _insert_fields 그대로 (범위가 겹치면 처음이 앞선 그룹, 외래 키는 대상 시드 행 안에서
+    돌고, 그 밖은 기본값). render_seed_sql 과 seed_row_values 가 같이 쓴다."""
+    rows_of = {x.entity_id: x.rows for x in contract.seed}
+    by_name = {e.name: e.entity_id for e in contract.entities}
+    fields = _insert_fields(m, s)
+    fk_rows = {fk: rows_of.get(by_name.get(target, ""), 0) for fk, target in m.fk_pairs()}
+    groups = sorted(s.groups, key=lambda g: g.first)
+    out: list[list[tuple[ContractField, object]]] = []
+    for row in range(1, s.rows + 1):
+        g = next((x.values for x in groups if x.first <= row <= x.last), {})
+        out.append([(f, _value(f, row, dict(g), fk_rows)) for f in fields])
+    return out
+
+
+def seed_row_values(contract: TaskContract, entity_id: str) -> list[dict[str, object]]:
+    """그 엔티티 시드 SQL 이 넣는 행마다 칸 이름 → 값 (_row_cells). 넣지 않는 칸(그룹 값이 없는 선택 칸 = 스키마 기본값)은 빠진다.
+    id 는 들어 있지 않다 (행 번호). 시드가 없거나 0행이면 빈 목록."""
+    m = next((e for e in contract.entities if e.entity_id == entity_id), None)
+    s = next((x for x in contract.seed if x.entity_id == entity_id), None)
+    if m is None or s is None or s.rows <= 0:
+        return []
+    return [{f.name: v for f, v in cells} for cells in _row_cells(contract, m, s)]
+
+
 def seed_column_values(contract: TaskContract) -> dict[str, set[str]]:
-    """시드 SQL 이 칸마다 넣는 값 (칸 이름 → 글자로 쓴 값들) — render_seed_sql 과 같은 규칙 (그룹 값, 외래 키 순환, 기본값).
+    """시드 SQL 이 칸마다 넣는 값 (칸 이름 → 글자로 쓴 값들) — render_seed_sql 과 같은 규칙 (seed_row_values).
     엔티티를 가리지 않고 같은 이름 칸의 값을 합친다 — 정적 검사가 테스트의 글자 값이 시드에 있는지 볼 때 쓴다 (너그러운 쪽)."""
-    rows_of = {s.entity_id: s.rows for s in contract.seed}
-    by_name = {m.name: m.entity_id for m in contract.entities}
-    seeds = {s.entity_id: s for s in contract.seed}
     out: dict[str, set[str]] = {}
     for m in contract.entities:
-        s = seeds.get(m.entity_id)
-        if s is None or s.rows <= 0:
-            continue
-        fields = _insert_fields(m, s)
-        fk_rows = {fk: rows_of.get(by_name.get(target, ""), 0) for fk, target in m.fk_pairs()}
-        groups = sorted(s.groups, key=lambda g: g.first)
-        for row in range(1, s.rows + 1):
-            g = next((x.values for x in groups if x.first <= row <= x.last), {})
-            for f in fields:
-                v = _value(f, row, dict(g), fk_rows)
+        for row in seed_row_values(contract, m.entity_id):
+            for name, v in row.items():
                 if v is not None:
-                    out.setdefault(f.name, set()).add(str(v))
+                    out.setdefault(name, set()).add(str(v))
     return out
 
 

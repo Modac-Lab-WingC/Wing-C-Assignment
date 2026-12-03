@@ -18,6 +18,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Mapping
+from dataclasses import dataclass
 from typing import Literal
 
 from task_spec.schemas.build import (
@@ -46,6 +47,7 @@ from task_spec.starter.seed_rows import (
     matches,
     public_free,
     row_keys,
+    rows_with,
     strip_keys,
     unique_fields,
 )
@@ -118,6 +120,68 @@ def public_const(entity_name: str, values: Mapping[str, SeedScalar]) -> str:
 
     vals = "_".join(part(k, v) for k, v in values.items())
     return f"PUBLIC_{_const(entity_name)}" + (f"_{vals}" if vals else "")
+
+
+@dataclass(frozen=True)
+class SeedCount:
+    """맞춘 시드 행 수 상수 하나 (PublicCase 의 SEED_…). field 가 None 이면 그 엔티티 시드 전체 행 수."""
+
+    const: str
+    entity_id: str
+    entity_name: str
+    field: str | None
+    value: SeedScalar | None
+    rows: int
+
+    def label(self) -> str:
+        """Java 한 줄 주석에 들어간다 — 값의 줄바꿈은 공백으로, 백슬래시는 뺀다 (Java 는 주석 안의 \\uXXXX 도 먼저 풀어 줄을 끊는다)."""
+        text = (
+            f"{self.entity_name} 전체"
+            if self.field is None
+            else f"{self.entity_name} {self.field}={self.value}"
+        )
+        return " ".join(text.replace("\\", "").split())
+
+
+def seed_counts(contract: TaskContract) -> list[SeedCount]:
+    """맞춘 시드의 행 수 상수 — 엔티티마다 전체(SEED_<엔티티>_ALL), 공개 테스트 rows 의 칸=값마다(SEED_<엔티티>_<칸>_<값>,
+    비밀 칸은 뺀다). 공개 테스트가 목록 '전체 건수'를 단언할 때 계약 글의 개수 대신 쓴다 — 계약 글은 코드가 공개 몫·숨은 케이스
+    행을 덧붙이기 전에 쓰여 맞춘 시드와 다를 수 있다 (#356, seed_rows.rows_with). 이름이 겹치면(값이 영문·숫자가 아닌 글자뿐 등)
+    뒤에 _2·_3 을 붙인다 — pt 줄(generate.public_test_line)도 이 목록에서 이름을 찾는다."""
+    names = {m.entity_id: m.name for m in contract.entities}
+    out: list[SeedCount] = []
+    taken: set[str] = set()
+
+    def add(eid: str, field: str | None, value: SeedScalar | None, rows: int) -> None:
+        if field is None:
+            parts = [_const(names[eid]), "ALL"]
+        else:
+            shown = re.sub(r"[^A-Za-z0-9]+", "_", str(value)).strip("_").upper()
+            parts = [_const(names[eid]), _const(field), shown]
+        base = "SEED_" + "_".join(p for p in parts if p)
+        const, i = base, 2
+        while const in taken:
+            const, i = f"{base}_{i}", i + 1
+        taken.add(const)
+        out.append(SeedCount(const, eid, names[eid], field, value, rows))
+
+    for s in contract.seed:
+        if s.entity_id in names and s.rows > 0:
+            add(s.entity_id, None, None, s.rows)
+    seen: set[tuple[str, str, str]] = set()
+    for t in contract.public_tests:
+        for u in t.rows:
+            if u.entity_id not in names:
+                continue
+            for k, v in u.values.items():
+                key = (u.entity_id, k, str(v))
+                if is_secret(k) or key in seen:
+                    continue
+                seen.add(key)
+                n = rows_with(contract, u.entity_id, k, v)
+                if n is not None:
+                    add(u.entity_id, k, v, n)
+    return out
 
 
 def row_use_consts(
@@ -940,6 +1004,17 @@ def render_contract_case(
             f"    protected static final long[] {k} = {{{', '.join(f'{i}L' for i in ids)}}};"
             for k, ids in public_rows(contract, plan).items()
         ]
+        counts = seed_counts(contract)
+        if counts:
+            lines += [
+                "    // ── 맞춘 시드 행 수: 시드 SQL 이 넣은 직후의 값 (공개 몫·숨은 케이스·지원자 몫 포함). 목록 전체 건수는 이 값으로 단언한다 —",
+                "    //    계약 글의 개수는 코드가 행을 덧붙이기 전 값이라 다를 수 있다. 목록에 건수 한도가 있으면 Math.min(이 값, 한도).",
+                "    //    다른 테스트가 요청으로 그 값의 행을 더하거나 바꿀 수 있으면 전체 건수 대신 이 테스트의 행이 있는지만 본다 ──",
+            ]
+            lines += [
+                f"    protected static final int {c.const} = {c.rows}; // {c.label()}"
+                for c in counts
+            ]
     else:
         lines += [
             "    // ── 케이스별 데이터 범위: 계약 시드에 반드시 있는 행, 다른 케이스·지원자 테스트(작은 id)와 겹치지 않는다 ──"

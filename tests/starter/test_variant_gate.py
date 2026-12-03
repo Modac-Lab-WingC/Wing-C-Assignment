@@ -454,8 +454,12 @@ def test_public_input_names_the_rows_each_test_uses() -> None:
 
     contract = _contract_with_rows()
     line = public_test_line(contract, contract.public_tests[0])
-    assert line.endswith("쓸 행: PUBLIC_ORDER_READY (status=READY)")
-    assert "쓸 행" not in public_test_line(contract, contract.public_tests[1])
+    assert line.endswith(
+        "쓸 행: PUBLIC_ORDER_READY (status=READY)"
+        " — 맞춘 시드 행 수: SEED_ORDER_ALL = 20; SEED_ORDER_STATUS_READY = 20"
+    )
+    other = public_test_line(contract, contract.public_tests[1])
+    assert "쓸 행" not in other and "맞춘 시드 행 수" not in other
 
 
 def test_static_check_wants_the_declared_rows() -> None:

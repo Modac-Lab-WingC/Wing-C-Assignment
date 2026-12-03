@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import math
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Literal
 
@@ -22,7 +22,13 @@ from task_spec.schemas.template import TemplateManifest
 from task_spec.starter.auth_rule import login_fields, requester_rows
 from task_spec.starter.field_types import enum_values, non_null
 from task_spec.starter.field_types import parse as parse_field
-from task_spec.starter.seed_sql import _insert_fields, default_value, text_default, time_kind
+from task_spec.starter.seed_sql import (
+    _insert_fields,
+    default_value,
+    seed_row_values,
+    text_default,
+    time_kind,
+)
 
 PUBLIC_PER_GROUP = 3  # 공개 테스트가 시드 그룹(처음 값)마다 쓸 행 수 — 숨은 범위·작은 id 밖
 RESERVED_ROWS = 10  # 작은 id 쪽 — 숨은 케이스에 나눠 주지 않는다 (지원자 테스트·공개 테스트·시작 코드 테스트 몫)
@@ -490,6 +496,26 @@ def burst_rows_needed(plan: HiddenPlan, manifest: TemplateManifest) -> tuple[int
     return math.prod(int(plan.harness[n]) for n in manifest.burst_rows), []  # type: ignore[arg-type]
 
 
+def rows_with(contract: TaskContract, entity_id: str, field: str, value: SeedScalar) -> int | None:
+    """맞춘 시드에서 그 칸이 그 값인 행 수 — 시드 SQL 이 넣는 값 그대로 센다 (seed_sql.seed_row_values). 공개 테스트가 목록 건수를
+    단언할 때 쓰는 도우미 상수(SEED_…)의 값 — 계약 글의 개수는 코드가 공개 몫·숨은 케이스 행을 덧붙이기 전 값이라 다를 수 있다
+    (#356, 2026-12-02 알파 regress-nplus1: 계약 '배열 길이 5', 맞춘 시드 8·128·139행). 엔티티·시드·칸이 없거나 시드가 넣지
+    않는 칸이면 None."""
+    m = next((e for e in contract.entities if e.entity_id == entity_id), None)
+    if m is None or not any(f.name == field for f in m.fields):
+        return None
+    seed = next((s for s in contract.seed if s.entity_id == entity_id), None)
+    if seed is None:
+        return None
+    want = str(value)
+    if field == "id":  # 시드 SQL 은 id 를 행 번호로 넣는다 (seed_row_values 에는 없다)
+        return sum(1 for r in range(1, seed.rows + 1) if str(r) == want)
+    rows = seed_row_values(contract, entity_id)
+    if rows and field not in rows[0]:
+        return None  # 넣지 않는 선택 칸 — 값은 스키마 기본값(DEFAULT·NULL)이라 코드가 모른다
+    return sum(1 for row in rows if row[field] is not None and str(row[field]) == want)
+
+
 def common_values(seed: SeedRule) -> dict[str, SeedScalar]:
     """모든 그룹이 같은 값으로 정한 필드 (예: 한 길드 guildId=1) — 코드가 덧붙이는 그룹도 이어받는다.
 
@@ -645,6 +671,7 @@ def fit_seed(
     names = {m.entity_id: m.name for m in contract.entities}
     # 행 키(고유 칸·경로 키)는 코드가 고정하지 않는다 — 공개 테스트 rows·숨은 케이스 처음 값에서 먼저 뺀다 (row_keys, #308)
     contract = _strip_row_uses(contract, names, notes)
+    contract = _strip_group_unique(contract, plan, names, notes)
     seeds = {s.entity_id: s for s in contract.seed}
     need, _ = burst_rows_needed(plan, manifest)
     formula = " × ".join(manifest.burst_rows)
@@ -801,6 +828,85 @@ def _fit_rule_text(
                 "채운다 (README·생성기 입력의 시드 줄이 실제 값과 엇갈리지 않게)"
             )
     return contract.model_copy(update={"seed": seeds}) if changed else contract
+
+
+def _strip_group_unique(
+    contract: TaskContract, plan: HiddenPlan, names: Mapping[str, str], notes: list[str]
+) -> TaskContract:
+    """계약 시드 범위가 여러 행에 같은 값으로 둔 고유 칸을 뺀다 — 공개 테스트 rows·숨은 케이스 처음 값과 같은 규칙 (코드는 행 키를
+    고정하지 않는다, row_keys #308). 뺀 칸에는 행마다 다른 기본값이 들어가고 테스트는 도우미로 그 행의 값을 받는다.
+    예전에는 재요청했다 — 이 서버 알파 계약의 첫 답 문제 33건 중 5건이 이 꼴(rp_user·OP-001·op-1·SKU-…·'user{id}@…' 를 범위 전체에)
+    이었고 2026-11-26 fix337-2 는 재요청 3회를 다 써 계약에서 멈췄다.
+    빼지 않고 재요청으로 남기는 것(_row_key_problems): 한 행 범위끼리의 겹침(어느 쪽을 뺄지 모른다), 기본값이 행마다 같은 칸
+    (enum·boolean·시각), 선택 칸(값을 빼면 INSERT 에서 빠져 NULL), 그 값을 계약의 다른 곳(인증·공개 테스트 확인 글·rows·다른
+    엔티티 시드 등)이나 숨은 계획이 그대로 쓰는 경우 — 빼면 그 글이 없는 값을 가리킨다. 경로 키(한 행을 가리키는 API)는 목록 API 인지 판단이 필요해 그대로 재요청."""
+    dump = contract.model_dump(mode="json")
+    hidden = list(
+        _strings(plan.model_dump(mode="json"))
+    )  # 숨은 케이스 처음 값·글도 같은 값을 쓸 수 있다
+    entities = {e.entity_id: e for e in contract.entities}
+    seeds = []
+    for s in contract.seed:
+        m = entities.get(s.entity_id)
+        unique = unique_fields(contract, s.entity_id) if m is not None else frozenset()
+        fields = {f.name: f for f in m.fields} if m is not None else {}
+        others = [
+            *_strings({**dump, "seed": [x for x in dump["seed"] if x["entity_id"] != s.entity_id]}),
+            *hidden,
+        ]
+        groups: list[SeedGroup] = []
+        for g in s.groups:
+            span = min(g.last, s.rows) - max(g.first, 1) + 1
+            drop = [
+                k
+                for k, v in g.values.items()
+                if span > 1
+                and k in unique
+                and k in fields
+                and fields[
+                    k
+                ].required  # 선택 칸은 값을 빼면 INSERT 에서 빠져 NULL — 행마다 다른 기본값이 아니다
+                and _distinct_default(fields[k])
+                and not _mentioned(v, others)
+            ]
+            if not drop:
+                groups.append(g)
+                continue
+            groups.append(
+                g.model_copy(
+                    update={"values": {k: v for k, v in g.values.items() if k not in drop}}
+                )
+            )
+            gone = ", ".join(f"{k}({g.values[k]})" for k in drop)
+            notes.append(
+                f"{names.get(s.entity_id, s.entity_id)} 시드 범위 {g.first}~{g.last}: 고유 칸 {gone} 의 같은 값을 뺌 "
+                "— 행마다 다른 기본값이 들어가고, 테스트는 도우미로 그 행의 값을 받는다"
+            )
+        seeds.append(s.model_copy(update={"groups": groups}) if groups != list(s.groups) else s)
+    if all(a is b for a, b in zip(seeds, contract.seed, strict=True)):
+        return contract
+    return contract.model_copy(update={"seed": seeds})
+
+
+def _strings(node: object) -> Iterator[str]:
+    """JSON 덤프의 값 (키는 빼고, 숫자는 글자로) — 다른 곳이 그 값을 그대로 쓰는지 볼 때."""
+    if isinstance(node, str):
+        yield node
+    elif isinstance(node, int) and not isinstance(node, bool):
+        yield str(node)
+    elif isinstance(node, Mapping):
+        for v in node.values():
+            yield from _strings(v)
+    elif isinstance(node, list):
+        for v in node:
+            yield from _strings(v)
+
+
+def _mentioned(value: SeedScalar, texts: Sequence[str]) -> bool:
+    """그 값이 글에 낱말로 나오는가 — 앞뒤가 영문·숫자·밑줄이 아닌 자리 ('same' 이 'same_as' 에 걸리지 않게). 숫자 값은 흔해 대개 걸린다
+    (빼지 않고 재요청으로 남는 쪽 — 보수적)."""
+    rx = re.compile(rf"(?<![A-Za-z0-9_]){re.escape(str(value))}(?![A-Za-z0-9_])")
+    return any(rx.search(t) for t in texts)
 
 
 def _strip_row_uses(
