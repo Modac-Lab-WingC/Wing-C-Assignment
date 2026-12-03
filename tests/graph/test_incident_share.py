@@ -55,12 +55,11 @@ async def test_approve_shares_and_payload_has_no_incident_text(
     graph, store = setup
     rec = await _pending(store)
     cfg, payload = await _start(graph, rec)
-    # 개인정보 개수 + 칸 점검 — 가상 재료는 공개 재료를 빌렸다: 회사 재료에서는 사유 0개(#352 M13)·바꿀 것에 재료 금지어가 든
-    # 표면(M1)을 표시한다. 걸린 낱말은 싣지 않고 개수만
+    # 개인정보 개수 + 칸 점검 — 가상 재료는 공개 재료를 빌렸다: 바꿀 것에 재료 금지어가 든 표면(M1)을 표시한다. 걸린 낱말은 싣지
+    # 않고 개수만. 재료는 템플릿에 그대로 맞아 맞춤 표시가 없다
     assert payload["flags"] == [
         "symptom: 사람 이름으로 보이는 표현 1곳",
         "사례 점검: 생성 입력에서 제외한 표면 — 1개. '원래 → 바꿀 것' 꼴만 사용, 원인 용어·조치는 표면에 기재하지 않음",
-        "재료 점검: 실패 사유 없음 — 함정 틀이 사유를 정하지 않으면 템플릿 사유 전체로 빌드",
     ]
     assert "가상 담당자" not in json.dumps(
         payload, ensure_ascii=False
@@ -125,3 +124,32 @@ async def test_pending_content_checks_carry_counts_not_case_text(
     assert not any("태그 없음" in f for f in checks)  # 사례 프롬프트 새 판 전까지 끔 (반박 검토 8)
     text = json.dumps(payload, ensure_ascii=False)
     assert "가상원인용어" not in text and "태그 없이 적은 조치" not in text
+
+
+async def test_pending_shows_whether_the_material_fits_the_template(
+    setup: tuple[CompiledStateGraph, InMemoryCompanyIncidents],
+) -> None:
+    """공유 승인 화면에 다시 쓸 때의 템플릿 맞춤 판정 — 고칠 수 없으면 사유와 재료 다시 묻기(인터뷰 재료면 새 인터뷰도), 고칠 수 있으면
+    개수만 (고친 낱말은 대기 내용에 싣지 않는다). 막지 않는다 — 사례형 과제에는 쓴다."""
+    from task_spec.graph.incident_share import FLAG_SHARE_FITTED
+    from task_spec.spec.material_rules import FLAG_MATERIAL_CHECK
+
+    graph, store = setup
+    base = _company_incident("aaaa00000003")
+    assert base.feature is not None
+    empty = base.model_copy(update={"feature": base.feature.model_copy(update={"reasons": []})})
+    rec = await store.submit("가상회사", empty, source={"kind": "interview"}, created_by="x")
+    _, payload = await _start(graph, rec)
+    [unfit] = [f for f in payload["flags"] if "코딩 환경에 맞출 수 없음" in f]
+    assert unfit.startswith(FLAG_MATERIAL_CHECK) and "새 인터뷰" in unfit
+    assert f"/incidents/{rec.incident_id}/resubmit" in unfit
+    spelled = base.model_copy(
+        update={
+            "incident_id": "co:sw.backend:aaaa00000004",
+            "feature": base.feature.model_copy(update={"reasons": ["POOL-ACQUIRE-TIMEOUT"]}),
+        }
+    )
+    rec2 = await store.submit("가상회사", spelled, source={"kind": "manual"}, created_by="x")
+    _, payload2 = await _start(graph, rec2)
+    assert FLAG_SHARE_FITTED.format(n=1) in payload2["flags"]
+    assert "POOL-ACQUIRE-TIMEOUT" not in json.dumps(payload2, ensure_ascii=False)

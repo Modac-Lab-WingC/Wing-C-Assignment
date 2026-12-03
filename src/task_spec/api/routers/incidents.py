@@ -18,7 +18,7 @@ from typing import Annotated, Any, Literal
 from fastapi import APIRouter, Query, Request
 from langchain_core.runnables import RunnableConfig
 from langgraph.types import Command
-from pydantic import AwareDatetime, BaseModel, Field
+from pydantic import AwareDatetime, BaseModel, Field, ValidationError
 
 from task_spec.api.deps import CommonStoreDep, CompanyIncidentsDep, IncidentShareDep
 from task_spec.api.errors import (
@@ -27,6 +27,7 @@ from task_spec.api.errors import (
     IncidentInvalid,
     IncidentNotFound,
     IncidentNotPending,
+    IncidentReplacementExists,
     IncidentShareInvalid,
 )
 from task_spec.graph.incident_share import thread_id
@@ -37,6 +38,7 @@ from task_spec.spec.company_incidents import (
     CompanyIncident,
     CompanyIncidentRepo,
     CompanyIncidentStatus,
+    ReplacementExists,
     new_incident_id,
     scan_incident,
 )
@@ -83,13 +85,48 @@ class IncidentRetire(Schema):
     at: AwareDatetime
 
 
+# 재등록에서 바꿀 수 있는 칸 — 사례 내용·기능형 재료. id·직군·출처·검증 여부는 코드가 정하고, 기준 답안(known_incident_cases)은 회사
+# 사례에 싣지 않는다 (등록 때 뺀다)
+RESUBMIT_FIELDS = frozenset(
+    {
+        "title",
+        "symptom",
+        "naive_fix",
+        "root_cause",
+        "why_naive_fails",
+        "key_insight",
+        "deep_structure",
+        "surface",
+        "tech",
+        "notes",
+        "hypotheses",
+        "avoid_terms",
+        "hidden_terms",
+        "accepted_fixes",
+        "source_literals",
+        "templates",
+        "feature",
+    }
+)
+
+
+class IncidentResubmit(Schema):
+    """회사 사례 재등록 — 옛 사례 내용에서 바꿀 칸만 (`changes`: 칸 이름 → 새 값, feature 는 재료 전체)."""
+
+    changes: dict[str, Any] = Field(min_length=1)
+    # 왜 다시 등록하나 (source.reason — LLM 입력 아님)
+    reason: str = Field(min_length=1, max_length=1000)
+    submitted_by: str = Field(min_length=1, max_length=200)  # TODO(auth)
+
+
 class IncidentView(BaseModel):
     incident_id: str
     company_id: str
     sub: str
     title: str
     status: CompanyIncidentStatus
-    source: str  # manual · interview
+    source: str  # manual · interview · resubmit 등
+    replaces: str | None = None  # 재등록본이면 대체하는 옛 사례 id (source.from)
     created_by: str
     created_at: datetime
     decided_by: str | None = None
@@ -121,6 +158,7 @@ def _view(rec: CompanyIncident, used: dict[str, int]) -> dict[str, Any]:
         "title": rec.incident.title,
         "status": rec.status,
         "source": str(rec.source.get("kind", "manual")),
+        "replaces": rec.source.get("from"),
         "created_by": rec.created_by,
         "created_at": rec.created_at,
         "decided_by": rec.decided_by,
@@ -306,3 +344,54 @@ async def retire_incident(
     rec = await _get(store, incident_id)
     used = await _usage(common, [rec.incident_id])
     return IncidentDetail(**_view(rec, used), incident=rec.incident)
+
+
+def _invalid_fields(exc: ValidationError) -> str:
+    """검증 오류의 칸과 사유만 — 입력 값은 싣지 않는다 (회사 사례 내용)."""
+    return "; ".join(f"{'.'.join(map(str, e['loc']))}: {e['msg']}" for e in exc.errors())[:500]
+
+
+@router.post("/{incident_id}/resubmit", status_code=201, responses=_ERRORS)
+async def resubmit_incident(
+    incident_id: str, body: IncidentResubmit, store: CompanyIncidentsDep
+) -> IncidentDetail:
+    """재등록 — 등록한 사례는 바꾸지 않으므로 고친 내용을 새 id 로 등록(pending)하고 `source.from` 에 옛 id 를 적는다.
+    옛 사례는 그대로다: 공유 승인을 받은 뒤 옛 것을 보관하는 것은 따로 (POST /{id}/retire). 옛 재료로 만든 과제는 바뀌지 않고, 새 재료로
+    만드는 과제는 다시 승인받는다 (같은 공고 지원자 비교 가능성, 불변식 3). 한 사례를 대체하는 재등록본은 등록·공유 상태로 하나만
+    (DB 부분 고유 색인 — 같은 요청이 동시에 두 번 와도). 보관된 사례는 재등록하지 않는다 (이미 대체됐거나 밖으로 샜다)."""
+    old = await _get(store, incident_id)
+    if old.status == "retired":
+        raise IncidentNotPending(
+            "보관된 사례는 재등록하지 않습니다 — 대체본이 있으면 그것을 재등록하세요"
+        )
+    if extra := sorted(set(body.changes) - RESUBMIT_FIELDS):
+        raise IncidentInvalid(f"재등록에서 바꿀 수 없는 칸: {', '.join(extra)}")
+    data = old.incident.model_dump(mode="json")
+    data.update(body.changes)
+    data.update(
+        incident_id=new_incident_id(old.sub),
+        published=datetime.now(UTC).date().isoformat(),
+        verified=False,
+    )
+    try:
+        incident = PublicIncident.model_validate(data)
+    except ValidationError as exc:
+        raise IncidentInvalid(
+            f"재등록 내용이 사례 형식에 맞지 않습니다 — {_invalid_fields(exc)}"
+        ) from None
+    meta = {"incident_id", "published", "verified"}  # 코드가 정하는 칸
+    if incident.model_dump(exclude=meta) == old.incident.model_dump(exclude=meta):
+        raise IncidentInvalid("바뀐 칸이 없습니다")
+    found = await asyncio.to_thread(scan_incident, incident)
+    if blocked := [f.text() for f in found if f.blocks]:
+        raise IncidentContentBlocked(blocked)
+    try:
+        rec = await store.submit(
+            old.company_id,
+            incident,
+            source={"kind": "resubmit", "from": old.incident_id, "reason": body.reason},
+            created_by=body.submitted_by,
+        )
+    except ReplacementExists:
+        raise IncidentReplacementExists(old.incident_id) from None
+    return IncidentDetail(**_view(rec, {}), incident=rec.incident)

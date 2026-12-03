@@ -163,7 +163,11 @@ FOREIGN = "[PRODUCT_3]"  # 재료를 등록한 인터뷰의 토큰 — 이 인�
 async def _shared_data_case(e: Env, suffix: str, **update: Any) -> PublicIncident:
     assert PUBLIC.feature is not None
     feature = PUBLIC.feature.model_copy(
-        update={"business_need": f"{FOREIGN} 매장의 하루 매출을 요약하는 배치를 만든다"}
+        # harness=[] — 회사 재료는 인터뷰 LLM 재료 꼴 (필수 조절값 없음을 적는다, feature_unfit_reason)
+        update={
+            "business_need": f"{FOREIGN} 매장의 하루 매출을 요약하는 배치를 만든다",
+            "harness": [],
+        }
     )
     inc = PUBLIC.model_copy(
         update={

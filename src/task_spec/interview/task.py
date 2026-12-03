@@ -69,6 +69,7 @@ from task_spec.spec.common import (
     FLAG_COMPANY_INCIDENT_LEGACY,
     plan_common,
 )
+from task_spec.spec.company_incidents import is_company_incident
 from task_spec.spec.draft import (
     FLAG_DRAFT_INVALID,
     FLAG_DRAFT_INVALID_LEGACY,
@@ -850,6 +851,21 @@ def fit_seed_to_template(
     return fitted, [*notes, *named]
 
 
+# 맞춤 예외 문구의 끝 안내 — 새 재료를 받을 때의 말이라, 등록된 재료를 다시 쓸 때의 사유에서는 뗀다 (다시 불러도 같은 재료다)
+_RETRY_TAIL = re.compile(r"[.]?\s*(다시 시도해 주세요|다른 사례를 골라 주세요)\s*$")
+
+
+def reuse_unfit_reason(incident: PublicIncident, manifest: TemplateManifest) -> str | None:
+    """다시 쓰는 회사 재료를 템플릿에 맞출 수 없는 사유 — 맞출 수 있으면 None (spec.company_incidents.feature_unfit_reason). 맞춤은 코드라
+    LLM 을 부르지 않는다. 사본에 적용하는 쪽(InterviewService 재사용 경로)과 같은 함수로 판정한다."""
+    assert incident.feature is not None
+    try:
+        fit_seed_to_template(incident.feature, manifest, hidden_terms=incident.hidden_terms)
+    except (TaskGenerationFailed, OutputRejected) as exc:
+        return _RETRY_TAIL.sub("", str(exc)).strip()
+    return None
+
+
 # 표기만 다른 코드로 볼 꼴 — 영문·숫자·구분 기호만. 'lost_update(해당 없음)'·'lost_update 아님' 같은 글은 맞추지 않는다 (두 번째 반박 검토 5)
 _CODE_SHAPE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_\-]*")
 
@@ -865,6 +881,13 @@ def ready_coding_incident(incident: PublicIncident, template: Template) -> Publi
     if incident.feature is None or template.manifest.template_id not in incident.templates:
         raise TaskGenerationFailed(
             "이 사례에는 직군 코딩 템플릿으로 시험할 기능형 재료가 없습니다. 다른 사례를 골라 주세요"
+        )
+    if is_company_incident(incident.incident_id) and (
+        why := reuse_unfit_reason(incident, template.manifest)
+    ):
+        # 고를 때 막지만(_usable) 고른 뒤에 템플릿 판이 바뀔 수 있다 — 빌드까지 가서 실패하지 않게 여기서도 멈춘다
+        raise TaskGenerationFailed(
+            f"이 사례의 기능형 재료를 코딩 환경에 맞출 수 없습니다 ({why}). 다른 사례를 골라 주세요"
         )
     return incident.model_copy(update={"known_incident_cases": []})
 

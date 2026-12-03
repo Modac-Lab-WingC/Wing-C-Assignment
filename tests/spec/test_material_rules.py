@@ -70,6 +70,25 @@ def test_overlap_business_need_and_visible_leaks() -> None:
     assert any("업무 요구에 나온 단서어" in p for p in material_problems(need))
 
 
+def test_a_hidden_requirement_with_several_conditions_is_reported() -> None:
+    """겹침 신호 1 — 공개 재료(최대 168자·2문장)보다 긴 숨은 요구는 조건이 여럿이라 일부가 공개 요구와 겹칠 수 있다 (운영 ct-9433 꼴:
+    렌더 시점 준비 + 경쟁 조건). 공개 재료는 걸리지 않는다 (test_public_materials_are_clean)."""
+    three = _seed(
+        hidden_requirement=(
+            "패널이 렌더링되는 시점에 이미 현재 페이지에 맞는 값이 준비되어 있어야 한다. "
+            "같은 렌더 사이클에서 이전 값을 읽지 않는다. "
+            "또한 빠르게 이동할 때 이전 페이지의 응답이 늦게 도착해도 최신 페이지의 값이 유지되어야 한다."
+        )
+    )
+    assert any("3문장" in p and "구별 불가(겹침)" in p for p in material_problems(three))
+    long_one = _seed(hidden_requirement="가" * 169)
+    assert any("169자" in p for p in material_problems(long_one))
+    two = _seed(
+        hidden_requirement="이전 응답이 늦게 와도 지금 페이지 값을 유지한다. 실패도 화면을 바꾸지 않는다."
+    )
+    assert not any("숨은 요구가" in p for p in material_problems(two))
+
+
 def test_test_talk_and_kind_leaks() -> None:
     seed = _seed(
         trigger="하네스가 같은 상품 차감 요청을 동시에 보낸다. 공개 테스트는 하나씩 보내므로 생기지 않는다",
