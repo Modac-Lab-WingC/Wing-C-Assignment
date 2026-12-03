@@ -369,14 +369,21 @@ def test_promoted_value_replaced_in_earlier_document() -> None:
 
 
 def test_long_whitespace_line_is_fast() -> None:
-    """라벨 값 뒤 긴 공백 — 정규식 제곱 시간이 없어야 한다 (code review M7)."""
+    """라벨 값 뒤 긴 공백 — 정규식 제곱 시간이 없어야 한다 (code review M7).
+    한 프로세스의 첫 호출은 준비 시간이 수 초라(2026-12-03 측정: 20000자 첫 호출 약 3초, 준비 뒤 40000자 0.25초·80000자 0.5초로
+    길이에 비례) 이 테스트가 앞에 오거나 기계 부하가 크면 1초 한도를 넘었다. 먼저 한 번 불러 준비를 끝내고, 부하 흔들림은 세 번 중
+    가장 빠른 값으로 줄인다 — 한도는 그대로라 제곱 시간이 돌아오면 여전히 걸린다."""
     import time
 
+    pseudonymize_text("이름: 가상", RunMapping(), D)  # 준비 (사전·형태소 분석기)
     text = "이름: 가상" + " " * 20000 + "b"
-    t0 = time.perf_counter()
-    r = pseudonymize_text(text, RunMapping(), D)
-    assert time.perf_counter() - t0 < 1.0
-    assert "가상" not in r.text
+    took = []
+    for _ in range(3):
+        t0 = time.perf_counter()
+        r = pseudonymize_text(text, RunMapping(), D)
+        took.append(time.perf_counter() - t0)
+        assert "가상" not in r.text
+    assert min(took) < 1.0, took
 
 
 def test_header_name_public_word_replaced_only_in_place_without_kiwi() -> None:
