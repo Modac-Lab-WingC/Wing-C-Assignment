@@ -55,11 +55,16 @@ FLAG_COMPANY_KEPT_UNFIT = (
 FLAG_COMPANY_UNFIT = (
     "회사 사례 {id} 는 기능형 재료를 코딩 환경에 맞출 수 없어 고르지 않음 — {reason}"
 )
-# 재료 다시 묻기 (출처별) — 등록한 재료는 바꾸지 않으므로 고치려면 새로 등록하고, 그 재료를 쓰는 과제는 다시 승인받는다
-REASK_RESUBMIT = "재료 다시 묻기: 고친 내용으로 재등록(POST /incidents/{id}/resubmit) → 공유 승인 → 그 재료로 만드는 과제 재승인"
+# 재료 다시 묻기 (출처별) — 등록한 재료는 바꾸지 않으므로 고치려면 새로 등록하고, 그 재료를 쓰는 과제는 다시 승인받는다.
+# 옛 사례 보관은 자동이 아니다 (#367) — 안 하면 옛 것과 대체본이 둘 다 공유돼 옛 것이 다시 골릴 수 있어 안내에 단계로 적는다
+REASK_RESUBMIT = (
+    "재료 다시 묻기: 고친 내용으로 재등록(POST /incidents/{id}/resubmit) → 공유 승인 → "
+    "이 사례 보관(POST /incidents/{id}/retire, 자동 아님) → 그 재료로 만드는 과제 재승인"
+)
 REASK_INTERVIEW = (
     "재료 다시 묻기: 같은 회사 담당자와 새 인터뷰로 이 사례를 다시 모으거나, "
-    "고친 내용으로 재등록(POST /incidents/{id}/resubmit)"
+    "고친 내용으로 재등록(POST /incidents/{id}/resubmit). "
+    "새 재료가 공유 승인되면 이 사례 보관(POST /incidents/{id}/retire, 자동 아님)"
 )
 
 DDL = """
