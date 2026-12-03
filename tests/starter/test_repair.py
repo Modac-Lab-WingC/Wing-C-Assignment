@@ -736,6 +736,100 @@ async def test_design_relying_on_harness_config_is_dropped() -> None:
     assert out.status == "failed" and any("gen_accepted 생성 실패" in f for f in out.review_flags)
 
 
+async def test_design_failing_like_naive_after_regeneration_is_excluded() -> None:
+    """2026-11-14·11-25 naver002: 다시 만든 d2 가 숨은 케이스에서 흔한 구현처럼(의도한 사유) 떨어지고, d1 은 통과·흔한 구현은 의도한
+    사유로 잡혔다. 숨은 테스트를 한 번 의심해 다시 만든 뒤에도 같으면 빌드 전체를 failed 로 끝내지 않고 d2 를 판정에서 빼 review."""
+    d2_fail = _run(
+        "d2",
+        "ref_accepted",
+        _t("hidden", "hc1", "ASSERT", "pool_acquire_timeout", "3 건 시간 초과"),
+    )
+    llm, backend = _llm()
+    verifier = ScriptedVerifier(_one_case(NAIVE_OK, D1_OK, d2_fail))
+    out = await _build(verifier, llm, designs=(D1, D2))
+    assert out.status == "review" and "d2" not in out.overlays and "d1" in out.overlays
+    assert [(r.target, r.result) for r in out.repairs] == [
+        ("gen_accepted", "regenerated"),
+        ("gen_hidden", "regenerated"),
+    ]
+    flag = next(f for f in out.review_flags if f.startswith("허용 설계 d2 제외"))
+    assert "hc1 [pool_acquire_timeout] 에서 실패" in flag and "d1 가 통과" in flag
+    assert not any("d2" in f and "사람 확인" in f and f != flag for f in out.review_flags)
+    assert out.reports[-1].run("d2") is None and "d2" not in out.snapshots[-1]
+    assert backend.calls.count("gen_accepted") == 3  # 처음 d1·d2 + 다시 만든 d2 한 번
+
+
+def test_gate4_marks_a_design_for_exclusion_only_after_the_test_was_doubted() -> None:
+    """제외 후보는 구현을 다시 만들고 테스트를 한 번 의심(DESIGN)한 뒤에만 — 같은 케이스를 다른 허용 설계가 통과하고 흔한 구현이
+    의도한 사유로 잡히며, 이 설계도 그 의도한 사유로 떨어질 때. 아래 갈래(unresolved)는 그대로 — 빌드가 못 빼면 예전처럼 끝난다."""
+    trap = _t("hidden", "hc1", "ASSERT", "pool_acquire_timeout", "x")
+    d1 = _run("d1", "ref_accepted", trap, GOOD_ACC[1])
+    d2 = _run("d2", "ref_accepted", *GOOD_ACC)
+    naive = _run("naive-all", "ref_naive", *GOOD_NAIVE)
+    plan = _assign(_report(naive, d1, d2), gen_accepted__d1=1)
+    assert _keys(plan) == ["gen_hidden"] and not plan.exclude
+    counts = {"gen_accepted:d1": 1, f"gen_hidden{DESIGN.suffix}": 1}
+    plan = assign(_report(naive, d1, d2), PLAN2, OVERLAYS, MISSED, counts)
+    assert not plan.actions and [(e.label, e.cases, e.passing) for e in plan.exclude] == [
+        ("d1", ("hc1",), (("d2",),))
+    ]
+    assert plan.unresolved  # 빌드가 못 빼면 예전처럼 사람 확인
+    # 메시지 꼴만 흔한 구현과 같고 의도한 사유가 없으면 근거가 아니다 (리뷰 H1 — 무관한 실패가 같은 'expected # but was #' 일 수 있다)
+    naive_msg = _run(
+        "naive-all",
+        "ref_naive",
+        _t("hidden", "hc1", "ASSERT", "pool_acquire_timeout", "expected 1 but was 2"),
+        GOOD_NAIVE[1],
+    )
+    odd = _run(
+        "d1",
+        "ref_accepted",
+        _t("hidden", "hc1", "ASSERT", None, "expected 3 but was 4"),
+        GOOD_ACC[1],
+    )
+    assert not assign(_report(naive_msg, odd, d2), PLAN2, OVERLAYS, MISSED, counts).exclude
+    # 다른 실패가 함께 있으면 빼지 않는다 (리뷰 H2 — 빼면 그 실패까지 판정에서 사라진다): 공개 테스트 실패, 설명 안 되는 숨은 케이스
+    broken = _run(
+        "d1", "ref_accepted", trap, GOOD_ACC[1], _t("public", "Pt1Test", "ASSERT", None, "400")
+    )
+    assert not assign(_report(naive, broken, d2), PLAN2, OVERLAYS, MISSED, counts).exclude
+    other = _t("hidden", "hc2", "ASSERT", None, "다른 단언")
+    both = _run("d1", "ref_accepted", trap, other)
+    d2_hc2_fail = _run("d2", "ref_accepted", GOOD_ACC[0], other)
+    assert not assign(_report(naive, both, d2_hc2_fail), PLAN2, OVERLAYS, MISSED, counts).exclude
+    # 의도한 사유로 떨어진 케이스가 하나 있으면, 다른 허용 설계가 통과하고 흔한 구현이 잡히는 다른 케이스의 실패도 같은 결함으로 본다
+    plan = assign(_report(naive, both, d2), PLAN2, OVERLAYS, MISSED, counts)
+    assert [(e.label, e.cases) for e in plan.exclude] == [("d1", ("hc1", "hc2"))]
+    assert "hc1 [pool_acquire_timeout]·hc2 [-]" in plan.exclude[0].flag
+    # 다른 케이스가 다른 사유 코드로 떨어지면 다른 결함 — 빼지 않는다 (2회차 검토 N1)
+    elsewise = _run(
+        "d1", "ref_accepted", trap, _t("hidden", "hc2", "ASSERT", "record_missing", "기록 없음")
+    )
+    assert not assign(_report(naive, elsewise, d2), PLAN2, OVERLAYS, MISSED, counts).exclude
+
+
+def test_exclusion_needs_a_passing_design_left() -> None:
+    """빼면 판정할 허용 설계가 없거나 근거(그 케이스를 통과한 설계)가 같이 빠지면 빼지 않는다 — unresolved 대로 끝난다."""
+    from task_spec.nodes.starter.build import BuildOutcome, _exclude_designs
+    from task_spec.starter.repair import DesignExclusion
+
+    d1 = Overlay(kind="ref_accepted", files=(), label="d1")
+    d2 = Overlay(kind="ref_accepted", files=(), label="d2")
+    out = BuildOutcome(status="failed", overlays={"d1": d1, "d2": d2})
+    plan = RepairPlan(
+        exclude=[
+            DesignExclusion("d1", ("hc1",), (("d2",),), "허용 설계 d1 제외 — …"),
+            DesignExclusion("d2", ("hc2",), (("d1",),), "허용 설계 d2 제외 — …"),
+        ]
+    )
+    assert _exclude_designs(out, plan) == set() and set(out.overlays) == {"d1", "d2"}
+    plan = RepairPlan(
+        exclude=[DesignExclusion("d1", ("hc1",), (("d2",),), "허용 설계 d1 제외 — …")]
+    )
+    assert _exclude_designs(out, plan) == {"d1"} and set(out.overlays) == {"d2"}
+    assert out.review_flags == ["허용 설계 d1 제외 — …"]
+
+
 NOT_NULL = "DataIntegrityViolationException: not-null property references a null value : AuditLog.beforeStatus (id=999)"
 
 

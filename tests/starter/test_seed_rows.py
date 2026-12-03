@@ -12,7 +12,7 @@ from task_spec.nodes.starter.plan_contract import fit_output
 from task_spec.schemas import HiddenPlan, PlanContractOutput, TaskContract
 from task_spec.schemas.template import TemplateManifest
 from task_spec.starter.auth_rule import fit_auth, login_fields
-from task_spec.starter.hidden_helpers import row_use_consts
+from task_spec.starter.hidden_helpers import render_contract_case, row_use_consts, seed_counts
 from task_spec.starter.seed_rows import (
     PUBLIC_PER_GROUP,
     RESERVED_ROWS,
@@ -23,11 +23,13 @@ from task_spec.starter.seed_rows import (
     public_free,
     row_keys,
     row_use_problems,
+    rows_with,
     seed_markdown,
     seed_problems,
     strip_keys,
     unique_fields,
 )
+from task_spec.starter.seed_sql import render_seed_sql
 from task_spec.starter.templates import load_template
 from tests.starter.test_auth_issued import _session
 from tests.starter.test_contract import _check, _contract, _manifest, _plan, _spec
@@ -688,6 +690,76 @@ def test_llm_groups_repeating_a_unique_value_are_reasked_and_hidden_data_is_free
     assert not [p for p in seed_problems(fitted) if "고유 칸" in p]
 
 
+def test_a_range_repeating_a_unique_value_is_freed_by_the_fit_not_reasked() -> None:
+    """빌드 실패 분석 (2026-12-02): 계약이 시드 범위 여러 행에 고유 칸을 같은 값으로 두면(rp_user·OP-001·op-1 를 1~5 에) 예전에는
+    재요청했다 — 첫 답 문제 33건 중 5건, fix337-2 는 재요청 3회를 다 써 멈췄다. 공개 테스트 rows·숨은 케이스와 같이 맞춤이 그 값을
+    빼고(행마다 다른 기본값) 표시를 남긴다. 다른 곳이 그 값을 글자로 쓰면 빼지 않고 예전처럼 재요청한다."""
+    java = load_template(JAVA).manifest
+    plan = _cases(("hc1", [_rows(2, status="READY")]))
+
+    def repeated(value: str) -> TaskContract:
+        d = _login_contract(password="pass-1").model_dump()
+        member = next(s for s in d["seed"] if s["entity_id"] == "m3")
+        member["groups"][0]["values"]["username"] = value  # m3 범위 1~5 가 모두 같은 username
+        return TaskContract.model_validate(d)
+
+    fitted, _, notes = fit_seed(repeated("same"), plan, java)
+    member = next(s for s in fitted.seed if s.entity_id == "m3")
+    assert "username" not in member.groups[0].values
+    assert _has(notes, "시드 범위 1~5", "고유 칸 username(same)", "같은 값을 뺌")
+    assert not [p for p in seed_problems(fitted) if "고유 칸" in p]
+
+    # 공개 테스트 확인 글이 그 값을 쓰면 빼지 않는다 — 빼면 그 글이 없는 값을 가리킨다 (재요청으로 남긴다)
+    d = repeated("same").model_dump()
+    d["public_tests"][0]["checks"] += " (username=same 으로 로그인)"
+    kept, _, notes = fit_seed(TaskContract.model_validate(d), plan, java)
+    member = next(s for s in kept.seed if s.entity_id == "m3")
+    assert member.groups[0].values.get("username") == "same"
+    assert not _has(notes, "같은 값을 뺌")
+    assert _has(seed_problems(kept), "시드 m3 범위 1~5", "고유 칸 username")
+
+    def kept_username(c: TaskContract, p: HiddenPlan = plan) -> bool:
+        out, _, _ = fit_seed(c, p, java)
+        return (
+            next(s for s in out.seed if s.entity_id == "m3").groups[0].values.get("username")
+            is not None
+        )
+
+    # 숨은 계획이 그 값을 쓰면 빼지 않는다 (리뷰 M5)
+    told = plan.model_copy(
+        update={"cases": [plan.cases[0].model_copy(update={"scenario": "username=same 로그인"})]}
+    )
+    assert kept_username(repeated("same"), told)
+    # 다른 곳이 숫자로 쓴 같은 값도 쓰는 것으로 본다 (리뷰 M5 — 예전엔 글자 값만 봤다)
+    d = repeated("777").model_dump()
+    next(s for s in d["seed"] if s["entity_id"] == "m1")["groups"][0]["values"]["status"] = 777
+    assert kept_username(TaskContract.model_validate(d))
+    # 선택 칸은 빼면 INSERT 에서 빠져 모든 행이 NULL — 행마다 다른 기본값이 아니므로 빼지 않는다 (리뷰 M4)
+    d = repeated("same").model_dump()
+    m3 = next(e for e in d["entities"] if e["entity_id"] == "m3")
+    next(f for f in m3["fields"] if f["name"] == "username")["required"] = False
+    assert kept_username(TaskContract.model_validate(d))
+
+
+def test_a_unique_value_split_over_one_row_ranges_is_still_reasked() -> None:
+    """한 행 범위끼리의 겹침(1~1·3~3)은 어느 쪽을 뺄지 모른다 — 맞춤이 고치지 않고 재요청으로 남긴다."""
+    java = load_template(JAVA).manifest
+    d = _login_contract(password="pass-1").model_dump()
+    member = next(s for s in d["seed"] if s["entity_id"] == "m3")
+    member["groups"] = [
+        {"first": 1, "last": 1, "values": {"username": "dup"}},
+        {"first": 2, "last": 2, "values": {"nickname": "가상회원"}},
+        {"first": 3, "last": 3, "values": {"username": "dup"}},
+        {"first": 4, "last": 5, "values": {"nickname": "가상회원"}},
+        *[g for g in member["groups"] if g["first"] > 5],
+    ]
+    fitted, _, notes = fit_seed(
+        TaskContract.model_validate(d), _cases(("hc1", [_rows(2, status="READY")])), java
+    )
+    assert not _has(notes, "같은 값을 뺌")
+    assert _has(seed_problems(fitted), "고유 칸 username", "같은 값(dup)")
+
+
 def test_peak_reasons_need_burst_rows() -> None:
     """#308 알파 1: pool_acquire_timeout 케이스 data 가 모두 burst=false 라 hc1 이 Burst.fire(1, …) 한 건이 됐고, 풀이 고갈될 수 없으니
     흔한 구현이 매 회차 통과했다. 성립 조건이 동시 요청 수(burst_rows)를 쓰는 사유는 버스트 행이 있어야 한다 — 계약 단계에서 재요청."""
@@ -955,3 +1027,87 @@ def test_public_row_constants_name_secret_values_with_the_field() -> None:
     assert (
         public_const("Member", {"nickname": "Kim", "pin": "1234"}) == "PUBLIC_MEMBER_KIM_PIN_1234"
     )
+
+
+def _count_contract(order_rows: int = 10) -> TaskContract:
+    """목록 건수 상수용 (가상): Order 시드 — 1~5 READY, 4~8 DONE(겹침), 나머지는 기본값. OrderHistory 는 Order 를 외래 키로."""
+    c = _contract()
+    c["entities"][1]["foreign_keys"] = ["orderId → Order"]
+    c["entities"][1]["fields"].append(
+        {"name": "memo", "type": "string", "required": False, "refs": ["r1"]}
+    )
+    c["seed"] = [
+        {
+            "entity_id": "m1",
+            "rows": order_rows,
+            "groups": [
+                {"first": 1, "last": 5, "values": {"status": "READY"}},
+                {"first": 4, "last": 8, "values": {"status": "DONE"}},
+            ],
+        },
+        {"entity_id": "m2", "rows": 6, "groups": []},
+    ]
+    return TaskContract.model_validate(c)
+
+
+def test_rows_with_counts_what_the_seed_sql_inserts() -> None:
+    """#356: 공개 테스트 목록 건수 상수(SEED_…)의 값 — 시드 SQL 과 같은 규칙으로 센다. 겹친 범위는 처음이 앞선 그룹(4·5행은 READY),
+    외래 키는 대상 시드 행 안에서 돌고(Order 3행이면 orderId 1·2·3·1·2·3), 넣지 않는 선택 칸은 값을 모르니 None(상수 없음)."""
+    java = load_template(JAVA).manifest
+    c = _count_contract()
+    sql = render_seed_sql(c, java)
+    assert sql is not None
+    assert rows_with(c, "m1", "status", "READY") == 5 == sql.content.count("'READY'")
+    assert rows_with(c, "m1", "status", "DONE") == 3 == sql.content.count("'DONE'")
+    assert rows_with(c, "m2", "orderId", 1) == 1
+    assert rows_with(_count_contract(order_rows=3), "m2", "orderId", 1) == 2
+    assert (
+        rows_with(c, "m2", "memo", "memo-1") is None
+    )  # 넣지 않는 선택 칸 — 스키마 기본값이라 모른다
+    assert rows_with(c, "m1", "id", 3) == 1 and rows_with(c, "m1", "id", 11) == 0  # id 는 행 번호
+    assert rows_with(c, "m1", "nope", "READY") is None
+    assert rows_with(c, "m9", "status", "READY") is None
+
+
+def test_seed_counts_name_every_seeded_entity_and_the_values_public_tests_use() -> None:
+    """엔티티마다 전체 행 수(0행 시드는 뺀다) + 공개 테스트 rows 의 칸=값마다 행 수. 이름이 겹치면(값이 영문·숫자가 아님) _2 를
+    붙이고, pt 줄은 같은 이름을 보인다. 비밀 칸(password)의 값은 세지 않는다."""
+    from task_spec.nodes.starter.generate import public_test_line
+
+    d = _count_contract().model_dump()
+    d["seed"][1]["rows"] = 0
+    d["seed"][0]["groups"] = [
+        {"first": 1, "last": 2, "values": {"status": "가"}},
+        {"first": 3, "last": 5, "values": {"status": "나"}},
+    ]
+    d["public_tests"][0]["rows"] = [{"entity_id": "m1", "values": {"status": "가"}}]
+    d["public_tests"][1]["rows"] = [{"entity_id": "m1", "values": {"status": "나"}}]
+    c = TaskContract.model_validate(d)
+    got = {x.const: x.rows for x in seed_counts(c)}
+    assert got == {"SEED_ORDER_ALL": 10, "SEED_ORDER_STATUS": 2, "SEED_ORDER_STATUS_2": 3}
+    line = public_test_line(c, c.public_tests[1])
+    assert line.endswith("맞춘 시드 행 수: SEED_ORDER_ALL = 10; SEED_ORDER_STATUS_2 = 3")
+    assert "맞춘 시드 행 수" not in public_test_line(c, c.public_tests[1], counts=False)
+
+    login = _login_contract(username="user-1", password="pass-1")
+    assert not [x for x in seed_counts(login) if x.field == "password"]
+
+
+def test_the_public_helper_carries_the_seed_count_constants() -> None:
+    """PublicCase 에 SEED_… 상수와 '계약 글의 개수 대신 쓴다'는 주석 — 공개 테스트가 목록 전체 건수를 단언할 때 쓴다."""
+    java = load_template(JAVA).manifest
+    d = _count_contract().model_dump()
+    d["public_tests"][0]["rows"] = [{"entity_id": "m1", "values": {"status": "READY"}}]
+    c = TaskContract.model_validate(d)
+    plan = HiddenPlan.model_validate(_plan())
+    src = render_contract_case(c, plan, java, audience="public")
+    assert src is not None
+    assert "protected static final int SEED_ORDER_ALL = 10; // Order 전체" in src.content
+    assert (
+        "protected static final int SEED_ORDER_STATUS_READY = 5; // Order status=READY"
+        in src.content
+    )
+    assert "SEED_ORDER_HISTORY_ALL = 6" in src.content
+    assert "계약 글의 개수는 코드가 행을 덧붙이기 전 값" in src.content
+    hidden = render_contract_case(c, plan, java, audience="hidden")
+    assert hidden is not None and "SEED_" not in hidden.content
