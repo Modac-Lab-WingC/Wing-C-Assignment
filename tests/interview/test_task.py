@@ -17,6 +17,7 @@ from typing import Any
 import httpx
 import pytest
 
+import task_spec.interview.service as service_module
 import task_spec.interview.task as task_module
 from task_spec.api.app import create_app
 from task_spec.api.interview_generation import InterviewGenerationRunner
@@ -26,6 +27,7 @@ from task_spec.interview.task import (
     FLAG_ANSWER_LEAK,
     FLAG_CONTACT_PATTERN,
     FLAG_INTERVIEW_INCIDENT,
+    FLAG_STALE_TAIL,
     FLAG_TOKEN_VISIBLE,
     TARGETED_TASK_FIELDS,
     CompetencyChoice,
@@ -36,10 +38,13 @@ from task_spec.interview.task import (
     answer_leak_flags,
     coding_template,
     contact_pattern_flags,
+    flag_base,
     make_task,
+    mark_stale,
     prepare_coding_incident,
     pseudonymize_changes,
     questions_for,
+    shown_slot_flags,
     targeted_draft_texts,
     token_flags,
     with_content_flags,
@@ -63,7 +68,9 @@ from task_spec.schemas import (
 from task_spec.schemas.interview_answer import TargetedAnswerDraftOutput
 from task_spec.schemas.interview_case import KnownIncidentCase
 from task_spec.schemas.interview_state import TargetedQuestion
+from task_spec.spec.analysis_request import FLAG_INVALID as REQUEST_FLAG_INVALID
 from task_spec.spec.common import FLAG_COMPANY_INCIDENT, FLAG_COMPANY_INCIDENT_LEGACY
+from task_spec.spec.draft import FLAG_DRAFT_INVALID, FLAG_DRAFT_REPAIRED
 from task_spec.spec.feature import seed_block
 from task_spec.spec.incidents import load_incidents
 from task_spec.spec.store import InMemoryCommonStore
@@ -176,6 +183,10 @@ class FakeTaskMaker:
     slot_scenario: str | None = None
     memo: str = "가상 메모"  # 자료 a3 글 — LLM 이 지어 쓴 예시 값을 흉내 낼 때
     observed: str = "요청 식별자 검증"  # 관찰할 개념 = 짚은 질문의 숨은 조건
+    task_flags: list[str] = field(
+        default_factory=list
+    )  # 생성기가 공통 과제에 붙인 표시 (자동 검증 실패 등)
+    slot_flags: list[str] = field(default_factory=list)  # 생성기가 확장 슬롯에 붙인 표시
     fail: Exception | None = None
     calls: list[dict[str, Any]] = field(default_factory=list)
     slot_profiles: list[list[str]] = field(default_factory=list)  # 슬롯 단계가 받은 역량 (S-F18)
@@ -217,6 +228,7 @@ class FakeTaskMaker:
             memo=self.memo,
             observed=self.observed,
         )
+        task = task.model_copy(update={"review_flags": [*task.review_flags, *self.task_flags]})
         return MadeTask(task=task, flags=["가상 생성기 표시"])
 
     async def request(self, req: TaskRequest, made: MadeTask) -> MadeTask:
@@ -228,7 +240,8 @@ class FakeTaskMaker:
         )
         if not self.slot_scenario:
             return made
-        slots = [slot_task(req.profile, self.slot_scenario)]
+        slot = slot_task(req.profile, self.slot_scenario)
+        slots = [slot.model_copy(update={"review_flags": list(self.slot_flags)})]
         return MadeTask(
             task=made.task.model_copy(update={"slots": slots}),
             provenance=made.provenance,
@@ -1115,6 +1128,146 @@ async def test_generate_is_not_ready_without_feature_seed_current(
         assert (await session.post("competencies", competency_ids=SELECTED)).status_code == 200
         response = await session.post("generate", competency_ids=SELECTED)
     assert response.status_code == 503 and response.json()["error"]["code"] == "interview_not_ready"
+
+
+# ================================================================ 검토 표시 — ⑧ 화면·고치기
+
+# 합친 표시 문장 안에도 '; ' 가 있다 (spec/draft.py 방해 자료 수 문제) — 쪼개지 않고 통째로 다룬다
+SLOT_INVALID = (
+    FLAG_DRAFT_INVALID
+    + "방해 자료가 모자람 — 핵심 1개·보조 1개·방해 2개: 가상 이유 하나; 가상 이유 둘"
+)
+TASK_INVALID = FLAG_DRAFT_INVALID + "원 사례의 원인 용어가 1·2단계 자료 제목에 나옴: 가상 용어"
+REQUEST_INVALID = REQUEST_FLAG_INVALID + "가상 참조 문제"
+REPAIRED = FLAG_DRAFT_REPAIRED + "가상 고침"
+
+
+def _with_flags(maker: FakeTaskMaker) -> None:
+    maker.slot_scenario = "가상 확장 문항 상황"
+    maker.task_flags = [TASK_INVALID, REQUEST_INVALID, REPAIRED]
+    maker.slot_flags = [SLOT_INVALID]
+
+
+def _slot_shown(spec: dict[str, Any], flag: str) -> str:
+    label = spec["extension_slots"][0]["target_competencies"][0]["label"]
+    return f"{flag} (확장 슬롯 s1 · {label})"
+
+
+async def _revise(session: Session, task: dict[str, Any]) -> dict[str, Any]:
+    response = await session.post("revise", target="common", note="가상 고침", task=task)
+    assert response.status_code == 200, response.text
+    return response.json()["spec"]
+
+
+def _counts(flags: list[str]) -> dict[str, int]:
+    out: dict[str, int] = {}
+    for f in flags:
+        out[flag_base(f)] = out.get(flag_base(f), 0) + 1
+    return out
+
+
+def test_slot_tail_and_stale_tail_come_off_even_with_parentheses_in_the_label() -> None:
+    slot = slot_task(PROFILE, "가상 상황").model_copy(
+        update={
+            "target_competencies": [TargetCompetency(competency_id="comp:x", label="설계(모델링)")],
+            "review_flags": mark_stale([SLOT_INVALID, REPAIRED]),
+        }
+    )
+    shown = shown_slot_flags(fake_task(PROFILE, "t1", scenario="가상 상황", slots=[slot]))
+    assert shown == [
+        SLOT_INVALID + FLAG_STALE_TAIL + " (확장 슬롯 s1 · 설계(모델링))",
+        REPAIRED + " (확장 슬롯 s1 · 설계(모델링))",  # 사실 기록은 수정 전 판정이 아니다
+    ]
+    assert [flag_base(f) for f in shown] == [SLOT_INVALID, REPAIRED]
+    assert flag_base("가상 표시 (참고)") == "가상 표시 (참고)"
+    assert mark_stale(mark_stale([TASK_INVALID])) == [TASK_INVALID + FLAG_STALE_TAIL]
+
+
+async def test_slot_flags_show_on_the_review_screen_right_after_generation(task_session) -> None:
+    """Wing ⑧ 화면은 spec.review_flags 만 보여 준다 — 예전에는 슬롯 문제가 고친 뒤에야 나타나 모른 채 승인됐다."""
+    session, maker, _ = task_session
+    _with_flags(maker)
+    spec = (await generated(session))["spec"]
+    assert [f for f in spec["review_flags"] if flag_base(f) == SLOT_INVALID] == [
+        _slot_shown(spec, SLOT_INVALID)
+    ]
+    # 슬롯에 저장하는 문장은 그대로 (꼬리말은 화면용)
+    assert spec["extension_slots"][0]["review_flags"] == [SLOT_INVALID]
+
+
+async def test_flags_sent_back_by_the_screen_are_ignored(task_session) -> None:
+    session, maker, _ = task_session
+    _with_flags(maker)
+    spec = (await generated(session))["spec"]
+    task = copy.deepcopy(spec["common_task"])
+    task["review_flags"] = ["가상 화면 표시"]
+    task["slots"][0]["review_flags"] = []
+    body = await _revise(session, task)
+    # 글은 그대로라 꼬리말도 없다 — 표시만 지우거나 바꿔 보내도 서버 것이 남는다
+    assert body["common_task"]["review_flags"] == spec["common_task"]["review_flags"]
+    assert body["extension_slots"][0]["review_flags"] == [SLOT_INVALID]
+    assert sorted(body["review_flags"]) == sorted(spec["review_flags"])
+
+
+async def test_editing_the_task_marks_its_judgments_as_before_the_edit(task_session) -> None:
+    session, maker, common = task_session
+    _with_flags(maker)
+    spec = (await generated(session))["spec"]
+    task = {**spec["common_task"], "title": "가상 배송 상태 기록 기능 (고침)"}
+    body = await _revise(session, task)
+    flags = body["common_task"]["review_flags"]
+    assert TASK_INVALID + FLAG_STALE_TAIL in flags and TASK_INVALID not in flags
+    assert REQUEST_INVALID + FLAG_STALE_TAIL in flags
+    assert REPAIRED in flags  # 사실 기록은 그대로
+    assert body["extension_slots"][0]["review_flags"] == [SLOT_INVALID]  # 안 고친 슬롯
+    shown = body["review_flags"]
+    # 꼬리말이라 머리말 묶음(Wing analysis-flags·서버 startswith)이 그대로
+    assert [f for f in shown if f.startswith("요청 글·사실")] == [REQUEST_INVALID + FLAG_STALE_TAIL]
+    assert TASK_INVALID + FLAG_STALE_TAIL in shown and TASK_INVALID not in shown
+    # 빌드·평가 키트는 저장된 과제 표시를 가져간다 (merged_flags) — 거기서도 수정 전 판정으로
+    stored = next(r for r in common.rows if r["id"] == body["common_task"]["task_id"])
+    assert TASK_INVALID + FLAG_STALE_TAIL in TaskItem.model_validate(stored["task"]).review_flags
+
+
+async def test_editing_twice_keeps_one_of_each_flag(task_session) -> None:
+    session, maker, _ = task_session
+    _with_flags(maker)
+    spec = (await generated(session))["spec"]
+    slot_edit = copy.deepcopy(spec["common_task"])
+    slot_edit["slots"][0]["scenario"] = "가상 확장 문항 상황 (고침)"
+    first = await _revise(session, slot_edit)
+    assert first["extension_slots"][0]["review_flags"] == [SLOT_INVALID + FLAG_STALE_TAIL]
+    assert TASK_INVALID in first["common_task"]["review_flags"]  # 공통 과제 글은 안 고침
+    second = await _revise(session, {**first["common_task"], "title": "가상 제목 (고침)"})
+    third = await _revise(session, {**second["common_task"], "title": "가상 제목 (다시 고침)"})
+    for body in (second, third):
+        shown = body["review_flags"]
+        assert len(shown) == len(set(shown))
+        assert all(n == 1 for n in _counts(shown).values()), shown
+        # 한 번 붙은 꼬리말은 다음 고치기에도 남고, 순서는 '본문 + 수정 전 판정 + 확장 슬롯'
+        assert _slot_shown(body, SLOT_INVALID + FLAG_STALE_TAIL) in shown
+        assert TASK_INVALID + FLAG_STALE_TAIL in shown
+    assert sorted(second["review_flags"]) == sorted(third["review_flags"])
+
+
+async def test_editing_a_spec_saved_with_bare_slot_flags_leaves_no_duplicate(
+    task_session, monkeypatch
+) -> None:
+    """이 변경 전 판은 고치기가 슬롯 표시를 꼬리말 없이 spec.review_flags 에 섞었다 — 그 명세를 고쳐도 한 번만."""
+    session, maker, _ = task_session
+    _with_flags(maker)
+    monkeypatch.setattr(
+        service_module,
+        "shown_slot_flags",
+        lambda task: [f for s in task.slots for f in s.review_flags],
+    )
+    spec = (await generated(session))["spec"]
+    assert SLOT_INVALID in spec["review_flags"]
+    monkeypatch.undo()
+    body = await _revise(session, {**spec["common_task"], "title": "가상 제목 (고침)"})
+    assert [f for f in body["review_flags"] if flag_base(f) == SLOT_INVALID] == [
+        _slot_shown(body, SLOT_INVALID)
+    ]
 
 
 # ================================================================ 백그라운드 생성 (#280)
