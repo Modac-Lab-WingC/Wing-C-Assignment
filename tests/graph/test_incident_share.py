@@ -162,11 +162,12 @@ async def test_pending_resubmission_says_the_old_case_is_not_retired_automatical
     보관 단계가 있다 (안 하면 옛 것과 대체본이 둘 다 공유돼 옛 것이 다시 골릴 수 있다)."""
     from task_spec.graph.incident_share import FLAG_SHARE_REPLACES
     from task_spec.spec.company_incidents import reask_hint
+    from task_spec.spec.material_rules import FLAG_INCIDENT_CHECK
 
     graph, store = setup
     old = await _pending(store)
     _, plain = await _start(graph, old)
-    assert not [f for f in plain["flags"] if f.startswith("재등록본")]
+    assert not [f for f in plain["flags"] if "재등록본" in f]
     again = _company_incident("aaaa00000005")
     rec = await store.submit(
         "가상회사",
@@ -175,8 +176,10 @@ async def test_pending_resubmission_says_the_old_case_is_not_retired_automatical
         created_by="x",
     )
     _, payload = await _start(graph, rec)
-    [flag] = [f for f in payload["flags"] if f.startswith("재등록본")]
+    [flag] = [f for f in payload["flags"] if "재등록본" in f]
     assert flag == FLAG_SHARE_REPLACES.format(old=old.incident_id)
+    # 칸 점검 머리말 — Wing 은 머리말 없는 공유 표시를 개인정보 탐지 개수로 센다
+    assert flag.startswith(FLAG_INCIDENT_CHECK + "재등록본")
     assert f"/incidents/{old.incident_id}/retire" in flag and "가상 사유" not in flag
     for kind in ("interview", "manual", None):
         hint = reask_hint(old.incident_id, kind)
