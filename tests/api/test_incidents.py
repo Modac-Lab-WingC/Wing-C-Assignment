@@ -253,3 +253,22 @@ async def test_a_retired_case_is_not_resubmitted(
         json={"changes": {"title": "고침"}, "reason": "가상", "submitted_by": "담당자-가상"},
     )
     assert resp.status_code == 409
+
+
+async def test_a_resubmit_reason_with_contact_details_is_blocked(
+    api: tuple[httpx.AsyncClient, InMemoryCommonStore],
+) -> None:
+    """재등록 사유는 LLM 에 보내지 않지만 DB 출처 칸에 남는 자유 글 — 연락처·링크는 사례 내용처럼 막고, 값은 돌려주지 않는다."""
+    client, _ = api
+    old = await _submit(client)
+    resp = await client.post(
+        f"/incidents/{old['incident_id']}/resubmit",
+        json={
+            "changes": {"title": "고침"},
+            "reason": "자세한 건 010-1234-5678 로 연락",
+            "submitted_by": "담당자-가상",
+        },
+    )
+    assert resp.status_code == 422, resp.text
+    assert resp.json()["error"]["code"] == "incident_content_blocked"
+    assert "reason" in resp.text and "010-1234-5678" not in resp.text

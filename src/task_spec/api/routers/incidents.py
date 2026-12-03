@@ -41,6 +41,7 @@ from task_spec.spec.company_incidents import (
     ReplacementExists,
     new_incident_id,
     scan_incident,
+    scan_resubmit,
 )
 from task_spec.spec.store import CommonTaskRepo
 
@@ -382,8 +383,7 @@ async def resubmit_incident(
     meta = {"incident_id", "published", "verified"}  # 코드가 정하는 칸
     if incident.model_dump(exclude=meta) == old.incident.model_dump(exclude=meta):
         raise IncidentInvalid("바뀐 칸이 없습니다")
-    found = await asyncio.to_thread(scan_incident, incident)
-    if blocked := [f.text() for f in found if f.blocks]:
+    if blocked := await asyncio.to_thread(scan_resubmit, incident, body.reason):
         raise IncidentContentBlocked(blocked)
     try:
         rec = await store.submit(

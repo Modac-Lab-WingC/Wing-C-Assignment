@@ -13,6 +13,7 @@ import pytest
 
 from task_spec.builder import steps as steps_mod
 from task_spec.builder.runner import Job, StepFailed, run_job
+from task_spec.builder.steps import RealSteps
 from task_spec.nodes.starter.plan_contract import PlanResult, plan_input
 from task_spec.schemas import FramedMaterial, TaskItem, TrapFrame
 from task_spec.schemas.trap_frame import ForbiddenStorage
@@ -140,3 +141,69 @@ def test_forbidden_storage_is_told_up_front_and_rejected_as_an_entity() -> None:
     assert "공개 계약에 엔티티(테이블)로 두지 않는 것" not in plan_input(_task(), java).seed_rules
     # 틀의 why(LLM 글 — 해법이 들어 있을 수 있음)는 계약 입력·재요청 사유 어디에도 싣지 않는다 (설계 검사 B-F10)
     assert "DB 밖" not in text and not any("DB 밖" in p for p in got)
+
+
+async def test_a_company_material_without_a_frame_is_fitted_before_the_contract(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """틀 적용 재료가 없는 회사 재료(틀을 만들지 못했거나 공고 경로)도 계약 전에 템플릿 칸 맞춤을 사본에 — 원 재료로 계약하면 표기가
+    다른 사유 코드가 그대로 간다. 고칠 수 없으면 재료 다시 묻기와 함께 멈춘다. 회사 사례 행은 그대로다."""
+    from task_spec.interview.task import FLAG_SEED_FIT
+    from task_spec.spec.company_incidents import InMemoryCompanyIncidents
+    from tests.spec.test_company_incidents import _company_incident
+
+    store = InMemoryCompanyIncidents()
+    base = _company_incident("ffff00000001")
+    assert base.feature is not None
+    spelled = await store.submit(
+        "가상회사",
+        base.model_copy(
+            update={
+                "feature": base.feature.model_copy(update={"reasons": ["POOL-ACQUIRE-TIMEOUT"]})
+            }
+        ),
+        source={"kind": "manual"},
+        created_by="x",
+    )
+    empty = await store.submit(
+        "가상회사",
+        _company_incident("ffff00000002").model_copy(
+            update={"feature": base.feature.model_copy(update={"reasons": []})}
+        ),
+        source={"kind": "manual"},
+        created_by="x",
+    )
+    steps = RealSteps(
+        None, None, Path("incidents/public_v1"), tmp_path / "images", company_incidents=store
+    )  # type: ignore[arg-type]
+    seen: dict[str, Any] = {}
+
+    async def capture(*_: Any, **kw: Any) -> PlanResult:
+        seen.update(kw)
+        return PlanResult(contract=_contract(), hidden_plan=_plan())
+
+    monkeypatch.setattr(steps_mod, "plan_contract", capture)
+    job = await _job(tmp_path)
+    fitted = Job(
+        job.build,
+        job.task.model_copy(update={"source_incident": spelled.incident_id}),
+        job.label,
+        job.work,
+    )
+    c = await steps.contract(fitted)
+    assert seen["seed"].reasons == ["pool_acquire_timeout"] and c.seed.reasons == [
+        "pool_acquire_timeout"
+    ]
+    assert any(f.startswith(FLAG_SEED_FIT + "실패 사유 코드 표기") for f in c.review_flags)
+    stored = await store.get(spelled.incident_id)
+    assert stored is not None and stored.incident.feature is not None
+    assert stored.incident.feature.reasons == ["POOL-ACQUIRE-TIMEOUT"]
+    unfit = Job(
+        job.build,
+        job.task.model_copy(update={"source_incident": empty.incident_id}),
+        job.label,
+        job.work,
+    )
+    with pytest.raises(StepFailed, match="맞출 수 없음") as err:
+        await steps.contract(unfit)
+    assert "resubmit" in str(err.value)

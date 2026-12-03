@@ -14,6 +14,7 @@ from task_spec.spec.material_rules import (
     content_flags,
     example_similarity,
     harness_talk_fields,
+    hidden_requirement_overlap,
     incident_problems,
     material_problems,
     similarity_note,
@@ -80,13 +81,19 @@ def test_a_hidden_requirement_with_several_conditions_is_reported() -> None:
             "또한 빠르게 이동할 때 이전 페이지의 응답이 늦게 도착해도 최신 페이지의 값이 유지되어야 한다."
         )
     )
-    assert any("3문장" in p and "구별 불가(겹침)" in p for p in material_problems(three))
+    flag = content_flags(_inc(feature=three))
+    assert any(
+        f.startswith(FLAG_MATERIAL_CHECK) and "3문장" in f and "구별 불가(겹침)" in f for f in flag
+    )
+    assert not any(
+        "숨은 요구가" in p for p in material_problems(three)
+    )  # 평가 지표(seed_rule_clean)의 규칙이 아니다
     long_one = _seed(hidden_requirement="가" * 169)
-    assert any("169자" in p for p in material_problems(long_one))
+    assert "169자" in (hidden_requirement_overlap(long_one) or "")
     two = _seed(
         hidden_requirement="이전 응답이 늦게 와도 지금 페이지 값을 유지한다. 실패도 화면을 바꾸지 않는다."
     )
-    assert not any("숨은 요구가" in p for p in material_problems(two))
+    assert hidden_requirement_overlap(two) is None
 
 
 def test_test_talk_and_kind_leaks() -> None:

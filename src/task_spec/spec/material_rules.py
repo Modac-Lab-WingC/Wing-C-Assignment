@@ -183,7 +183,8 @@ def visible_leaks(seed: FeatureSeed) -> list[str]:
 
 
 def hidden_requirement_overlap(seed: FeatureSeed) -> str | None:
-    """숨은 요구가 공개 재료보다 길거나 문장이 많다 — 조건이 여럿이면 일부가 공개 요구와 겹칠 수 있다 (겹침 신호 1). 걸리면 문장."""
+    """숨은 요구가 공개 재료보다 길거나 문장이 많다 — 조건이 여럿이면 일부가 공개 요구와 겹칠 수 있다 (겹침 신호 1). 걸리면 문장.
+    content_flags 표시로만 쓴다 (material_problems 는 평가 지표의 README 규칙이라 넣지 않는다)."""
     text = seed.hidden_requirement.strip()
     sentences = len([t for t in _SENTENCE_END.split(text) if t.strip()])
     if len(text) <= MAX_HIDDEN_REQUIREMENT_CHARS and sentences <= MAX_HIDDEN_REQUIREMENT_SENTENCES:
@@ -220,8 +221,6 @@ def material_problems(seed: FeatureSeed, *, quote: bool = True) -> list[str]:
         problems.append(
             f"자료 종류 이름에 금지어·2단계 원인 개념 포함 — {_clip(kinds, quote=quote)}"
         )
-    if overlap := hidden_requirement_overlap(seed):
-        problems.append(overlap)
     if fields := harness_talk_fields(seed):
         problems.append(
             f"운영 상황·자료 칸에 시험 설계 말(하네스·테스트·주입) 포함 — {', '.join(fields)}. "
@@ -482,6 +481,9 @@ def content_flags(
         flags += [FLAG_MATERIAL_CHECK + p for p in material_problems(f, quote=quote)]
         if trapless(f):
             flags.append(FLAG_MATERIAL_CHECK + TRAPLESS_NOTE)
+        # 겹침 신호는 README 칸 규칙이 아니라 표시만 — material_problems(평가 지표 seed_rule_clean 의 정의)에 넣지 않는다
+        if overlap := hidden_requirement_overlap(f):
+            flags.append(FLAG_MATERIAL_CHECK + overlap)
         if note := similarity_note(example_similarity(f, examples)):
             flags.append(FLAG_MATERIAL_CHECK + note)
     if cjk := cjk_fields(incident):

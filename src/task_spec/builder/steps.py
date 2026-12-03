@@ -26,6 +26,7 @@ from task_spec.builder.runner import (
     Job,
     StepFailed,
 )
+from task_spec.interview.task import reuse_fit
 from task_spec.llm import LLMClient
 from task_spec.nodes.starter.build import HIDDEN, PUBLIC, build_and_repair
 from task_spec.nodes.starter.generate import BuildInputs
@@ -34,7 +35,11 @@ from task_spec.prompting import PromptRegistry
 from task_spec.schemas import PublicIncident, TaskItem
 from task_spec.schemas.build_record import BuildFailure, BuildTrace
 from task_spec.schemas.package import PackageHeader
-from task_spec.spec.company_incidents import CompanyIncidentReader, is_company_incident
+from task_spec.spec.company_incidents import (
+    CompanyIncidentReader,
+    is_company_incident,
+    reask_hint,
+)
 from task_spec.spec.incidents import incident_by_id, load_incidents, load_interfaces, match_terms
 from task_spec.starter.artifacts import summaries
 from task_spec.starter.contract import SpecView
@@ -202,9 +207,20 @@ class RealSteps:
         if inc is None or inc.feature is None:
             raise StepFailed(f"contract: 기능형 재료가 없는 직군 ({sub})")
         framed = job.framed
+        fit_flags: list[str] = []
         if framed is not None:
             # 함정 틀 (#318 D1) — 이 공고의 틀 적용 재료로 (숨은 요구·사유·필요 요소·금지 낱말). 공용 재료는 그대로 두었다
             inc = inc.model_copy(update={"feature": framed.seed})
+        elif is_company_incident(inc.incident_id):
+            # 틀 적용 재료가 없는 회사 재료(틀을 만들지 못했거나 건너뜀, 공고 경로)도 인터뷰 재사용 경로와 같은 템플릿 칸 맞춤을 사본에 —
+            # 틀 적용 재료는 이미 맞춘 사본이다. 원 재료로 계약하면 표기가 다른 사유 코드·템플릿 밖 조절값이 그대로 간다. 고칠 수 없으면
+            # 멈춘다 (고를 때 막지만 템플릿 판이 바뀌면 걸릴 수 있다)
+            fit = reuse_fit(inc, template.manifest, names=False)
+            if isinstance(fit, str):
+                why = f"contract: 회사 재료를 코딩 환경에 맞출 수 없음 — {fit} · {reask_hint(inc.incident_id)}"
+                raise StepFailed(why[:280])
+            inc = inc.model_copy(update={"feature": fit[0]})
+            fit_flags = fit[1]
         # 재료 인터페이스 — 공개 재료는 레포 파일, 인터뷰가 만든 회사 재료는 그 공고의 공통 과제 행 (결정 6). 다른 재료의 것이면 쓰지 않는다
         stored = (
             job.interface
@@ -256,7 +272,7 @@ class RealSteps:
             forbidden_storage=forbidden,
             check_terms=tuple(match_terms(inc.hidden_terms)),
             adjustments=tuple(res.adjustments),
-            review_flags=tuple(res.flags),
+            review_flags=tuple(dict.fromkeys([*fit_flags, *res.flags])),
             provenance=tuple(res.provenance),
         )
 

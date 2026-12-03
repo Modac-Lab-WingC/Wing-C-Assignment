@@ -127,7 +127,6 @@ from task_spec.interview.task import (
     coding_template,
     copies_answer,
     evaluation_criteria,
-    fit_seed_to_template,
     flag_base,
     hidden_requirements,
     interface_flags,
@@ -139,6 +138,7 @@ from task_spec.interview.task import (
     pseudonymize_changes,
     questions_for,
     ready_coding_incident,
+    reuse_fit,
     seed_example_incidents,
     seed_examples,
     shown_slot_flags,
@@ -1472,10 +1472,6 @@ class InterviewService:
         return feature_unfit_reason(incident, state.incident_sub)
 
     @classmethod
-    def _usable(cls, incident: PublicIncident, state: InterviewState) -> bool:
-        return cls._unusable_reason(incident, state) is None
-
-    @classmethod
     def _usable_view(
         cls, incident: PublicIncident, state: InterviewState, source_kind: str | None = None
     ) -> dict[str, Any]:
@@ -2024,14 +2020,13 @@ class InterviewService:
             # 공개된 말, 문장 표지, 채점 장치가 다룰 수 없는 칸 #352 S-F14, 자료 이름의 금지어)을 사본에 적용한다 — 분석·틀·명세가 고친
             # 재료를 쓰고, 고친 것은 표시로 남긴다. 고칠 수 없는 재료는 고를 때 막았다 (_usable, ready_coding_incident).
             # 공용 재료(회사 사례 행)는 바꾸지 않는다 — 이 공고의 생성 산출물에만
-            assert coding.feature is not None  # ready_coding_incident 가 확인
-            try:
-                fitted, fit_notes = fit_seed_to_template(
-                    coding.feature, inp.coding_template.manifest, hidden_terms=coding.hidden_terms
+            fit = reuse_fit(coding, inp.coding_template.manifest)
+            if isinstance(fit, str):
+                # 고를 때 막지만(_unusable_reason) 고른 뒤에 템플릿 판이 바뀔 수 있다 — 빌드까지 가서 실패하지 않게 여기서 멈춘다
+                raise TaskGenerationFailed(
+                    f"이 사례의 기능형 재료를 코딩 환경에 맞출 수 없습니다 ({fit}). 다른 사례를 골라 주세요"
                 )
-            except (TaskGenerationFailed, OutputRejected) as exc:
-                # ready_coding_incident 가 같은 판정으로 먼저 막는다 — 여기 오면 다시 불러도 같은 재료라 선택을 바꾸게 한다
-                raise TaskGenerationFailed(str(exc)) from None
+            fitted, fit_notes = fit
             coding = coding.model_copy(update={"feature": fitted})
             checked = await self._material_check(coding, inp, shared=True)
             # 함정 틀도 공고마다 — 공용 재료는 바꾸지 않고 틀 적용 재료는 이 공고의 공통 과제 행에 둔다 (#318 D1)
