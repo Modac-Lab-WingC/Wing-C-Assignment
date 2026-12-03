@@ -153,3 +153,31 @@ async def test_pending_shows_whether_the_material_fits_the_template(
     _, payload2 = await _start(graph, rec2)
     assert FLAG_SHARE_FITTED.format(n=1) in payload2["flags"]
     assert "POOL-ACQUIRE-TIMEOUT" not in json.dumps(payload2, ensure_ascii=False)
+
+
+async def test_pending_resubmission_says_the_old_case_is_not_retired_automatically(
+    setup: tuple[CompiledStateGraph, InMemoryCompanyIncidents],
+) -> None:
+    """재등록본의 공유 승인 화면 — 옛 사례 보관은 자동이 아니라 표시로 알린다 (#367). 재등록본이 아니면 없다. 재료 다시 묻기 안내에도
+    보관 단계가 있다 (안 하면 옛 것과 대체본이 둘 다 공유돼 옛 것이 다시 골릴 수 있다)."""
+    from task_spec.graph.incident_share import FLAG_SHARE_REPLACES
+    from task_spec.spec.company_incidents import reask_hint
+
+    graph, store = setup
+    old = await _pending(store)
+    _, plain = await _start(graph, old)
+    assert not [f for f in plain["flags"] if f.startswith("재등록본")]
+    again = _company_incident("aaaa00000005")
+    rec = await store.submit(
+        "가상회사",
+        again,
+        source={"kind": "resubmit", "from": old.incident_id, "reason": "가상 사유"},
+        created_by="x",
+    )
+    _, payload = await _start(graph, rec)
+    [flag] = [f for f in payload["flags"] if f.startswith("재등록본")]
+    assert flag == FLAG_SHARE_REPLACES.format(old=old.incident_id)
+    assert f"/incidents/{old.incident_id}/retire" in flag and "가상 사유" not in flag
+    for kind in ("interview", "manual", None):
+        hint = reask_hint(old.incident_id, kind)
+        assert hint is not None and f"/incidents/{old.incident_id}/retire" in hint

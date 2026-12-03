@@ -57,6 +57,17 @@ FLAG_SHARE_FITTED = (
     FLAG_MATERIAL_CHECK
     + "다시 쓸 때 코드가 사본에 고칠 곳 {n}건 (등록 재료는 그대로, 과제 검토 표시에 내용)"
 )
+# 재등록본의 공유 승인 — 옛 사례 보관은 자동이 아니다 (#367). 옛 사례를 쓰던 공고의 과제를 바꿀지는 사람이 정하므로 표시만 한다
+FLAG_SHARE_REPLACES = (
+    "재등록본 — 옛 사례 {old} 를 대체함. 공유 승인 뒤 옛 사례를 보관(POST /incidents/{old}/retire)해야 함 — "
+    "자동으로 보관하지 않음 (보관 전에는 옛 사례도 계속 고를 수 있고, 옛 사례로 만든 과제는 그대로)"
+)
+
+
+def replaces_flags(source: dict[str, Any]) -> list[str]:
+    """재등록본(source.from)이면 옛 사례 보관 안내 — 아니면 없음."""
+    old = source.get("from")
+    return [FLAG_SHARE_REPLACES.format(old=old)] if old else []
 
 
 def share_checks(incident: PublicIncident, source_kind: str | None = None) -> list[str]:
@@ -108,6 +119,7 @@ def incident_share_graph(
             "flags": [
                 *(f.text() for f in found),
                 *share_checks(rec.incident, rec.source.get("kind")),
+                *replaces_flags(rec.source),
             ],
             "error": state.error,
         }

@@ -97,7 +97,7 @@ finalize_interview ─ 교체 충돌·판본 바뀜 → interview_approval (사�
 P1 쪽 (구현됨)
 - **저장소:** `spec/company_incidents.py`, 표 `company_incident`.
   - id는 `co:<직군>:<12자>`, 내용은 공개 사례와 같은 형식이다.
-  - 등록한 뒤 내용은 바꾸지 않는다. 고치려면 재등록(`POST /incidents/{id}/resubmit` — 바꿀 칸만, 새 id, `source.from` = 옛 id)하고 새 것이 공유 승인을 받은 뒤 이전 것을 보관한다.
+  - 등록한 뒤 내용은 바꾸지 않는다. 고치려면 재등록(`POST /incidents/{id}/resubmit` — 바꿀 칸만, 새 id, `source.from` = 옛 id)하고 새 것이 공유 승인을 받은 뒤 이전 것을 **따로** 보관한다(`POST /incidents/{옛 id}/retire` — 자동이 아니다, #367). 보관 전에는 옛 것도 계속 고를 수 있어 재료 다시 묻기 안내와 재등록본의 공유 승인 대기 표시(`재등록본 — 옛 사례 … 보관해야 함`)가 이 단계를 알린다. 옛 것을 쓰던 공고의 과제를 바꿀지는 사람이 정하므로 자동 보관하지 않는다.
     재등록 사유(`source.reason`)는 LLM 에 보내지 않지만 DB 에 남는 자유 글이라 사례 내용처럼 연락처·링크를 막는다.
     한 사례의 재등록본은 pending·shared 로 하나만 — 부분 고유 색인 `company_incident_from`(코드 DDL, 기동 때 `IF NOT EXISTS`). 앱에서 조회한 뒤 넣으면 동시 요청 둘이 모두 통과한다. 반려·보관된 재등록본은 빠지므로 반려 뒤 다시 재등록하거나 재등록본을 또 재등록할 수 있다.
 - **API `/incidents`:** 등록, 목록(회사·상태), 상세(그 사례를 쓴 공고 수), 공유 승인 thread 시작·resume, 보관, 재등록(`replaces` = 대체하는 옛 id).
