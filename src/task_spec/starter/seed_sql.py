@@ -88,6 +88,18 @@ def time_value(kind: TimeKind, row: int) -> str:
     return (_BASE_TIME + timedelta(minutes=minutes)).isoformat(timespec="seconds")
 
 
+# 글자 기본값 길이 상한 — 도우미(hidden_helpers 의 <칸>Of·loginBody)가 같은 규칙을 쓴다
+TEXT_MAX = 20
+
+
+def text_default(name: str, row: int) -> str:
+    """글자 칸 기본값 `<칸>-<행>` (20자 안). 넘치면 칸 이름 쪽을 잘라 행 번호를 남긴다 — 행마다 다르게.
+    2026-11-25 #308 팩트체크: 끝을 20자로 자르면 이름이 긴 칸은 행 번호가 잘려 겹쳤다 (18자 이름 300행 중 291개, 21자 이름 전부).
+    20자 안의 값은 예전과 같다."""
+    suffix = f"-{row}"
+    return name[: max(0, TEXT_MAX - len(suffix))] + suffix
+
+
 def default_value(f: ContractField, row: int) -> object:
     """그룹 값이 없는 필수 필드의 결정적 기본값 (행 id 로 서로 다르게)."""
     ft = non_null(parse(f.type))
@@ -99,7 +111,7 @@ def default_value(f: ContractField, row: int) -> object:
         return False
     if (kind := time_kind(f)) is not None:
         return time_value(kind, row)
-    return f"{f.name}-{row}"[:20]
+    return text_default(f.name, row)
 
 
 def _insert_fields(m: Entity, s: SeedRule) -> list[ContractField]:
@@ -246,6 +258,29 @@ def render_seed_sql(
         if rule.restart and re.search(r"identity|auto_increment", id_def, re.I):
             out.append(rule.restart.format(table=table, next=s.rows + 1))
     return GeneratedFile(path=rule.path, content="\n".join(out) + "\n")
+
+
+def seed_column_values(contract: TaskContract) -> dict[str, set[str]]:
+    """시드 SQL 이 칸마다 넣는 값 (칸 이름 → 글자로 쓴 값들) — render_seed_sql 과 같은 규칙 (그룹 값, 외래 키 순환, 기본값).
+    엔티티를 가리지 않고 같은 이름 칸의 값을 합친다 — 정적 검사가 테스트의 글자 값이 시드에 있는지 볼 때 쓴다 (너그러운 쪽)."""
+    rows_of = {s.entity_id: s.rows for s in contract.seed}
+    by_name = {m.name: m.entity_id for m in contract.entities}
+    seeds = {s.entity_id: s for s in contract.seed}
+    out: dict[str, set[str]] = {}
+    for m in contract.entities:
+        s = seeds.get(m.entity_id)
+        if s is None or s.rows <= 0:
+            continue
+        fields = _insert_fields(m, s)
+        fk_rows = {fk: rows_of.get(by_name.get(target, ""), 0) for fk, target in m.fk_pairs()}
+        groups = sorted(s.groups, key=lambda g: g.first)
+        for row in range(1, s.rows + 1):
+            g = next((x.values for x in groups if x.first <= row <= x.last), {})
+            for f in fields:
+                v = _value(f, row, dict(g), fk_rows)
+                if v is not None:
+                    out.setdefault(f.name, set()).add(str(v))
+    return out
 
 
 def schema_problems(

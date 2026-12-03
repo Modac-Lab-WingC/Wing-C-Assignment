@@ -6,6 +6,8 @@ import json
 from collections.abc import Sequence
 from typing import Any
 
+import pytest
+
 from task_spec.llm import Completion, LLMClient
 from task_spec.nodes.starter.build import build_and_repair
 from task_spec.schemas import AcceptedDesign, GeneratedFile, GenTrapOutput, VerifyReport
@@ -241,7 +243,7 @@ async def test_trap_gate_rebuilds_the_hidden_case_for_a_surviving_trap() -> None
     repair_prompt = [u for n, u in backend.users if n == "gen_hidden"][-1]
     assert "함정" in repair_prompt and "hc1" in repair_prompt
     assert [r.verdict for r in out.traps] == ["caught"]
-    assert not any("가르지 못함" in f for f in out.review_flags)
+    assert not any("구별하지 못함" in f for f in out.review_flags)
 
 
 async def test_trap_gate_flags_a_trap_that_still_survives() -> None:
@@ -249,7 +251,7 @@ async def test_trap_gate_flags_a_trap_that_still_survives() -> None:
     out = await _build(TrapVerifier("PASS"), llm)
     assert out.status == "review"
     assert [r.result for r in out.repairs] == ["regenerated", "skipped"]
-    assert any("함정을 가르지 못함" in f and "다시 만든 뒤에도" in f for f in out.review_flags)
+    assert any("함정을 구별하지 못함" in f and "다시 생성한 뒤에도" in f for f in out.review_flags)
 
 
 async def test_trap_gate_restores_the_passing_state_when_the_repair_fails() -> None:
@@ -258,8 +260,8 @@ async def test_trap_gate_restores_the_passing_state_when_the_repair_fails() -> N
     llm, _ = _llm(gen_hidden=[HIDDEN_ANSWER, bad, bad, bad])
     out = await _build(TrapVerifier("PASS"), llm)
     assert out.status == "review"
-    assert any("수리 실패" in f and "되돌림" in f for f in out.review_flags)
-    assert any("함정을 가르지 못함" in f for f in out.review_flags)
+    assert any("수리 실패" in f and "복원함" in f for f in out.review_flags)
+    assert any("함정을 구별하지 못함" in f for f in out.review_flags)
 
 
 async def test_designs_without_a_trap_skip_the_gate() -> None:
@@ -273,6 +275,32 @@ async def test_designs_without_a_trap_skip_the_gate() -> None:
         verifier=TrapVerifier("ASSERT"),
     )
     assert out.status == "review" and "gen_trap" not in backend.calls and not out.traps
+
+
+async def test_a_build_whose_designs_have_no_trap_says_the_gate_was_skipped() -> None:
+    """#351 H5: 함정이 적힌 허용 설계가 하나도 없으면 ⑪ 이 돌 것이 없다 — 말없이 끝나지 않고 승인자에게 생략을 알린다
+    (인터뷰 재료 허용 설계는 함정 0/27)."""
+    from task_spec.nodes.starter.build import TRAPLESS_FLAG
+
+    llm, backend = _llm()
+    bare = _task().model_copy(
+        update={
+            "accepted_designs": [
+                d.model_copy(update={"conditions": d.conditions.split("함정")[0].rstrip(" —")})
+                for d in _task().accepted_designs
+            ]
+        }
+    )
+    out = await build_and_repair(
+        _inputs(task=bare),
+        tuple(bare.accepted_designs),
+        llm=llm,
+        prompts=PROMPTS,
+        ontology_version="t",
+        verifier=TrapVerifier("ASSERT"),
+    )
+    assert "gen_trap" not in backend.calls and not out.traps
+    assert TRAPLESS_FLAG in out.review_flags
 
 
 async def test_a_race_trap_caught_on_the_second_run_needs_no_repair() -> None:
@@ -354,7 +382,7 @@ async def test_a_trap_without_its_cases_is_flagged_not_repaired() -> None:
         b, (lonely,), llm=llm, prompts=PROMPTS, ontology_version="t", verifier=TrapVerifier("PASS")
     )
     assert out.status == "review" and backend.calls.count("gen_hidden") == 1
-    assert any("케이스를 찾지 못해 고치지 않음" in f for f in out.review_flags)
+    assert any("케이스를 발견하지 못해 수정하지 않음" in f for f in out.review_flags)
 
 
 async def test_a_round_broken_after_the_trap_repair_is_repaired_normally() -> None:
@@ -374,10 +402,50 @@ async def test_a_round_broken_after_the_trap_repair_is_repaired_normally() -> No
         ("⑪", "gen_hidden"),
         ("④", "gen_accepted"),
     ]
-    assert not any("되돌림" in f for f in out.review_flags)
+    assert not any("복원함" in f for f in out.review_flags)
 
 
 def test_builds_make_every_accepted_design_by_default() -> None:
     from task_spec.builder.settings import BuilderSettings
 
     assert BuilderSettings.model_fields["build_designs"].default is None  # 허용 설계 전부 (#171)
+
+
+async def test_a_trap_surviving_a_calibrated_time_limit_is_flagged_not_regenerated(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """설계 검사 #332 T-F4 (알파 r2-2): 보정한 시간 한도로 판정하는 케이스에서 함정 변형이 살아남으면 숨은 테스트를 다시 만들지 않는다 —
+    재생성으로는 보정 한도가 바뀌지 않는다. 표시로 남겨 사람이 보정 창·변형을 확인한다."""
+    import task_spec.nodes.starter.build as build_mod
+
+    monkeypatch.setattr(build_mod, "_calibrated_cases", lambda out: {"hc1"})
+    llm, backend = _llm(gen_hidden=[HIDDEN_ANSWER, HIDDEN_ANSWER])
+    out = await _build(TrapVerifier("PASS"), llm)
+    assert out.status == "review"
+    assert backend.calls.count("gen_hidden") == 1  # 첫 생성만 — 함정 관문 재생성 없음
+    assert not [r for r in out.repairs if r.gate == "⑪"]
+    assert any("보정한 시간 한도로 판정하는 케이스" in f for f in out.review_flags)
+
+
+async def test_an_unreadable_trap_is_not_also_reported_as_missing() -> None:
+    """#351 반박 검토 4: 조건에 '함정'이 있지만 읽지 못하면 '해석하지 못함'만 — '함정 문장 없음'을 함께 붙이지 않는다."""
+    from task_spec.nodes.starter.build import TRAPLESS_FLAG
+
+    llm, backend = _llm()
+    odd = _task().model_copy(
+        update={
+            "accepted_designs": [
+                d.model_copy(update={"conditions": "함정 있음"}) for d in _task().accepted_designs
+            ]
+        }
+    )
+    out = await build_and_repair(
+        _inputs(task=odd),
+        tuple(odd.accepted_designs),
+        llm=llm,
+        prompts=PROMPTS,
+        ontology_version="t",
+        verifier=TrapVerifier("ASSERT"),
+    )
+    assert any("해석하지 못함" in f for f in out.review_flags)
+    assert TRAPLESS_FLAG not in out.review_flags

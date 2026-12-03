@@ -240,6 +240,18 @@ def test_reviewer_note_with_contact_pattern_is_not_sent() -> None:
     assert safe_reviewer_note("가" * 1001) == (None, [FLAG_NOTE_TOO_LONG])
 
 
+def test_hanja_anywhere_in_the_draft_is_a_reask_reason() -> None:
+    """2026-11-30 사용자 '한자는 막는다': 생성 모델(qwen)이 섞은 중국어 낱말은 어느 칸이든 재요청 사유 — 남으면 명세 검사 실패 표시.
+    칸 부분 수정(빼기 전용)은 고르지 않는다 (spec/patch RULES 에 없음)."""
+    from task_spec.spec.patch import targets
+
+    bad = _out(scenario="결제 요청이 두 번 处理 되었다.", invariant="같은 주문은 한 번만 确认")
+    problems = check(bad, _ctx())
+    assert problems == ["한자가 섞인 말이 나옴: 处理, 确认 — 중국어 낱말을 한국어로 바꿔 다시 쓴다"]
+    assert targets(bad, problems) == []
+    assert check(_out(scenario="결제 요청이 두 번 처리되었다."), _ctx()) == []
+
+
 def test_tools_in_tech_used_and_log_ids_are_not_languages() -> None:
     # 도구·개념은 언어 목록에 없으니 통과, 로그의 'R-12'·'로그 C:' 는 언어가 아님, 'C 언어' 는 잡는다
     ok = _out(tech_used=["Python", "Maven", "FIR 필터"], scenario="robot=R-12 기록. 로그 C: 재시도")

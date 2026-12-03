@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import json
+import logging
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -13,9 +15,15 @@ from task_spec.llm import (
     TransientLLMError,
     Usage,
 )
-from task_spec.llm.client import MAX_RESAMPLES, EmptyResponse, OutputTruncated
+from task_spec.llm.client import (
+    MAX_RESAMPLES,
+    EmptyResponse,
+    OutputTruncated,
+    _parse_json,
+    _violation_kinds,
+)
 from task_spec.nodes.pseudonymize import mint_pseudonymized
-from task_spec.prompting import PromptRegistry, assemble
+from task_spec.prompting import AssembledPrompt, PromptRegistry, assemble
 from task_spec.schemas import ClaimExtractionInput, ClaimExtractionOutput
 
 PROMPTS = PromptRegistry(Path(__file__).resolve().parents[2] / "prompts")
@@ -55,10 +63,60 @@ async def test_success_with_provenance() -> None:
     ]
 
 
+async def test_provenance_hash_covers_rendered_output_schema(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # #240: 같은 ref·같은 vN 파일이어도 출력 모델이 바뀌면 {{output_schema}} 가 바뀐다 — provenance 해시도 달라야 한다
+    # (예전엔 파일 바이트 해시라 plan_contract@31 + sha 가 서로 다른 프롬프트를 가리킬 수 있었다)
+    from pydantic import Field
+
+    from task_spec import schemas
+
+    cur = PROMPTS.get("extract_claims")
+    (tmp_path / "extract_claims").mkdir()
+    (tmp_path / "extract_claims" / cur.path.name).write_bytes(cur.path.read_bytes())
+    (tmp_path / "extract_claims" / "CURRENT").write_text(f"v{cur.meta.version}", "utf-8")
+
+    async def run() -> tuple[str, list[str], Any]:
+        tpl = PromptRegistry(tmp_path).get("extract_claims")
+        payload = ClaimExtractionInput(doc_kind="resume", text=mint_pseudonymized(TEXT))
+        prompt = assemble(tpl, payload, ontology_version="onto-v2026.11.02")
+        r = await _client(FakeBackend().push(Completion(GOOD))).call(prompt, ClaimExtractionOutput)
+        return tpl.sha256, [m.content for m in prompt.messages], r.provenance
+
+    file1, sent1, p1 = await run()
+
+    class ClaimExtractionOutputChanged(ClaimExtractionOutput):
+        note: str | None = Field(default=None, description="가상 설명")
+
+    monkeypatch.setattr(schemas, "ClaimExtractionOutput", ClaimExtractionOutputChanged)
+    file2, sent2, p2 = await run()
+    assert (p1.prompt, file1) == (p2.prompt, file2)  # 같은 ref, 같은 파일
+    assert sent1 != sent2  # 모델이 받는 프롬프트는 다르다
+    assert p1.prompt_sha256 != p2.prompt_sha256
+    assert p1.prompt_sha256 != file1  # 파일만의 해시가 아니다
+
+
 async def test_code_fence_is_tolerated() -> None:
     fake = FakeBackend().push(Completion(f"```json\n{GOOD}\n```"))
     r = await _client(fake).call(_prompt(), ClaimExtractionOutput)
     assert len(r.parsed.claims) == 1
+
+
+async def test_stream_resets_on_schema_retry_and_preserves_validation() -> None:
+    fake = FakeBackend().push(Completion('{"invalid":true}'), Completion(GOOD, Usage(10, 5)))
+    received = []
+
+    async def consume(chunk):
+        received.append(chunk)
+
+    result = await _client(fake).call(_prompt(), ClaimExtractionOutput, on_delta=consume)
+    assert received.count(None) == 2
+    last_reset = len(received) - 1 - received[::-1].index(None)
+    assert "".join(received[last_reset + 1 :]) == GOOD
+    assert result.parsed.claims[0].action == "데이터 파이프라인 설계"
+    assert result.provenance.retries == 1
+    assert result.provenance.tokens.out == 5
 
 
 async def test_empty_response_retries_with_low_effort() -> None:
@@ -163,7 +221,6 @@ def test_unknown_model_has_no_cost_and_reasoning_model_drops_temperature() -> No
 
 
 async def test_timeout_is_retried_only_once_and_logged(caplog) -> None:  # type: ignore[no-untyped-def]
-    import logging
 
     fake = FakeBackend().push(
         TransientLLMError("APITimeoutError"),
@@ -331,3 +388,233 @@ async def test_empty_response_says_how_the_last_call_ended() -> None:
     with pytest.raises(EmptyResponse) as ei:
         await _client(fake).call(_prompt(), ClaimExtractionOutput)
     assert ei.value.finish_reason == "length" and "empty_truncated->resample" in str(ei.value)
+
+
+# --- #236: 재시도에서 reasoning_effort 를 넣을 수 있는 공급자·모델만 ---
+
+# CURRENT 머리말 그대로 — Gemini: gen_variant v3·gen_trap v2 (reasoning_effort 를 받지 않음),
+# gpt-4.1-mini: segment_posting v1 (비추론 모델 — 넣으면 요청 오류)
+NO_EFFORT_MODELS = [
+    ("gemini:gemini-3.8-flash", {"temperature": 0.2, "max_tokens": 12000}),
+    ("openai:gpt-4.1-mini", {"temperature": 0, "max_tokens": 4096}),
+]
+NO_EFFORT_IDS = ["gemini", "gpt-4.1-mini"]
+EMPTY_STOP = Completion("", Usage(500, 10, 0), "stop")
+
+
+def _prompt_as(model: str, params: dict[str, Any]) -> AssembledPrompt:
+    """같은 조립 결과를 다른 모델·설정으로 (머리말 model 이 백엔드를 고른다)."""
+    base = _prompt()
+    meta = base.template.meta.model_copy(update={"model": model, "params": params})
+    return base.model_copy(
+        update={
+            "template": base.template.model_copy(update={"meta": meta}),
+            "params": dict(params),
+        }
+    )
+
+
+def _client_for(model: str, fake: FakeBackend) -> LLMClient:
+    return LLMClient({model.partition(":")[0]: fake}, sleep=_no_sleep)
+
+
+@pytest.mark.parametrize(("model", "params"), NO_EFFORT_MODELS, ids=NO_EFFORT_IDS)
+@pytest.mark.parametrize("finish", ["stop", "length"])
+async def test_empty_retry_keeps_settings_when_reasoning_effort_cannot_be_set(
+    model: str, params: dict[str, Any], finish: str
+) -> None:
+    # 2026-11-18 #236: 예전엔 reasoning_effort=low 를 넣어 다시 불렀다 — Gemini 관문은 400 으로 빌드 실패,
+    # gpt-4.1-mini(/postings/suggest)는 500. 같은 설정으로 1회 다시 부른다 (빌드 생성기 reasoning_off_last 여도)
+    fake = FakeBackend().push(Completion("", Usage(500, 10, 0), finish), Completion(GOOD))
+    r = await _client_for(model, fake).call(
+        _prompt_as(model, params), ClaimExtractionOutput, reasoning_off_last=True
+    )
+    assert len(r.parsed.claims) == 1
+    assert [c[1] for c in fake.calls] == [params, params]
+    assert r.provenance.retries == 1 and "reasoning_effort" not in r.provenance.params
+
+
+@pytest.mark.parametrize(("model", "params"), NO_EFFORT_MODELS, ids=NO_EFFORT_IDS)
+async def test_empty_retry_without_reasoning_control_gives_up_after_one(
+    model: str, params: dict[str, Any]
+) -> None:
+    fake = FakeBackend().push(*[EMPTY_STOP] * (MAX_RESAMPLES + 2))
+    with pytest.raises(EmptyResponse) as ei:
+        await _client_for(model, fake).call(
+            _prompt_as(model, params), ClaimExtractionOutput, reasoning_off_last=True
+        )
+    assert type(ei.value) is EmptyResponse
+    assert [c[1] for c in fake.calls] == [params, params]  # 같은 설정으로 1회만 다시
+    assert "재시도 empty_resample->resample)" in str(ei.value)
+    assert ei.value.provenance is not None and ei.value.provenance.retries == 1
+
+
+@pytest.mark.parametrize(("model", "params"), NO_EFFORT_MODELS, ids=NO_EFFORT_IDS)
+async def test_split_mode_without_reasoning_control(model: str, params: dict[str, Any]) -> None:
+    # 빈+잘림: 같은 설정으로 1회 다시 → 그래도 비면 OutputTruncated (호출자가 입력을 나눈다)
+    fake = FakeBackend().push(TRUNC_EMPTY, TRUNC_EMPTY)
+    with pytest.raises(OutputTruncated):
+        await _client_for(model, fake).call(
+            _prompt_as(model, params), ClaimExtractionOutput, split_on_truncation=True
+        )
+    assert [c[1] for c in fake.calls] == [params, params]
+    # 내용이 있는 잘림은 같은 설정이면 같은 곳에서 다시 잘린다 — 바로 OutputTruncated
+    fake = FakeBackend().push(TRUNC_BROKEN, Completion(GOOD))
+    with pytest.raises(OutputTruncated):
+        await _client_for(model, fake).call(
+            _prompt_as(model, params), ClaimExtractionOutput, split_on_truncation=True
+        )
+    assert [c[1] for c in fake.calls] == [params]
+
+
+async def test_openai_reasoning_model_still_lowers_effort_on_empty() -> None:
+    # 추론 모델(gpt-5 계열 — solve_select·solve_task 머리말 medium)은 예전처럼 low 로 1회
+    params = {"max_tokens": 8000, "reasoning_effort": "medium"}
+    fake = FakeBackend().push(Completion("", Usage(500, 8000, 8000), "length"), Completion(GOOD))
+    r = await _client_for("openai:gpt-5.5", fake).call(
+        _prompt_as("openai:gpt-5.5", params), ClaimExtractionOutput
+    )
+    assert [c[1] for c in fake.calls] == [params, {**params, "reasoning_effort": "low"}]
+    assert r.provenance.params["reasoning_effort"] == "low"
+
+
+@pytest.mark.parametrize(
+    ("model", "params"),
+    [("opencode:qwen3.8-flash", {"temperature": 0}), *NO_EFFORT_MODELS],
+    ids=["qwen-no-effort", *NO_EFFORT_IDS],
+)
+async def test_content_filter_is_never_retried(model: str, params: dict[str, Any]) -> None:
+    # #236: 추론 설정을 low 로 바꾸는 첫 재시도 갈래도 내용 필터를 다시 불렀다 — 같은 입력엔 같은 결정
+    fake = FakeBackend().push(Completion("", Usage(500, 0, 0), "content_filter"), Completion(GOOD))
+    with pytest.raises(EmptyResponse) as ei:
+        await _client_for(model, fake).call(_prompt_as(model, params), ClaimExtractionOutput)
+    assert len(fake.calls) == 1
+    assert ei.value.finish_reason == "content_filter" and "재시도 없음" in str(ei.value)
+
+
+async def test_qwen_retry_ladder_is_pinned(caplog: pytest.LogCaptureFixture) -> None:
+    # 운영 주력(opencode:qwen3.8-flash)의 재시도 사다리 — params 순서·retries 문자열까지 #236 고침 전과 같다
+    def seen(fake: FakeBackend) -> list[list[tuple[str, Any]]]:
+        return [list(c[1].items()) for c in fake.calls]
+
+    base = [("temperature", 0), ("max_tokens", 4096)]
+    low = [*base, ("reasoning_effort", "low")]
+    no_effort = _prompt().model_copy(update={"params": dict(base)})
+    # 추론 설정 없음 → low 로 1회 → 같은 설정으로 MAX_RESAMPLES 회 → EmptyResponse
+    fake = FakeBackend().push(*[EMPTY_STOP] * (MAX_RESAMPLES + 2))
+    with pytest.raises(EmptyResponse) as ei:
+        await _client(fake).call(no_effort, ClaimExtractionOutput)
+    assert seen(fake) == [base, *[low] * (MAX_RESAMPLES + 1)]
+    assert str(ei.value).endswith(
+        "재시도 empty_response->reasoning_effort=low,"
+        + ",".join(["empty_resample->resample"] * MAX_RESAMPLES)
+        + ")"
+    )
+    # CURRENT 머리말(low) + 빌드 생성기: 마지막 한 번은 추론 끔
+    fake = FakeBackend().push(*[TRUNC_EMPTY] * (MAX_RESAMPLES + 1))
+    with pytest.raises(EmptyResponse) as ei:
+        await _client(fake).call(_prompt(), ClaimExtractionOutput, reasoning_off_last=True)
+    assert seen(fake) == [*[low] * MAX_RESAMPLES, [*base, ("reasoning_effort", "none")]]
+    assert str(ei.value).endswith(
+        "재시도 "
+        + ",".join(["empty_truncated->resample"] * (MAX_RESAMPLES - 1))
+        + ",empty_truncated->reasoning_effort=none)"
+    )
+    # split 모드: 잘림 → low 로 1회 → 빈+잘림 같은 설정 1회 → 성공
+    fake = FakeBackend().push(TRUNC_BROKEN, TRUNC_EMPTY, Completion(GOOD))
+    with caplog.at_level(logging.INFO, logger="task_spec.llm.client"):
+        r = await _client(fake).call(no_effort, ClaimExtractionOutput, split_on_truncation=True)
+    assert seen(fake) == [base, low, low]
+    assert list(r.provenance.params.items()) == low and r.provenance.retries == 2
+    assert (
+        "reasons=output_truncated->reasoning_effort=low,empty_truncated->resample " in caplog.text
+    )
+
+
+# ================================================================ 깨진 JSON 고쳐 읽기·진단 (#280 D1·D2)
+
+
+def test_valid_json_is_read_without_repairs() -> None:
+    assert _parse_json(GOOD) == (json.loads(GOOD), ())
+
+
+@pytest.mark.parametrize(
+    ("raw", "value", "repairs"),
+    [
+        # 문자열 안 날 줄바꿈·탭 — 코드가 든 자료에서 흔하다
+        ('{"code": "if x:\n\treturn 1"}', "if x:\n\treturn 1", ("control_char",)),
+        # JSON 에 없는 이스케이프(정규식 \d) — 글자 역슬래시로. 맞는 이스케이프(\\, \u0041, \")는 그대로
+        ('{"code": "re(\\d+) \\\\s \\u0041 \\"q\\""}', 're(\\d+) \\s A "q"', ("bad_escape",)),
+        ('{"code": "\\u12zz"}', "\\u12zz", ("bad_escape",)),
+        # 앞뒤 군더더기 — 설명 문장, 두 번째 JSON
+        ('결과입니다:\n{"a": 1}\n이상입니다.', None, ("extra_text",)),
+        ('{"a": 1}{"a": 2}', None, ("extra_text",)),
+    ],
+)
+def test_common_breakage_is_repaired(raw: str, value: str | None, repairs: tuple[str, ...]) -> None:
+    data, fixed = _parse_json(raw)
+    assert fixed == repairs
+    assert data == ({"a": 1} if value is None else {"code": value})
+
+
+@pytest.mark.parametrize("raw", ['{"a": "가상 원문 조각', "not json 가상 원문", '{"a": 1, }'])
+def test_truncated_or_unreadable_json_still_fails(raw: str) -> None:
+    with pytest.raises(json.JSONDecodeError):  # 잘린 JSON 은 고치지 않는다 (finish_reason 은 따로)
+        _parse_json(raw)
+
+
+def test_json_parse_diagnosis_names_kind_and_place_without_content() -> None:
+    with pytest.raises(json.JSONDecodeError) as ei:
+        _parse_json('{"a": "가상 원문 조각')
+    kind = _violation_kinds(ei.value)
+    assert kind.startswith("json_parse:unterminated_string") and "/open" in kind and "len=" in kind
+    assert "가상" not in kind
+    with pytest.raises(json.JSONDecodeError) as ei2:  # 고쳐 읽기도 실패 — 원래 오류 > 마지막 오류
+        _parse_json('{"a": "줄\n바꿈", "b" 1}')
+    assert ">" in _violation_kinds(ei2.value) and "줄" not in _violation_kinds(ei2.value)
+
+
+async def test_repaired_json_is_accepted_without_a_retry(caplog: pytest.LogCaptureFixture) -> None:
+    broken = GOOD.replace("설계했다.", "설계\n했다.")  # 문자열 안 날 줄바꿈
+    fake = FakeBackend().push(Completion(broken))
+    with caplog.at_level("INFO"):
+        r = await _client(fake).call(_prompt(), ClaimExtractionOutput)
+    assert r.provenance.retries == 0 and len(fake.calls) == 1  # 수 분짜리 재생성을 하지 않는다
+    line = next(rec.getMessage() for rec in caplog.records if "llm call" in rec.getMessage())
+    assert "repairs=control_char" in line and "설계" not in line
+
+
+async def test_unrepairable_json_retry_log_says_why(caplog: pytest.LogCaptureFixture) -> None:
+    fake = FakeBackend().push(Completion('{"claims": [{"action": "가상 원문'), Completion(GOOD))
+    with caplog.at_level("WARNING"):
+        r = await _client(fake).call(_prompt(), ClaimExtractionOutput)
+    assert r.provenance.retries == 1
+    line = next(
+        rec.getMessage() for rec in caplog.records if "schema_violation" in rec.getMessage()
+    )
+    assert "where=json_parse:unterminated_string" in line and "가상" not in line
+
+
+async def test_bad_marker_regex_is_a_schema_retry_not_a_crash() -> None:
+    """#351: 정답 장치 표지 정규식이 깨지면 re.error(ValueError 아님)가 형식 재시도를 지나쳐 '모델을 부르지 못했습니다'로 끝났다 —
+    검증 오류로 바꿔 한 번 다시 받는다."""
+    from task_spec.schemas import FeatureSeed
+
+    seed = {
+        "business_need": "가상 기능",
+        "naive_impl": "가상 구현",
+        "hidden_requirement": "가상 조건",
+        "trigger": "가상 운영 조건",
+        "why_naive_breaks": "가상 이유",
+        "discoverable_by": ["가상 자료"],
+        "accepted_designs": ["[설계] 가 — 조건: 나", "[설계] 다 — 조건: 라"],
+        "stage2_symptom": "가상 증상",
+        "stage2_evidence": ["가상 증거"],
+        "stage2_cause_terms": ["가상 원인"],
+    }
+    bad = json.dumps(seed | {"fix_markers": ["clearTimeout("]}, ensure_ascii=False)
+    good = json.dumps(seed | {"fix_markers": [r"clearTimeout\("]}, ensure_ascii=False)
+    fake = FakeBackend().push(Completion(bad), Completion(good))
+    result = await _client(fake).call(_prompt(), FeatureSeed)
+    assert result.parsed.fix_markers == [r"clearTimeout\("]
+    assert result.provenance.retries == 1

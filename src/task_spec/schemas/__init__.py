@@ -28,6 +28,7 @@ from task_spec.schemas.build import (
     GenStarterInput,
     GenStarterInputV2,
     GenStarterInputV3,
+    GenStarterInputV4,
     GenTrapInput,
     GenTrapOutput,
     GenVariantInput,
@@ -62,6 +63,11 @@ from task_spec.schemas.build_approval import (
     BuildApprovalState,
 )
 from task_spec.schemas.claims import ClaimExtractionInput, ClaimExtractionOutput, ExtractedClaim
+from task_spec.schemas.company_incident import (
+    IncidentShareDecision,
+    IncidentShareResult,
+    IncidentShareState,
+)
 from task_spec.schemas.documents import DocumentKind, DocumentRef, PseudoCheck, PseudoDocRef
 from task_spec.schemas.domain import (
     AI_AXES,
@@ -115,6 +121,7 @@ from task_spec.schemas.draft import (
     DraftAnalysisOutputV2,
     DraftFeatureInput,
     DraftFeatureInputV2,
+    DraftFeatureInputV3,
     DraftFeatureOutput,
     DraftFeatureOutputLinked,
     DraftFeatureOutputV2,
@@ -146,7 +153,20 @@ from task_spec.schemas.draft import (
     LeakPoint,
     LeakPointV2,
 )
-from task_spec.schemas.incident import FeatureSeed, HarnessRule, PublicIncident
+from task_spec.schemas.incident import (
+    FeatureSeed,
+    HandReference,
+    HarnessRule,
+    InterfaceCommand,
+    InterfaceEntity,
+    InterfaceField,
+    InterfaceFile,
+    InterfaceResponse,
+    MaterialGuide,
+    MaterialInterface,
+    PublicIncident,
+    ReferenceManifest,
+)
 from task_spec.schemas.ingest import (
     ExtractedDocument,
     ExtractedField,
@@ -154,7 +174,48 @@ from task_spec.schemas.ingest import (
     ExtractedSection,
     SectionHeader,
 )
+from task_spec.schemas.interview_answer import (
+    AnswerClaimCheck,
+    AnswerProbeResult,
+    AnswerRuleCheck,
+    AnswerValidationRecord,
+    InterviewAnswerCheckInput,
+    InterviewAnswerCheckOutput,
+    InterviewAnswerGroundedInput,
+    InterviewAnswerGroundedOutput,
+    InterviewAnswerInput,
+    InterviewAnswerOutput,
+    TargetedAnswerDraftInput,
+    TargetedAnswerDraftOutput,
+)
+from task_spec.schemas.interview_approval import (
+    InterviewApprovalDecision,
+    InterviewApprovalResult,
+    InterviewApprovalState,
+)
+from task_spec.schemas.interview_case import KnownIncidentCase
+from task_spec.schemas.interview_generate import (
+    GENERATE_STEPS,
+    GenerateStep,
+    InterviewGenerateResult,
+    InterviewGenerateState,
+)
+from task_spec.schemas.interview_incident import (
+    DesignDraft,
+    FeatureSeedDraftV3,
+    FixDraft,
+    IncidentDraftV5,
+    IncidentInterviewInput,
+    IncidentInterviewOutput,
+    IncidentInterviewOutputV5,
+    InterviewFeatureSeedInput,
+    InterviewFeatureSeedInputV2,
+    InterviewFeatureSeedInputV3,
+    InterviewInterfaceInput,
+    InterviewInterfaceOutput,
+)
 from task_spec.schemas.judge_overlap import JudgeOverlapInput, JudgeOverlapOutput, OverlapVerdict
+from task_spec.schemas.material_analysis import AnalyzeMaterialInput, MaterialAnalysis
 from task_spec.schemas.package import ReviewDecision
 from task_spec.schemas.pilot import (
     AskedItem,
@@ -167,6 +228,8 @@ from task_spec.schemas.pilot import (
 from task_spec.schemas.postings import (
     AnalyzedLine,
     Candidate,
+    CareerLevel,
+    CareerSource,
     PostingLineIn,
     SegmentPostingInput,
     SegmentPostingOutput,
@@ -205,6 +268,13 @@ from task_spec.schemas.template import (
     NamingRules,
     TemplateManifest,
 )
+from task_spec.schemas.trap_frame import (
+    DesignCheck,
+    ForbiddenStorage,
+    FramedMaterial,
+    TrapFrame,
+    TrapFrameInput,
+)
 from task_spec.schemas.verify import VerifyTaskInput, VerifyTaskOutput
 from task_spec.schemas.verify_overlap import (
     OverlapCheck,
@@ -227,6 +297,16 @@ __all__ = [
     "BuildApprovalDecision",
     "BuildApprovalResult",
     "BuildApprovalState",
+    "IncidentShareDecision",
+    "IncidentShareResult",
+    "IncidentShareState",
+    "InterviewApprovalDecision",
+    "InterviewApprovalResult",
+    "InterviewApprovalState",
+    "GENERATE_STEPS",
+    "GenerateStep",
+    "InterviewGenerateResult",
+    "InterviewGenerateState",
     "ReviewDecision",
     "CompileError",
     "ResultClass",
@@ -267,6 +347,7 @@ __all__ = [
     "GenStarterInput",
     "GenStarterInputV2",
     "GenStarterInputV3",
+    "GenStarterInputV4",
     "GenPublicInput",
     "PlanContractInput",
     "PlanContractInputV3",
@@ -298,9 +379,16 @@ __all__ = [
     "ClarificationDraft",
     "DraftFeatureOutputV3",
     "DraftFeatureInputV2",
+    "DraftFeatureInputV3",
     "DraftFeatureOutputV2",
     "FeatureSeed",
     "HarnessRule",
+    "InterfaceCommand",
+    "HandReference",
+    "InterfaceEntity",
+    "InterfaceField",
+    "InterfaceFile",
+    "InterfaceResponse",
     "DebugStageDraft",
     "DraftFeatureInput",
     "DraftFeatureOutput",
@@ -359,7 +447,42 @@ __all__ = [
     "FixedField",
     "DraftTaskInput",
     "DraftTaskInputV2",
+    "MaterialGuide",
+    "MaterialInterface",
+    "AnalyzeMaterialInput",
+    "MaterialAnalysis",
+    "DesignCheck",
+    "FramedMaterial",
+    "ForbiddenStorage",
+    "TrapFrame",
+    "TrapFrameInput",
+    "ReferenceManifest",
     "PublicIncident",
+    "KnownIncidentCase",
+    "IncidentInterviewInput",
+    "IncidentInterviewOutput",
+    "InterviewAnswerInput",
+    "InterviewAnswerGroundedInput",
+    "InterviewAnswerOutput",
+    "InterviewAnswerGroundedOutput",
+    "InterviewAnswerCheckInput",
+    "InterviewAnswerCheckOutput",
+    "AnswerClaimCheck",
+    "AnswerRuleCheck",
+    "AnswerProbeResult",
+    "AnswerValidationRecord",
+    "InterviewFeatureSeedInput",
+    "InterviewFeatureSeedInputV2",
+    "InterviewInterfaceInput",
+    "InterviewInterfaceOutput",
+    "DesignDraft",
+    "FeatureSeedDraftV3",
+    "FixDraft",
+    "IncidentDraftV5",
+    "IncidentInterviewOutputV5",
+    "InterviewFeatureSeedInputV3",
+    "TargetedAnswerDraftInput",
+    "TargetedAnswerDraftOutput",
     "DraftTaskOutput",
     "DraftTaskOutputV3",
     "Artifact",
@@ -400,6 +523,8 @@ __all__ = [
     "SegmentPostingInput",
     "PostingLineIn",
     "Candidate",
+    "CareerLevel",
+    "CareerSource",
     "AnalyzedLine",
     "PostingTool",
     "PostingCompetency",

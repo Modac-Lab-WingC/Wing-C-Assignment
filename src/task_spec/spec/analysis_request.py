@@ -35,9 +35,10 @@ from task_spec.schemas import (
 )
 from task_spec.schemas.draft import FactDraft as FactDraftT
 from task_spec.schemas.incident import FeatureSeed
-from task_spec.spec.analysis import check_analysis
-from task_spec.spec.draft import DraftContext
-from task_spec.spec.feature import find_terms
+from task_spec.spec.analysis import check_analysis, link_problems
+from task_spec.spec.draft import DraftContext, hanja_problems
+from task_spec.spec.feature import find_terms, without_public
+from task_spec.spec.incidents import match_terms
 from task_spec.starter.answer_rule import strip_particle
 
 logger = logging.getLogger(__name__)
@@ -50,19 +51,15 @@ COPY_RATIO = 0.7  # 공개 수용 기준 문장의 낱말이 이만큼 요청 �
 STATES_RATIO = 0.8  # 공식 요구 문장의 낱말이 이만큼 자료 본문에 있으면 자료가 요구를 그대로 말한 것
 
 FLAG_FAILED = "요청 글·사실 생성 실패 — 문제 분석 칸 없이 예전 판 그대로"
-FLAG_INVALID = "요청 글·사실 자동 검사 실패 (재요청·고쳐 쓰기 후에도) — 남은 문제 확인 필요: "
-FLAG_REPAIRED = "요청 글·사실을 코드가 고침: "
-FLAG_OVERLAP = "요청 글·사실: 사실과 추가 요구가 겹침 — 한 질문이 두 항목에 걸리거나 추가 요구가 사실의 답을 흘림 (확인 필요): "
-FLAG_LEAK = (
-    "요청 글·사실: 묻지 않고 알 수 있을지 모름 — 낱말 겹침으로 본 후보라 오탐이 있음 (확인 필요): "
-)
-FLAG_ARTIFACT_STATES = (
-    "요청 글·사실: 자료가 공식 요구를 거의 그대로 말함 — 묻지 않고 알 수 있음 (확인 필요): "
-)
+FLAG_INVALID = "요청 글·사실 자동 검사 실패 (재요청·재작성 후에도) — 잔여 문제 확인 필요: "
+FLAG_REPAIRED = "요청 글·사실을 코드가 수정함: "
+FLAG_OVERLAP = "요청 글·사실: 사실과 추가 요구 중복 — 한 질문이 두 항목에 해당하거나 추가 요구가 사실의 답을 누설함 (확인 필요): "
+FLAG_LEAK = "요청 글·사실: 질문하지 않고 파악할 수 있는지 불확실 — 낱말 중복으로 판단한 후보라 오탐이 있음 (확인 필요): "
+FLAG_ARTIFACT_STATES = "요청 글·사실: 자료가 공식 요구를 거의 그대로 언급함 — 질문하지 않고 파악할 수 있음 (확인 필요): "
 FLAG_NO_MENTION = (
-    "요청 글·사실: 요청 글이 공식 요구를 하나도 직접 말하지 않음 (흐림 정도 기준값은 [미정])"
+    "요청 글·사실: 요청 글이 공식 요구를 하나도 직접 언급하지 않음 (흐림 정도 기준값은 [미정])"
 )
-FLAG_ALL_MENTIONED = "요청 글·사실: 요청 글이 공식 요구를 모두 직접 말함 — 물을 것이 없음 (흐림 정도 기준값은 [미정])"
+FLAG_ALL_MENTIONED = "요청 글·사실: 요청 글이 공식 요구를 모두 직접 언급함 — 질문할 것이 없음 (흐림 정도 기준값은 [미정])"
 
 _WORD = re.compile(r"[0-9A-Za-z가-힣]+")
 
@@ -115,11 +112,11 @@ def _hidden_terms(task: TaskItem, ctx: DraftContext) -> list[str]:
     obs = [*task.observables, *(task.debug_stage.observables if task.debug_stage else [])]
     terms = [o.value for o in obs if o.kind == "first_mention_of"]
     if seed is not None:
-        public = seed.business_need
-        terms += [*seed.leak_terms, *seed.stage2_cause_terms]
-        terms += [t for t in seed.trigger_terms if not find_terms([t], public)]
+        terms += without_public(
+            [*seed.leak_terms, *seed.stage2_cause_terms, *seed.trigger_terms], seed.business_need
+        )
     if inc is not None:
-        terms += inc.hidden_terms
+        terms += match_terms(inc.hidden_terms)
     return list(dict.fromkeys(terms))
 
 
@@ -169,8 +166,14 @@ def preview(task: TaskItem, out: DraftAnalysisOutput) -> TaskItem:
 def check_analysis_draft(out: DraftAnalysisOutput, task: TaskItem, ctx: DraftContext) -> list[str]:
     """§5.1 재요청 사유 — 틀림이 확실한 것만: 참조(spec/analysis.check_analysis)·길이·숨은 요구 금지어·모호한 답이 구체 답과 같음.
     낱말 겹침으로 재는 흘림(수치·베끼기·모호한 답 흘림·배경 글 누출)은 leak_flags 로 표시만 — v1 평가에서 6건 중 4건이 일반 낱말 오탐,
-    "API 호출 시점에 남아요"처럼 낱말을 바꾼 흘림은 못 잡았다 (2026-11-16 사용자)."""
+    "API 호출 시점에 남아요"처럼 낱말을 바꾼 흘림은 못 잡았다 (2026-11-16 사용자).
+    앞 단계(명세 초안)가 남긴 연결 결함은 뺀다 — 모든 공개 수용 기준에 req_ids 가 이미 있으면(생성기 v6~) preview 가 이 단계의
+    acceptance_links 를 쓰지 않고 프롬프트도 비우라고 시켜, 재요청해도 고칠 수 없다. 그 결함은 명세 초안 표시(FLAG_DRAFT_INVALID)로
+    이미 보인다 (설계 검사 #332 S-F15: 같은 결함을 요청 글 LLM 전체 재요청 1회와 표시 두 번으로 썼다)."""
     problems = check_analysis(preview(task, out))
+    if task.acceptance_public and all(a.req_ids for a in task.acceptance_public):
+        inherited = set(link_problems(task))
+        problems = [p for p in problems if p not in inherited]
     hidden = _hidden_terms(task, ctx)
     for label, text, limit in (
         ("배경 글", out.background, BACKGROUND_MAX),
@@ -187,6 +190,9 @@ def check_analysis_draft(out: DraftAnalysisOutput, task: TaskItem, ctx: DraftCon
             problems.append(f"{f.fact_id} 의 모호한 답이 구체 답과 같음")
     if isinstance(out, DraftAnalysisOutputV2):
         problems += _ask_problems(out, task)
+    problems += hanja_problems(
+        out
+    )  # 지원자에게 보이는 글 — 명세 초안과 같은 기준 (spec/draft.hanja_problems)
     return problems
 
 

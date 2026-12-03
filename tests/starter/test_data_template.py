@@ -106,7 +106,7 @@ def _plan() -> HiddenPlan:
 
 
 def test_data_engineer_template_is_selected_and_python_only_artifacts() -> None:
-    assert select_template("data.eng").manifest.ref == "data/python-duckdb@v1"  # type: ignore[union-attr]
+    assert select_template("data.eng").manifest.ref == "data/python-duckdb@v4"  # type: ignore[union-attr]
     assert render_persistence_check(_contract(), DE.manifest) is None
     p = render_params(_plan(), DE.manifest)
     assert p.path == "grading/grader-params.json"
@@ -237,6 +237,74 @@ def test_file_fixture_needs_one_format_and_a_row_entity() -> None:
         _with_fixture("한 줄에 Payment 하나 (jsonl)", path="{raw}/{YYYY-MM-DD}/*.jsonl")
     )
     assert len(stray) == 1 and "raw, YYYY-MM-DD 가 명령 옵션이 아님" in stray[0]
+
+
+def test_hidden_terms_in_fixture_path_are_reasked() -> None:
+    """#232: 입력 위치(fixtures[].path)는 README 입력 환경의 '위치:' 줄로 그대로 나가는데 계약 누설 검사(contract_places)가 보지 않았다."""
+    from task_spec.starter.contract import check_contract
+
+    def leaks(c: TaskContract) -> list[str]:
+        res = check_contract(c, _plan(), _spec(), DE.manifest, _batch_seed())
+        return [p for p in res.problems if "숨은 요구·운영 조건을 드러내는 말이 공개 계약" in p]
+
+    assert not leaks(_with_fixture("한 줄에 Payment 하나"))
+    got = leaks(_with_fixture("한 줄에 Payment 하나", path="{raw_dir}/backfill/{date}/*.jsonl"))
+    assert len(got) == 1 and "backfill" in got[0] and "시드 파일 1 위치" in got[0]
+
+
+def _with_schedule() -> TaskContract:
+    """2026-11-18 woori001 계약 모양 — 본 명령 + 스케줄 등록 명령(파일 위치 옵션 없음) + 크론 줄을 담은 kind env 입력 환경."""
+    d = _contract().model_dump()
+    d["endpoints"].append(
+        {
+            "endpoint_id": "e2",
+            "path": "pipeline/setup_schedule.py",
+            "summary": "매일 정해진 시각에 실행되게 등록",
+            "request": [_f("schedule_time", "string")],
+            "responses": [
+                {"status": 0, "description": "등록"},
+                {"status": 1, "description": "실패"},
+            ],
+            "refs": ["r1"],
+        }
+    )
+    d["fixtures"].append(
+        {
+            "fixture_id": "f2",
+            "kind": "env",
+            "summary": "배치 실행 시각",
+            "content": "0 2 * * * python pipeline/run.py",
+            "refs": ["r1"],
+        }
+    )
+    d["covers"]["r1"] += ["e2"]
+    return TaskContract.model_validate(d)
+
+
+def test_harness_scope_sends_back_what_the_data_harness_cannot_test() -> None:
+    """#256 (2026-11-18 woori001): 스케줄 등록 명령(crontab)과 kind env 입력 환경이 계약을 통과해 모든 구현이 그 공개 테스트에서 떨어졌다.
+    하네스는 파일만 깔고 명령에 작업 폴더 위치를 옵션으로 넘긴다 — manifest harness_scope 로 계약 단계에서 되돌린다."""
+    from task_spec.starter.contract import _harness_scope, check_contract
+
+    scope = DE.manifest.harness_scope
+    assert scope is not None and scope.hint
+    assert _harness_scope(_contract(), DE.manifest) == []
+    env, cmd = _harness_scope(_with_schedule(), DE.manifest)
+    assert "입력 환경 f2 의 kind env" in env and "깔 수 있는 것: file" in env
+    assert "명령 e2 pipeline/setup_schedule.py 의 옵션(schedule_time)" in cmd
+    assert cmd.endswith(scope.hint) and scope.hint not in env  # 안내는 한 번 — 마지막 문제 끝에
+    res = check_contract(_with_schedule(), _plan(), _spec(), DE.manifest, _batch_seed())
+    assert [p for p in res.problems if "깔 수 없음" in p or "파일 입력 환경의 위치" in p] == [
+        env,
+        cmd,
+    ]
+    # 파일 위치가 정해지지 않았으면 명령은 판정하지 않는다 — _file_fixtures 가 먼저 묻는다 (path 가 없던 11-15 이전 계약은 본 명령까지 걸렸다)
+    assert _harness_scope(_with_fixture("한 줄에 Payment 하나", path=None), DE.manifest) == []
+    stray = _with_fixture("한 줄에 Payment 하나", path="{raw}/{YYYY-MM-DD}/*.jsonl")
+    assert _harness_scope(stray, DE.manifest) == []
+    # 범위를 선언하지 않은 템플릿(Java)은 그대로
+    java = load_template("backend/java-spring-boot3-jpa").manifest
+    assert java.harness_scope is None and _harness_scope(_with_schedule(), java) == []
 
 
 def test_dated_input_folders_need_date_named_input_folder_and_date_option() -> None:
@@ -693,6 +761,70 @@ def test_command_script_must_fix_sys_path_before_importing_its_package() -> None
     assert len(got(bad)) == 1 and "pipeline/run.py:2" in got(bad)[0]
     assert got(good) == []
     assert got(bad, path="pipeline/helpers.py") == []  # 명령 스크립트가 아니면 import 로 쓰인다
+
+
+def test_starter_test_asserting_the_new_command_stub_is_sent_back() -> None:
+    """2026-11-15 g187c · 2026-11-24 #256 재료 C 알파 2회: 시작 코드 테스트가 '옵션을 주면 종료 코드 1 · NotImplementedError' 를 단언해
+    기능을 채운 참조 구현이 모두 깼다 ('계약 모호 의심'으로 빌드 실패). 도움말·인자 오류(종료 코드 2)는 구현 뒤에도 같아 둔다."""
+    from task_spec.starter.static_check import _starter_stub_tests
+
+    head = "import subprocess\nimport sys\n\nimport pytest\n\nROOT = '.'\n\n\n"
+
+    def got(body: str, path: str = "tests/test_cli.py", template: Any = DE) -> list[str]:
+        o = Overlay(kind="starter", files=(GeneratedFile(path=path, content=head + body),))
+        return [p.message for p in _starter_stub_tests(o, template, _contract(), _spec())]
+
+    def run(*args: str) -> str:
+        argv = ", ".join(repr(a) for a in ("pipeline/run.py", *args))
+        return f"    p = subprocess.run([sys.executable, {argv}], cwd=ROOT, capture_output=True, text=True)\n"
+
+    opts = ("--date", "2024-01-08", "--raw-dir", "x", "--out", "y")
+    stub = (
+        "def test_fails() -> None:\n"
+        + run(*opts)
+        + "    assert p.returncode == 1\n    assert 'NotImplementedError' in p.stderr\n"
+    )
+    assert len(got(stub)) == 1 and "tests/test_cli.py::test_fails" in got(stub)[0]
+    assert got(stub.replace("    assert 'NotImplementedError' in p.stderr\n", ""))  # 실패 종료만
+    # 명령 경로를 모듈 상수에 둔 도우미에 옵션을 넘김 · 새 명령 모듈의 main([...]) · pytest.raises(NotImplementedError)
+    helper = (
+        "CMD = [sys.executable, 'pipeline/run.py']\n\n\ndef _run(*args: str):\n"
+        "    return subprocess.run([*CMD, *args], capture_output=True)\n\n\n"
+        "def test_x() -> None:\n    assert _run('--date', '2024-01-08').returncode != 0\n"
+    )
+    direct = (
+        "from pipeline.run import main\n\n\ndef test_x() -> None:\n"
+        "    assert main(['--date', '2024-01-08', '--raw-dir', 'x', '--out', 'y']) == 1\n"
+    )
+    raises = (
+        "from pipeline.run import run\n\n\ndef test_x(tmp_path) -> None:\n"
+        "    with pytest.raises(NotImplementedError):\n        run(None, tmp_path, tmp_path)\n"
+    )
+    for bad in (helper, direct, raises):
+        assert got(bad), bad
+    # 그대로 둔다: 도움말 · 옵션 없이 인자 오류 · 옵션을 줘도 종료 코드 2만 · 설명 글의 낱말 · 계약 명령이 아닌 스크립트
+    keep = (
+        "def test_help() -> None:\n"
+        + run("--help")
+        + "    assert p.returncode == 0 and '--date' in p.stdout\n",
+        "def test_requires() -> None:\n"
+        + run()
+        + "    assert p.returncode != 0 and '--date' in p.stderr\n",
+        "def test_bad_date() -> None:\n"
+        + run("--date", "x", "--raw-dir", "r", "--out", "o")
+        + "    assert p.returncode == 2\n",
+        'def test_help() -> None:\n    """새 명령은 NotImplementedError 자리 표시라 도움말만 본다."""\n'
+        + run("-h")
+        + "    assert p.returncode == 0\n",
+        "def test_other() -> None:\n    p = subprocess.run([sys.executable, 'scripts/load.py', '--date', 'x'])\n"
+        "    assert p.returncode == 1\n",
+    )
+    for ok in keep:
+        assert got(ok) == [], ok
+    assert got(stub, path="pipeline/check.py") == []  # 테스트 파일이 아님
+    assert (
+        got(stub, template=load_template("backend/java-spring-boot3-jpa")) == []
+    )  # Python 템플릿만
 
 
 def test_unreadable_marker_inside_a_tuple_is_also_caught() -> None:

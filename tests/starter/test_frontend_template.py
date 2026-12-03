@@ -119,8 +119,8 @@ def _run(hidden: str = HC1, starter_extra: str = "") -> list[str]:
 
 
 def test_template_is_selected_by_job_family() -> None:
-    assert select_template("sw.frontend").manifest.ref == "frontend/react-vite-ts@v13"  # type: ignore[union-attr]
-    assert select_template("sw.backend").manifest.ref == "backend/java-spring-boot3-jpa@v2"  # type: ignore[union-attr]
+    assert select_template("sw.frontend").manifest.ref == "frontend/react-vite-ts@v15"  # type: ignore[union-attr]
+    assert select_template("sw.backend").manifest.ref == "backend/java-spring-boot3-jpa@v7"  # type: ignore[union-attr]
     assert select_template("infra.dba") is None
     assert not is_java(FE.manifest) and is_java(select_template("sw.backend").manifest)  # type: ignore[union-attr]
 
@@ -443,6 +443,48 @@ def test_element_lookups_outside_test_ids_are_one_rule() -> None:
     assert element_guesses([_f("x.test.tsx", "screen.getByText('a');")], None, "숨은 테스트") == []
 
 
+def test_head_meta_is_read_with_the_harness_not_selectors() -> None:
+    """ct-9433f54e7d06-b1: 계약이 og:image·og:description meta 를 확인하는데 head 를 읽을 도구가 없어 공개·숨은 테스트가
+    querySelector 로 찾다 막혔다 — v15 하네스 도구(document.title·headMeta)는 짐작이 아니고, 선택자로 찾으면 그 도구를 알린다."""
+    from task_spec.starter.static_check import element_guesses
+
+    def hits(line: str) -> list[str]:
+        return element_guesses(
+            [_f("src/__public__/pt3.test.tsx", line)], _contract(), "공개 테스트"
+        )
+
+    [meta] = hits("document.querySelector('meta[property=\"og:image\"]')?.getAttribute('content');")
+    assert "headMeta(" in meta and "document.title" in meta
+    [other] = hits("form.querySelector(sel);")  # head 와 무관한 선택자에는 붙이지 않는다
+    assert "headMeta(" not in other
+    for fine in (
+        "await waitFor(() => expect(headMeta('og:description')).toBe('가상 소개'));",
+        "expect(document.title).toContain('가상');",
+    ):
+        assert not hits(fine), fine
+
+
+def test_harness_export_names_match_the_current_react_harness() -> None:
+    """빠진 import 를 코드가 채우는 하네스 이름 표(HARNESS_EXPORTS)가 지금 템플릿 grader.ts 의 값 내보내기와 같다 — 하네스에 도구를
+    더하고 표를 빠뜨리면 import 없이 쓴 케이스가 컴파일 재요청이 된다. 새 도구는 생성기가 받는 두 문서에도 있다."""
+    import re
+
+    from task_spec.starter.ts_helpers import HARNESS_EXPORTS
+
+    template = select_template("sw.frontend")
+    assert template is not None
+    grader = (template.hidden / "harness" / "grader.ts").read_text("utf-8")
+    names = {
+        n.strip()
+        for group in re.findall(r"export \{([^}]*)\} from", grader)
+        for n in group.split(",")
+        if n.strip() and not n.strip().startswith("type ")
+    }
+    assert names == set(HARNESS_EXPORTS)
+    for doc in ("HARNESS.md", "PUBLIC.md"):
+        assert "headMeta(" in (template.hidden / doc).read_text("utf-8"), doc
+
+
 def test_frontend_contract_needs_are_checked_without_row_seeds() -> None:
     """2026-11-09 팩트 체크: 필요 요소 검사가 행 시드 템플릿에서만 돌아 프론트 재료(바꾸는 API·결과 화면)의 선언이 무시됐다."""
     from task_spec.schemas.incident import ContractNeed
@@ -500,6 +542,30 @@ def test_ui_element_action_reaches_contract_text_and_helper() -> None:
         ts is not None
         and 'SEARCH_INPUT: "search-input" as TestId, // 조작: 입력할 때마다 추천 요청' in ts.content
     )
+
+
+def test_hidden_terms_in_background_and_on_load_are_reasked() -> None:
+    """#232: background('화면 조작 없이 나가는 요청')·화면 on_load('화면에 들어오면')는 README 에 그대로 나가는데 계약 누설 검사
+    (contract_places)가 보지 않았다 — ui 계약은 background 가 필수라 프론트 과제는 늘 이 빈틈을 지났다."""
+    from task_spec.schemas import PublicIncident
+    from task_spec.starter.contract import check_contract
+    from tests.starter.test_contract import ROOT
+
+    raw = (ROOT / "incidents" / "public_v1" / "sw.frontend.offline-replay.json").read_text("utf-8")
+    seed = PublicIncident.model_validate_json(raw).feature
+
+    def leaks(c: TaskContract) -> list[str]:
+        res = check_contract(c, _plan(), _spec(), FE.manifest, seed)
+        return [p for p in res.problems if "숨은 요구·운영 조건을 드러내는 말이 공개 계약" in p]
+
+    c = _contract().model_copy(update={"background": "브라우저 online 이벤트가 오면 메모를 보냄"})
+    assert not leaks(c)
+    bg = c.model_copy(update={"background": "다시 연결된 직후 대기열의 메모를 순서대로 보냄"})
+    got = leaks(bg)
+    assert len(got) == 1 and "다시 연결된 직후" in got[0] and "background" in got[0]
+    screen = c.screens[0].model_copy(update={"on_load": "저장소의 메모 중 실패한 것만 다시 보냄"})
+    got = leaks(c.model_copy(update={"screens": [screen]}))
+    assert len(got) == 1 and "실패한 것만" in got[0] and "화면 /search 들어올 때" in got[0]
 
 
 def test_contract_helper_tells_harness_success_status_and_test_ids() -> None:
@@ -581,6 +647,70 @@ def test_list_screen_without_a_data_source_is_sent_back() -> None:
         }
     ]
     assert _ui_data_source(TaskContract.model_validate(stored)) == []
+
+
+def test_ui_public_checks_that_call_material_functions_are_sent_back() -> None:
+    """2026-11-27 운영 ct-2fda b5·b7·b9: 화면 과제 공개 checks 가 'schedule(…) 을 호출하면' — 공개 테스트는 지원자 코드를 import 하지
+    못해 생성기가 화면 장면을 지어냈다. 함수 이름은 명세 자료·fixtures 가 내보내는 것만 본다."""
+    from task_spec.starter.contract import _ui_direct_calls
+
+    material = (
+        "export interface Entry { id: string }\n"
+        "export declare function enqueue(entry: Entry): Promise<void>;\n"
+        "export const flushAll = async () => {};"
+    )
+    spec = _spec(visible_texts=(material,))
+    base = _contract().model_dump()
+
+    def checks(*texts: str) -> TaskContract:
+        tests = [{"test_id": f"pt{i}", "ac_id": "p1", "checks": t} for i, t in enumerate(texts, 1)]
+        return TaskContract.model_validate(base | {"public_tests": tests})
+
+    sent = _ui_direct_calls(
+        checks(
+            "active 없는 상태에서 enqueue({id:'a'}) 를 호출하면 a 가 보인다",
+            "b 를 먼저 enqueue하고 이어서 c 를 넣으면 c 가 보인다",
+            "flushAll 을 호출하면 목록이 빈다",
+        ),
+        spec,
+    )
+    assert len(sent) == 2
+    assert "pt1, pt2" in sent[0] and "enqueue" in sent[0] and "pt3" in sent[1]
+    # 화면 장면·함수 이름을 부르지 않는 말·다른 객체의 같은 이름·ui 가 아닌 계약은 그대로
+    assert (
+        _ui_direct_calls(
+            checks(
+                "검색어를 치면 추천이 보인다",
+                "응답이 오면 enqueue 된 항목이 화면에 보인다",
+                "queue.enqueue(x) 가 아니라 화면 버튼으로 넣는다",
+            ),
+            spec,
+        )
+        == []
+    )
+    assert _ui_direct_calls(checks("enqueue(x) 를 호출하면"), _spec()) == []
+    http = TaskContract.model_validate(
+        base
+        | {
+            "interface_kind": "http",
+            "screens": [],
+            "public_tests": checks("enqueue(x)").model_dump()["public_tests"],
+        }
+    )
+    assert _ui_direct_calls(http, spec) == []
+    # fixtures 의 코드도 출처
+    fx = checks("enqueue(x) 를 호출하면").model_dump() | {
+        "fixtures": [
+            {
+                "fixture_id": "f1",
+                "kind": "browser",
+                "summary": "큐 모듈 초안",
+                "content": "export function enqueue(e) {}",
+                "refs": ["r1"],
+            }
+        ]
+    }
+    assert len(_ui_direct_calls(TaskContract.model_validate(fx), _spec())) == 1
 
 
 def test_existing_test_must_wait_for_list_items_not_just_the_list() -> None:
@@ -814,6 +944,67 @@ def test_form_without_its_fields_is_sent_back() -> None:
             "action": "클릭하면 POST /api/auth/login",
             "refs": ["r1"],
         },
+    ]
+    assert _ui_form_fields(TaskContract.model_validate(base)) == []
+
+
+def test_each_form_on_a_screen_needs_its_own_fields_and_button() -> None:
+    """#248: 화면 전체의 요소 역할을 한데 모아, 완전한 폼(login-form) 옆의 입력란·버튼 없는 폼(profile-form)을 놓쳤다 —
+    fit_forms 와 같은 소속(폼이 여럿이면 test id 접두)으로 폼마다 본다."""
+    from task_spec.starter.contract import _ui_form_fields, fit_forms
+
+    def write(eid: str, path: str, field: str) -> dict[str, Any]:
+        return {
+            "endpoint_id": eid,
+            "method": "POST",
+            "path": path,
+            "summary": "저장",
+            "request": [_field(field)],
+            "responses": [{"status": 200, "description": "저장", "body": [_field("id")]}],
+            "refs": ["r1"],
+        }
+
+    def el(test_id: str, role: str, action: str) -> dict[str, Any]:
+        return {
+            "test_id": test_id,
+            "role": role,
+            "description": test_id,
+            "action": action,
+            "refs": ["r1"],
+        }
+
+    login = [
+        el("login-form", "form", "제출하면 POST /api/auth/login"),
+        el("login-form-username", "textbox", "값을 입력한다"),
+        el("login-form-submit", "button", "클릭하면 POST /api/auth/login"),
+    ]
+    profile = el("profile-form", "form", "제출하면 프로필을 저장한다")
+    base = _contract().model_dump()
+    base["endpoints"] += [
+        write("e2", "/api/auth/login", "username"),
+        write("e3", "/api/profile", "nickname"),
+    ]
+    base["screens"][0] |= {"route": "/account", "elements": [*login, profile]}
+    c = TaskContract.model_validate(base)
+    # 조작에 메서드·경로가 없고 본문을 받는 변경 API 가 둘 — fit_forms 가 고치지 못해 검사가 물어야 한다
+    assert fit_forms(c) == (c, [])
+    [msg] = _ui_form_fields(c)
+    assert msg.startswith("화면 /account 의 폼(profile-form)에 입력란·제출 버튼 요소가 없음 — ")
+    assert "login-form" not in msg
+    # 완전한 폼만 빼면 예전과 같은 문장 (폼이 하나면 화면 전체가 그 폼의 것)
+    alone = base | {"screens": [base["screens"][0] | {"elements": [profile]}]}
+    assert _ui_form_fields(TaskContract.model_validate(alone)) == [msg]
+    # 빠진 것이 다른 폼은 따로 — 버튼만 없는 폼에 입력란이 없다고 하지 않는다
+    mixed = base | {"screens": [base["screens"][0] | {"elements": [*login[:2], profile]}]}
+    got = _ui_form_fields(TaskContract.model_validate(mixed))
+    assert len(got) == 2 and got[1] == msg
+    assert got[0].startswith(
+        "화면 /account 의 폼(login-form)에 제출 버튼 요소가 없음 — login-form 는 POST /api/auth/login 를 보낸다"
+    )
+    # 둘째 폼에도 제 입력란·버튼(접두 profile-)이 있으면 문제 없음
+    base["screens"][0]["elements"] += [
+        el("profile-nickname", "textbox", "값을 입력한다"),
+        el("profile-save", "button", "클릭하면 POST /api/profile"),
     ]
     assert _ui_form_fields(TaskContract.model_validate(base)) == []
 

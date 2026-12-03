@@ -3,23 +3,25 @@
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
 
 from task_spec.api.app import create_app
 from task_spec.schemas import TargetCompetency, TaskItem, TechEnv
-from task_spec.schemas.build_record import README_PATH, StarterFile
+from task_spec.schemas.build_record import README_FULL_PATH, README_PATH, StarterFile
 from task_spec.schemas.domain import (
     AcceptedDesign,
     Artifact,
     Clarification,
     DebugStage,
+    Fact,
     HiddenAcceptance,
 )
 from task_spec.schemas.package import CaseResult, VerifySummary, flag_id
 from task_spec.starter.store import InMemoryBuildStore, TaskLabel
-from tests.api.conftest import make_settings
+from tests.api.conftest import FakeOntology, FakeProvisional, make_settings
 from tests.starter.test_build_store import AT, FLAG, H_NEW, H_OLD, _artifact, _outcome
 
 CID = "ct-0123456789ab"
@@ -75,6 +77,27 @@ async def test_build_views_hide_contract_plan_and_file_bodies(tmp_path: Path) ->
         assert SECRET not in everything and "class App" not in everything
 
 
+async def test_a_failed_build_is_deleted_from_the_list(tmp_path: Path) -> None:
+    """실패한 빌드만 목록에서 지운다 — 목록·limit 에서 빠지고 상세·묶음은 404, 다른 상태는 409 (2026-11-21)."""
+    store = InMemoryBuildStore()
+    live = await _review_build(store)
+    failed = (await store.new_build(CID, "onto-test", AT)).build_id
+    await store.set_status(failed, "generating")
+    await store.fail(failed, "build: 가상 실패", AT)
+    async with await _client(tmp_path, store) as c:
+        refused = await c.delete(f"/builds/{live}")
+        assert refused.status_code == 409
+        assert refused.json()["error"]["code"] == "build_not_deletable"
+        deleted = await c.delete(f"/builds/{failed}")
+        assert deleted.status_code == 204, deleted.text
+        for params in ({"common_id": CID}, {}, {"limit": 1}):
+            assert [b["build_id"] for b in (await c.get("/builds", params=params)).json()] == [live]
+        for path in ("", "/artifacts", "/deliveries", "/readme", "/facilitator", "/cases"):
+            assert (await c.get(f"/builds/{failed}{path}")).status_code == 404, path
+        assert (await c.delete(f"/builds/{failed}")).status_code == 404
+        assert (await c.delete(f"/builds/{CID}-b99")).status_code == 404
+
+
 async def test_recent_builds_without_common_id_have_titles(tmp_path: Path) -> None:
     """화면 목록용 — common_id 없이 최근 빌드, 공통 과제 제목·공고 id·템플릿 (명세 본문은 없음)."""
     store = InMemoryBuildStore()
@@ -95,6 +118,73 @@ async def test_recent_builds_without_common_id_have_titles(tmp_path: Path) -> No
             detail["title"] == "가상 과제 제목"
             and detail["template_ref"] == "data/python-duckdb@v1"
         )
+
+
+async def test_builds_by_company(tmp_path: Path) -> None:
+    """선택한 회사의 빌드만 — 공통 과제 → 공고 → 회사 (GET /runs 와 같은 규칙: 표기에서 공백·법인 표기를 뺀 id,
+    온톨로지에 없는 새 회사도 id). limit 이 없으면 그 회사의 빌드를 전부."""
+    store = InMemoryBuildStore()
+    a1 = await store.new_build(CID, "onto-test", AT)
+    a2 = await store.new_build("ct-aaaaaaaaaaaa", "onto-test", AT)
+    b1 = await store.new_build("ct-bbbbbbbbbbbb", "onto-test", AT)
+    unknown = await store.new_build("ct-cccccccccccc", "onto-test", AT)
+    store.labels[CID] = TaskLabel(title="가상 과제 1", posting_id="가상_공고#001")
+    store.labels["ct-aaaaaaaaaaaa"] = TaskLabel(title="가상 과제 2", posting_id="prov-fake0001")
+    store.labels["ct-bbbbbbbbbbbb"] = TaskLabel(title="가상 과제 3", posting_id="prov-fake0002")
+    async with await _client(tmp_path, store) as c:
+        app = c._transport.app  # type: ignore[attr-defined]
+        app.state.ontology = FakeOntology({"가상_공고#001": "가상회사"}, ["가상회사"])
+        app.state.postings = SimpleNamespace(
+            store=FakeProvisional({"prov-fake0001": "㈜ 가상 회사", "prov-fake0002": "New Corp"})
+        )
+        rows = {r["build_id"]: r for r in (await c.get("/builds")).json()}
+        assert len(rows) == 4
+        pick = ("company_id", "company", "company_known")
+        assert [rows[a2.build_id][k] for k in pick] == ["가상회사", "가상회사", True]
+        assert [rows[b1.build_id][k] for k in pick] == ["newcorp", "New Corp", False]
+        assert [rows[unknown.build_id][k] for k in pick] == [None, None, None]
+
+        async def by(company: str, **extra: object) -> set[str]:
+            got = await c.get("/builds", params={"company": company, **extra})
+            return {r["build_id"] for r in got.json()}
+
+        assert await by("가상회사") == await by("(주)가상 회사") == {a1.build_id, a2.build_id}
+        assert await by("newcorp") == {b1.build_id}
+        assert await by("다른회사") == set()
+        assert len(await by("가상회사", limit=1)) == 1
+        detail = (await c.get(f"/builds/{a1.build_id}")).json()
+        assert (detail["company_id"], detail["company"]) == ("가상회사", "가상회사")
+
+
+async def test_builds_show_posting_career_level(tmp_path: Path) -> None:
+    """신입·경력 — 공통 과제 → 공고의 값 (postings/career.py, GET /runs·/postings 와 같음). 정한 값이 먼저, 없으면 공고 문구 추정."""
+    store = InMemoryBuildStore()
+    a = await store.new_build(CID, "onto-test", AT)
+    b = await store.new_build("ct-aaaaaaaaaaaa", "onto-test", AT)
+    c_ = await store.new_build("ct-bbbbbbbbbbbb", "onto-test", AT)
+    store.labels[CID] = TaskLabel(title="가상 과제 1", posting_id="가상_공고#001")
+    store.labels["ct-aaaaaaaaaaaa"] = TaskLabel(title="가상 과제 2", posting_id="prov-fake0001")
+    store.labels["ct-bbbbbbbbbbbb"] = TaskLabel(title="가상 과제 3", posting_id="가상_공고#002")
+    prov = FakeProvisional({"prov-fake0001": "가상회사"})
+    prov.levels["prov-fake0001"] = "경력"
+    async with await _client(tmp_path, store) as cl:
+        app = cl._transport.app  # type: ignore[attr-defined]
+        app.state.ontology = FakeOntology(
+            {"가상_공고#001": "가상회사", "가상_공고#002": "가상회사"},
+            ["가상회사"],
+            careers={
+                "가상_공고#001": ["가상회사 / 가상 직무", "관련 경력 3년 이상"],
+                "가상_공고#002": ["가상회사 / 가상 직무", "가상 도구 사용 경험"],
+            },
+        )
+        app.state.postings = SimpleNamespace(store=prov)
+        rows = {r["build_id"]: r for r in (await cl.get("/builds")).json()}
+        pick = ("career_level", "career_level_source")
+        assert [rows[a.build_id][k] for k in pick] == ["경력", "posting_text"]
+        assert [rows[b.build_id][k] for k in pick] == ["경력", "confirmed"]
+        assert [rows[c_.build_id][k] for k in pick] == [None, None]  # 단서 없음
+        detail = (await cl.get(f"/builds/{a.build_id}")).json()
+        assert [detail[k] for k in pick] == ["경력", "posting_text"]
 
 
 async def test_missing_and_malformed_ids(tmp_path: Path) -> None:
@@ -156,6 +246,28 @@ async def test_readme(tmp_path: Path) -> None:
         assert body["sha256"] == readme.sha256
         assert [f["text"] for f in body["review_flags"]] == [README_FLAG]  # README 표시만
         assert SECRET not in r.text  # 다른 파일 본문은 내주지 않는다
+        assert body["full"] is None  # 예전 판 — 지원자 README 가 곧 원래 판
+
+
+async def test_readme_of_an_analysis_build_also_gives_the_full_version(tmp_path: Path) -> None:
+    """문제 분석 판 — 승인 화면이 두 README(얇은 판 ↔ 원래 판)를 나란히 보게 원래 판 README.full.md 도 (analysis-stage.md §8)."""
+    store = InMemoryBuildStore()
+    bid = (await store.new_build(CID, "onto-test", AT)).build_id
+    await store.set_status(bid, "generating")
+    full = StarterFile.of(bid, "readme_full", README_FULL_PATH, "# 가상 과제\n\n## 요구 사항\n")
+    await store.put_files(bid, [StarterFile.of(bid, "readme", README_PATH, "# 가상 과제\n"), full])
+    await store.set_status(bid, "verifying")
+    await store.save_outcome(bid, _outcome(H_NEW))
+    await store.set_status(bid, "review")
+    async with await _client(tmp_path, store) as c:
+        body = (await c.get(f"/builds/{bid}/readme")).json()
+    assert body["content"] == "# 가상 과제\n" and body["path"] == README_PATH
+    assert body["full"] == {
+        "path": README_FULL_PATH,
+        "sha256": full.sha256,
+        "size": full.size,
+        "content": full.content,
+    }
 
 
 async def test_readme_missing(tmp_path: Path) -> None:
@@ -229,9 +341,58 @@ async def test_facilitator_view_has_only_what_candidates_can_ask_for(tmp_path: P
     )
     assert body["stage2"]["scenario"] == "가상 증상"
     assert body["stage2"]["materials"]["items"][0]["content"] == "로그"
+    # 예전 판(사실 없음) — 낱말 규칙 글, 문제 분석 칸은 비어 있다
+    assert s1["clarifications"]["rule"].startswith("질문에 match_terms")
+    assert (s1["facts"], s1["request"], s1["background"]) == ([], None, None)
     text = r.text
     for hidden in ('"role"', "distractor", '"key"', "reveals", "trap", "HIDDEN-REQ", "observables"):
         assert hidden not in text, hidden
+
+
+async def test_facilitator_view_of_an_analysis_spec_gives_open_conditions_per_item(
+    tmp_path: Path,
+) -> None:
+    """2026-11-17 사용자: 평가 쪽은 LLM 으로 진행하고 P1 은 항목마다 '이런 질문이 오면 연다'는 열림 조건과 답만 준다 — 사실 항목(열림 조건·두 층 답),
+    지원자가 받은 배경 글·요청 글, 열림 조건을 보는 새 규칙 글. 사실이 드러내는 요구(covers)·낱말 목록은 넣지 않는다 (analysis-stage.md §8)."""
+    store = InMemoryBuildStore()
+    bid = await _review_build(store)
+    task = _facilitator_task().model_copy(
+        update={
+            "background": "가상 배경 글",
+            "request": "가상 요청 글",
+            "facts": [
+                Fact(
+                    fact_id="f1",
+                    covers=["r1"],
+                    topic="목록 크기",
+                    ask_when="한 번에 몇 건을 보여 주는지 물을 때",
+                    answer="한 번에 20건이에요.",
+                    answer_hint="설정에 따라 달라요.",
+                    match_terms=["HIDDEN-TERM"],
+                )
+            ],
+        }
+    )
+    async with await _client(tmp_path, store) as c:
+        store.tasks[CID] = task
+        r = await c.get(f"/builds/{bid}/facilitator")
+    assert r.status_code == 200
+    s1 = r.json()["stage1"]
+    assert (s1["background"], s1["request"]) == ("가상 배경 글", "가상 요청 글")
+    assert s1["facts"] == [
+        {
+            "id": "f1",
+            "topic": "목록 크기",
+            "ask_when": "한 번에 몇 건을 보여 주는지 물을 때",
+            "answer": "한 번에 20건이에요.",
+            "answer_hint": "설정에 따라 달라요.",
+        }
+    ]
+    assert (
+        "ask_when" in s1["clarifications"]["rule"] and "한 가지씩" in s1["clarifications"]["rule"]
+    )
+    for hidden in ("covers", "HIDDEN-TERM", "request_mentions", "reveals"):
+        assert hidden not in r.text, hidden
 
 
 async def test_facilitator_view_waits_for_verified_build(tmp_path: Path) -> None:
@@ -417,5 +578,55 @@ async def test_build_reject_through_the_api(tmp_path: Path) -> None:
             )  # GET 없이도 thread 를 시작하고 resume
             assert r.status_code == 200 and r.json()["state"] == "rejected"
             assert r.json()["error"] == "승인자 반려 (가상승인자): 가상 반려 사유"
+            # 검토 중 빌드 지우기 = 화면이 반려한 뒤 지운다 (2026-11-21 사용자) — 반려하면 failed 라 지울 수 있다
+            assert (await c.delete(f"/builds/{bid}")).status_code == 204
+            assert (await c.get("/builds", params={"common_id": CID})).json() == []
     b = await store.get(bid)
     assert b is not None and b.status == "failed"
+
+
+async def test_build_detail_summarizes_llm_calls_without_bodies(tmp_path: Path) -> None:
+    """#233 승인자 보기 — 시작 코드·테스트를 만든 프롬프트 판·모델마다 호출 수·비용 (단계·시도별). provenance 의 호출 id·설정·
+    few-shot id 는 빌드 기록(DB)에만, 프롬프트·응답 본문은 provenance 에도 없다. 목록 응답에는 싣지 않는다."""
+    from task_spec.schemas.build_record import BuildProvenance
+    from tests.builder.test_build_provenance import SHA, UNPRICED, _prov
+
+    store = InMemoryBuildStore()
+    b = await store.new_build(CID, "onto-test", AT)
+    await store.set_status(b.build_id, "generating")
+    calls = [
+        BuildProvenance(stage=stage, attempt=0, provenance=p)
+        for stage, p in (
+            ("contract", _prov(1, "plan_contract@31")),
+            ("contract", _prov(2, "plan_contract@31", 0.02)),
+            ("build", _prov(3, "gen_hidden@5")),
+            ("build", _prov(6, "gen_trap@2", None, UNPRICED)),
+        )
+    ]
+    await store.record_stage(b.build_id, "files", 0.04, provenance=calls)
+    async with await _client(tmp_path, store) as c:
+        r = await c.get(f"/builds/{b.build_id}")
+        assert r.status_code == 200
+        row = {"attempt": 0, "prompt_sha256": SHA, "model": "openai:gpt-4.1"}
+        assert r.json()["llm_calls"] == [
+            {
+                **row,
+                "stage": "contract",
+                "prompt": "plan_contract@31",
+                "calls": 2,
+                "cost_usd": 0.03,
+            },
+            {**row, "stage": "build", "prompt": "gen_hidden@5", "calls": 1, "cost_usd": 0.01},
+            {
+                **row,
+                "stage": "build",
+                "prompt": "gen_trap@2",
+                "model": UNPRICED,
+                "calls": 1,
+                "cost_usd": None,
+            },
+        ]
+        for detail in ("prov-", "temperature", "reasoning_effort", "ex-1"):
+            assert detail not in r.text, detail
+        (listed,) = (await c.get("/builds", params={"common_id": CID})).json()
+        assert "llm_calls" not in listed

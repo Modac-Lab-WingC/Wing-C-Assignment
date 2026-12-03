@@ -6,23 +6,24 @@ import copy
 import json
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 
 from task_spec.llm import Completion, FakeBackend, LLMClient
 from task_spec.nodes import spec as spec_mod
 from task_spec.nodes.spec import FLAG_FEATURE_DEFERRED, make_draft_spec
-from task_spec.prompting import PromptRegistry
+from task_spec.prompting import Message, PromptError, PromptRegistry
 from task_spec.schemas import ApprovalDecision, DraftFeatureOutput, TaskItem
 from task_spec.spec.build import CommonDraft, build_common
 from task_spec.spec.common import FEATURE_DEBUG_MIN
-from task_spec.spec.draft import FLAG_DRAFT_INVALID, FLAG_DRAFT_REPAIRED, DraftResult
+from task_spec.spec.draft import FLAG_DRAFT_INVALID, FLAG_DRAFT_REPAIRED, DraftResult, draft_task
 from task_spec.spec.feature import (
     apply_feature,
     check_feature,
     clarification_overlaps,
     draft_feature_task,
+    extra_input,
     repair_feature,
     shuffle_feature,
 )
@@ -33,11 +34,26 @@ from tests.spec.test_task_kind_flow import _state
 _REGISTRY = PromptRegistry(Path(__file__).resolve().parents[2] / "prompts")
 
 
-class _V1:
-    """이 파일은 v1(공개 사례 원문 입력, LLM 이 숨은 요구까지 씀) 경로를 본다 — CURRENT 는 v2 (test_feature_seed)."""
+class NoAnalysis:
+    """요청 글 단계(draft_analysis_request)를 끈 레지스트리 — 기능형 서술만 보는 테스트용. 요청 글 단계는 test_analysis_request 가 본다
+    (CURRENT v3 — 2026-11-17 사용자 결정 (나))."""
+
+    def __init__(self, registry: Any) -> None:
+        self._registry = registry
 
     def get(self, task: str, version: int | None = None):  # type: ignore[no-untyped-def]
-        return _REGISTRY.get(task, version or (1 if task == "draft_feature_task" else None))
+        if task == "draft_analysis_request" and version is None:
+            raise PromptError("요청 글 단계를 끈 테스트")
+        return self._registry.get(task, version)
+
+
+class _V1:
+    """이 파일은 v1(공개 사례 원문 입력, LLM 이 숨은 요구까지 씀) 경로를 본다 — CURRENT 는 v2 (test_feature_seed). 요청 글 단계는 끈다."""
+
+    def get(self, task: str, version: int | None = None):  # type: ignore[no-untyped-def]
+        return NoAnalysis(_REGISTRY).get(
+            task, version or (1 if task == "draft_feature_task" else None)
+        )
 
 
 PROMPTS = _V1()
@@ -281,9 +297,8 @@ async def test_draft_feature_reasks_then_repairs() -> None:
     assert any(f.startswith(FLAG_DRAFT_INVALID) for f in res.flags)
 
 
-async def test_repaired_format_clarification_is_not_a_failure() -> None:
-    """2026-11-15 손 시범 seats-ae1029: 재요청 뒤에도 단서 아닌 추가 요구가 응답 형식을 정해(c3 '차감 실패 시 응답 형식') 고쳐 쓰기가
-    지웠는데, 지우기 전 문제로 '자동 검증 실패' 가 붙어 명세 실패로 셌다 — 다시 검사해 풀렸으면 '코드가 고침' 만."""
+def _format_clarification_draft() -> dict[str, Any]:
+    """단서 아닌 추가 요구가 응답 형식을 정한 답 (#165) — 코드 고쳐 쓰기(repair_feature)가 그 항목을 뺀다."""
     bad = copy.deepcopy(_fdraft())
     bad["clarifications"].append(
         {
@@ -293,14 +308,71 @@ async def test_repaired_format_clarification_is_not_a_failure() -> None:
             "reveals": [],
         }
     )
+    return bad
+
+
+async def test_repaired_format_clarification_is_not_a_failure() -> None:
+    """2026-11-15 손 시범 seats-ae1029: 단서 아닌 추가 요구가 응답 형식을 정해(c3 '차감 실패 시 응답 형식') 고쳐 쓰기가 지웠는데,
+    지우기 전 문제로 '자동 검증 실패' 가 붙어 명세 실패로 셌다 — 다시 검사해 풀렸으면 '코드가 고침' 만.
+    #280 D: 코드가 고칠 수 있는 문제뿐이면 전체 재요청(수 분) 없이 첫 답을 고쳐 끝낸다."""
+    bad = _format_clarification_draft()
+    fake = FakeBackend().push(Completion(json.dumps(bad, ensure_ascii=False)))
+    res = await draft_feature_task(_ctx(), llm=_client(fake), prompts=PROMPTS)
+    assert len(fake.calls) == 1 and res.output is not None  # 재요청 없음
+    assert res.first_problems and "c3" in res.first_problems[0]  # 첫 답 문제는 평가용으로 남는다
+    assert [c.clarification_id for c in res.output.clarifications] == ["c1", "c2"]
+    assert not any(f.startswith(FLAG_DRAFT_INVALID) for f in res.flags), res.flags
+    assert any(f.startswith(FLAG_DRAFT_REPAIRED) and "c3" in f for f in res.flags)
+
+
+class _Capture(FakeBackend):
+    """보낸 메시지 본문도 남긴다 (재요청 메모 확인용 — 가상 데이터)."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.sent: list[str] = []
+
+    async def complete(
+        self, model: str, messages: list[Message], params: dict[str, Any], **kw: Any
+    ) -> Completion:
+        self.sent.append("\n".join(m.content for m in messages))
+        return await super().complete(model, messages, params, **kw)
+
+
+async def test_problems_code_cannot_fix_still_reask_with_every_first_problem() -> None:
+    """고칠 수 있는 것과 없는 것이 섞이면 지금처럼 재요청 — 메모에는 첫 답의 문제 전부 (새 답에 같은 문제가 다시 나오지 않게)."""
+    bad = _format_clarification_draft()
+    bad["accepted_designs"][1]["trap_ids"] = [
+        "t9"
+    ]  # 코드가 못 고치는 문제 (숨은 요구 하나에 허용 설계 1개)
+    fake = _Capture().push(
+        Completion(json.dumps(bad, ensure_ascii=False)),
+        Completion(json.dumps(_fdraft(), ensure_ascii=False)),
+    )
+    res = await draft_feature_task(_ctx(), llm=_client(fake), prompts=PROMPTS)
+    assert len(fake.calls) == 2 and res.output is not None and res.flags == []
+    assert "c3" in fake.sent[1] and "허용 설계" in fake.sent[1]
+
+
+async def test_without_repair_first_the_first_problems_always_reask() -> None:
+    """옵션을 끄면 예전과 같다 (이슈형 과제·확장 슬롯은 켜지 않는다)."""
+    bad = _format_clarification_draft()
     fake = FakeBackend().push(
         Completion(json.dumps(bad, ensure_ascii=False)),
         Completion(json.dumps(bad, ensure_ascii=False)),
     )
-    res = await draft_feature_task(_ctx(), llm=_client(fake), prompts=PROMPTS)
+    res = await draft_task(
+        _ctx(),
+        llm=_client(fake),
+        prompts=PROMPTS,
+        task="draft_feature_task",
+        extra_input=extra_input(),
+        checker=cast(Any, check_feature),
+        repairer=cast(Any, repair_feature),
+        shuffler=cast(Any, shuffle_feature),
+        patch=True,
+    )
     assert len(fake.calls) == 2 and res.output is not None
-    assert [c.clarification_id for c in res.output.clarifications] == ["c1", "c2"]
-    assert not any(f.startswith(FLAG_DRAFT_INVALID) for f in res.flags), res.flags
     assert any(f.startswith(FLAG_DRAFT_REPAIRED) and "c3" in f for f in res.flags)
 
 
@@ -403,3 +475,55 @@ def test_clue_and_new_rule_clarifications_are_kept() -> None:
         "피크 시 HTTP 요청량"  # 단서는 주제에 HTTP 가 있어도 보지 않음
     )
     assert clarification_overlaps(_out(d)) == {}
+
+
+def test_slot_secrets_include_the_common_material_leak_words() -> None:
+    """설계 검사 #332 S-F6: 슬롯 글도 공통 과제 재료의 새는 말(틀 금지 낱말이 합쳐진 leak_terms·2단계 원인 낱말)로 대조한다 — 예전에는
+    먼저 말할 개념·원 사례 원인 용어만 봐, 슬롯이 공통 과제의 숨은 요구 낱말을 드러낼 수 있었다. 업무 요구에 나온 말은 뺀다."""
+    from task_spec.spec.slots import common_secrets
+    from tests.spec.test_feature_seed import BACKEND
+
+    task = apply_feature(_skeleton(), DraftResult(output=_out()))
+    ctx = _ctx()
+    ctx.incident = BACKEND
+    seed = BACKEND.feature
+    assert seed is not None and seed.leak_terms
+    secrets = common_secrets(task, ctx)
+    assert all(t in secrets for t in [*seed.leak_terms, *seed.stage2_cause_terms])
+
+
+def test_incident_cause_terms_in_artifact_titles_are_caught() -> None:
+    """#352 M7: 원 사례 원인 용어(hidden_terms)가 1·2단계 자료 제목에 나오면 재요청 — 예전에는 자료 제목을 대조하지 않았다
+    (제목·상황·제출물·공개 요구·추가 요구 답·2단계 상황만). 괄호 꼴은 나눠 본다 (M2)."""
+    from task_spec.spec.incidents import load_incidents
+
+    ctx = _ctx()
+    base = load_incidents(Path(__file__).resolve().parents[2] / "incidents" / "public_v1")
+    ctx.incident = base["sw.backend"].model_copy(
+        update={"feature": None, "templates": [], "hidden_terms": ["hold-and-wait(점유 대기)"]}
+    )
+    lead = "원 사례의 원인 용어가 1·2단계 자료 제목에 나옴"
+    assert not any(p.startswith(lead) for p in check_feature(_out(), ctx))
+    stage2 = copy.deepcopy(_fdraft())
+    stage2["debug_stage"]["artifacts"][1]["title"] = "DB 점유 대기 지표"
+    assert any(p.startswith(f"{lead}: 점유 대기") for p in check_feature(_out(stage2), ctx))
+    stage1 = copy.deepcopy(_fdraft())
+    stage1["artifacts"][0]["title"] = "배송 서비스 hold and wait 설정"
+    assert any(p.startswith(f"{lead}: hold-and-wait") for p in check_feature(_out(stage1), ctx))
+
+
+def test_cause_terms_named_as_evidence_kinds_are_allowed_in_titles() -> None:
+    """반박 검토 A2-F6: 재료의 자료 종류 이름(title_allowed_text)에 나온 원인 용어는 자료 제목 대조에서 뺀다 — 생성기는 그 이름을 제목으로
+    쓰라고 받는다. 막으면 고칠 수 없는 재요청이 된다."""
+    from task_spec.spec.incidents import load_incidents
+
+    base = load_incidents(Path(__file__).resolve().parents[2] / "incidents" / "public_v1")
+    with_seed = base["sw.backend"]
+    assert with_seed.feature is not None
+    kind = with_seed.feature.discoverable_by[0].split("(")[0].strip()
+    ctx = _ctx()
+    ctx.incident = with_seed.model_copy(update={"hidden_terms": [kind]})
+    d = copy.deepcopy(_fdraft())
+    d["debug_stage"]["artifacts"][1]["title"] = kind
+    lead = "원 사례의 원인 용어가 1·2단계 자료 제목에 나옴"
+    assert not any(p.startswith(lead) for p in check_feature(_out(d), ctx))

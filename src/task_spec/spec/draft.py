@@ -12,6 +12,7 @@ review_flags 에 남긴다. LLM 이 실패하면 골격만 두고 review_flags �
 
 from __future__ import annotations
 
+import json
 import logging
 import random
 import re
@@ -24,12 +25,14 @@ from pydantic import ValidationError
 
 from task_spec.llm import LLMClient
 from task_spec.llm.client import EmptyResponse, SchemaViolation, TransientLLMError
+from task_spec.llm.hanja import KOREAN_ONLY, cjk_runs
 from task_spec.nodes.pseudonymize.dictionaries import load_dictionaries
 from task_spec.nodes.pseudonymize.engine import Detectors
 from task_spec.prompting import PromptRegistry, assemble
 from task_spec.schemas import (
     DraftTaskInput,
     DraftTaskOutput,
+    MaterialInterface,
     NcsCriterion,
     NcsKsa,
     NodeError,
@@ -37,11 +40,12 @@ from task_spec.schemas import (
     TargetCompetency,
     TaskItem,
     TechEnv,
+    TrapFrame,
 )
 from task_spec.schemas.domain import ARTIFACT_TRIMMED, Anchor, BehavioralAnchors
 from task_spec.schemas.incident import FeatureSeed, PublicIncident
-from task_spec.spec.common import FLAG_NO_INCIDENT, FLAG_PUBLIC_INCIDENT
-from task_spec.spec.incidents import incident_block
+from task_spec.spec.common import FLAG_NO_INCIDENT, incident_flag
+from task_spec.spec.incidents import incident_block, match_terms
 
 logger = logging.getLogger(__name__)
 TASK = "draft_task"
@@ -52,21 +56,21 @@ DIFFICULTY_KO = {
     "low": "low — 공고가 '이해' 수준 이하. 개념을 설명하고 간단히 적용하는 수준",
 }
 FLAG_DRAFT_FAILED = "과제 서술 생성 실패 — 결정적 골격만 (제목·상황·행동 기준 없음)"
-FLAG_DRAFT_INVALID = "과제 서술 자동 검증 실패 (재요청·고쳐 쓰기 후에도) — 남은 문제 확인 필요: "
+FLAG_DRAFT_INVALID = "과제 서술 자동 검증 실패 (재요청·재작성 후에도) — 잔여 문제 확인 필요: "
+# 2026-11-23 문구를 바꾸기 전 머리말 — 이미 저장된 명세의 표시를 알아볼 때만 쓴다 (새로 붙이지 않는다)
+FLAG_DRAFT_INVALID_LEGACY = (
+    "과제 서술 자동 검증 실패 (재요청·고쳐 쓰기 후에도) — 남은 문제 확인 필요: "
+)
 # 재요청 뒤에도 걸렸지만 코드의 고쳐 쓰기(잘못된 참조 걷어내기·되풀이한 추가 요구 빼기 등) 뒤 다시 검사해 풀린 문제 — 실패가 아니라
 # 코드가 고친 것으로 승인자에게 보인다. 2026-11-15 손 시범 후보 seats-ae1029: 고쳐 쓰기가 c3(응답 형식)를 지워 최종 명세는 검사를 통과했는데
 # 지우기 전 문제로 '자동 검증 실패' 가 붙어 평가가 명세 실패로 멈췄다
-FLAG_DRAFT_REPAIRED = (
-    "과제 서술 자동 검증 문제를 코드가 고침 (재요청 후에도 남아 고쳐 쓰기로) — 고친 항목 확인: "
-)
-FLAG_ARTIFACT_TRIMMED = (
-    "자료가 3000자를 넘어 코드가 줄 단위로 줄임 — 남은 내용으로 단서가 보이는지 사람 확인: "
-)
+FLAG_DRAFT_REPAIRED = "과제 서술 자동 검증 문제를 코드가 수정함 (재요청 후에도 잔존해 재작성으로) — 수정한 항목 확인: "
+FLAG_ARTIFACT_TRIMMED = "자료가 3000자를 초과해 코드가 줄 단위로 축소함 — 잔여 내용으로 단서를 식별할 수 있는지 사람 확인: "
 FLAG_NOTE_DROPPED = (
-    "승인자 수정 요청에 이름·학교·회사·연락처 같은 개인정보 후보가 있어 LLM 에 보내지 않음 — "
-    "개인정보 없이 다시 적어 주세요"
+    "승인자 수정 요청에 이름·학교·회사·연락처 같은 개인정보 후보가 있어 LLM 에 전송하지 않음 — "
+    "개인정보 없이 다시 작성해 주세요"
 )
-FLAG_NOTE_TOO_LONG = "승인자 수정 요청이 너무 길어(1000자 초과) LLM 에 보내지 않음"
+FLAG_NOTE_TOO_LONG = "승인자 수정 요청이 너무 길어(1000자 초과) LLM 에 전송하지 않음"
 MAX_NOTE = 1000
 
 
@@ -86,6 +90,14 @@ class DraftContext:
     sub: str | None = (
         None  # 공고 직군 id (sw.backend …) — 기능형의 다른 계열 역량 판단 (cross_family_targets)
     )
+    # 채용담당자 인터뷰 공고 자신의 과제 생성만 True (#266) — 사례의 기준 답안(known_incident_cases)을 기능형 재료 블록에 넣는다.
+    # 회사 사례 모음으로 다른 공고가 같은 사례를 쓰면 False 라 채점 근거가 생성 프롬프트로 가지 않는다
+    with_known_answers: bool = False
+    # 재료가 정한 명령·입출력 파일·엔티티 (#256, 데이터 재료) — 기능형 명세가 같은 형식·칸 이름을 쓰게 (spec/interface_terms.py)
+    interface: MaterialInterface | None = None
+    # 이 공고의 함정 틀 (#318) — 인터뷰·회사 사례 과제만. draft_feature_task v13 이 공개 쪽(공개할 것·엔티티로 두지 않을 것)을 받는다.
+    # 숨은 쪽은 incident.feature 가 이미 틀 적용 재료다 (interview/service._framed)
+    trap_frame: TrapFrame | None = None
 
     @property
     def criterion_ids(self) -> set[str]:
@@ -94,7 +106,7 @@ class DraftContext:
 
 # 다른 직군 전용 역량 계열 (역량 id 접두어 → 그 계열의 직군 id 접두어). sw·si·data 는 여러 직군 공통이라 넣지 않는다.
 CROSS_FAMILIES = {"fe": "sw.frontend", "infra": "infra.", "ai": "data.ml"}
-FLAG_UNMEASURED = "이 과제로 재지 않는 공고 역량 (다른 직군 계열 — 면접·다른 과제 몫): "
+FLAG_UNMEASURED = "이 과제로 측정하지 않는 공고 역량 (다른 직군 계열 — 면접·다른 과제 몫): "
 
 
 def cross_family_targets(ctx: DraftContext) -> list[TargetCompetency]:
@@ -197,8 +209,12 @@ def _allowed_tech(env: TechEnv) -> set[str]:
 
 
 def _phrase(term: str) -> re.Pattern[str]:
-    """'SYN cookie' → 단어 사이 공백 1개 이상, 영문 단어 경계 (TcpExtSyncookiesSent 는 안 잡음)."""
-    body = r"\s+".join(re.escape(w) for w in term.split())
+    """'SYN cookie' → 단어 사이 공백·밑줄·붙임표 1개 이상, 영문 단어 경계 (TcpExtSyncookiesSent 는 안 잡음).
+    #241: 낱말 사이를 공백만 받아 'race condition' 이 race-condition(파일 이름·CSS 클래스·설정 키)을 못 찾았다. 낱말의 붙임표도
+    낱말 사이로 본다 — 'single-flight' 가 single flight(식별자를 낱말로 푼 글)·single_flight 를 찾는다. 밑줄이 든 낱말
+    (REQUIRES_NEW·hibernate_sequence)은 식별자 그대로다 ('requires new' 는 흔한 영어)."""
+    words = [w for w in re.split(r"[\s\-]+", term) if w] or [term]
+    body = r"[\s_\-]+".join(re.escape(w) for w in words)
     return re.compile(rf"(?<![A-Za-z0-9_]){body}(?![A-Za-z0-9_])", re.IGNORECASE)
 
 
@@ -482,7 +498,7 @@ def check(
     if ctx.incident is not None and ctx.incident.hidden_terms:
         # 문장 속 표현만 잡는다 — 띄어쓰기를 지운 비교는 카운터·옵션 이름(도구 출력 = 단서)까지 잡는다
         raw = "\n".join([out.title, out.scenario, *out.deliverables])
-        shown = [w for w in ctx.incident.hidden_terms if _phrase(w).search(raw)]
+        shown = [w for w in match_terms(ctx.incident.hidden_terms) if _phrase(w).search(raw)]
         if shown:
             problems.append(
                 f"원 사례의 원인 용어가 제목·상황·제출물에 드러남 (증상만 써야 함): {', '.join(shown)}"
@@ -508,7 +524,19 @@ def check(
         leaked = [w for w in ctx.incident.avoid_terms if _phrase(w).search(full)]
         if leaked:
             problems.append(f"원 사례의 고유어가 나옴 (소재를 바꿔야 함): {', '.join(leaked)}")
+    problems += hanja_problems(out)
     return problems
+
+
+def hanja_problems(out: Any) -> list[str]:
+    """생성 모델(qwen)이 섞은 중국어 낱말 — 출력의 모든 칸 [확정: 2026-11-30 사용자 '한자는 막는다', llm/hanja]. 재요청 사유가 되고,
+    남으면 FLAG_DRAFT_INVALID (승인자가 고침). 칸 부분 수정(spec/patch)은 '같은 뜻의 다른 말로 바꾸지 않는다'는 빼기 전용이라 이 문제를
+    고르지 않는다 (RULES 에 없음) — 전체 재요청으로 고친다. 입력의 한자도 예외로 두지 않는다 (지원자 글은 한국어로)."""
+    runs = cjk_runs(json.dumps(out.model_dump(mode="json"), ensure_ascii=False))
+    if not runs:
+        return []
+    shown = ", ".join(runs[:5]) + (f" 외 {len(runs) - 5}개" if len(runs) > 5 else "")
+    return [f"한자가 섞인 말이 나옴: {shown} — {KOREAN_ONLY}"]
 
 
 def repair(out: DraftTaskOutput, ctx: DraftContext) -> tuple[DraftTaskOutput, bool]:
@@ -559,7 +587,9 @@ def apply(task: TaskItem, res: DraftResult) -> TaskItem:
             "source_incident": res.incident_id,
             "review_flags": [
                 *(
-                    FLAG_PUBLIC_INCIDENT if f == FLAG_NO_INCIDENT and res.incident_id else f
+                    incident_flag(res.incident_id)
+                    if f == FLAG_NO_INCIDENT and res.incident_id
+                    else f
                     for f in task.review_flags
                 ),
                 *res.flags,
@@ -599,11 +629,52 @@ async def draft_task(
     repairer: Callable[[Any, DraftContext], tuple[Any, bool]] = repair,
     shuffler: Callable[[Any, str], Any] = shuffle_artifacts,
     patch: bool = False,
+    repair_first: bool = False,
 ) -> DraftResult:
     """생성 → 검증 → 1회 재요청 → 고쳐 쓰기 → 다시 검증. 공통 과제(draft_task)·확장 슬롯(draft_slot)·기능형(draft_feature_task,
     checker/repairer/shuffler 를 spec/feature.py 것으로)이 같이 쓴다. 표시: 고쳐 쓰기 뒤에도 남은 문제는 FLAG_DRAFT_INVALID,
-    고쳐 쓰기가 푼 문제는 FLAG_DRAFT_REPAIRED."""
+    고쳐 쓰기가 푼 문제는 FLAG_DRAFT_REPAIRED.
+
+    repair_first: 첫 답의 문제를 칸 부분 수정·코드 고쳐 쓰기로 먼저 고쳐 보고, 다 풀리면 전체 재요청을 하지 않는다 (#280 D —
+    재요청은 출력 전체를 다시 쓰는 수 분짜리다. 2026-11-20 기준 측정: 두 번째 시도 6건 중 2건이 코드가 빼는 추가 요구 하나 때문).
+    남으면 지금처럼 재요청한다 (메모는 첫 답의 문제 전부 — 새 답에 같은 문제가 다시 나오지 않게)."""
     template = prompts.get(task)
+
+    def recheck(out: Any) -> list[str]:
+        return checker(out, ctx) + (extra_check(out) if extra_check else [])
+
+    async def fix(
+        out: Any, problems: list[str]
+    ) -> tuple[Any, list[str], list[str], list[str], bool | None]:
+        """칸 부분 수정(patch) → 코드 고쳐 쓰기 → 다시 검사. (고친 출력, 남은 문제, 부분 수정이 푼 것, 코드가 푼 것, 행동 기준)."""
+        patched: list[str] = []
+        if problems and patch:
+            # 걸린 칸만 고쳐 다시 검사 (spec/patch.py) — 재요청은 전체를 다시 써 같은 문장을 또 넣었다 (2026-11-11 명세 알파)
+            from task_spec.spec.patch import fix_fields
+
+            fixed, left, prov = await fix_fields(
+                out,
+                problems,
+                llm=llm,
+                prompts=prompts,
+                ontology_version=ctx.ontology_version,
+                checker=recheck,
+            )
+            if prov is not None:
+                res.provenance.append(prov)
+            if fixed is not None:
+                patched = [p for p in problems if p not in left]
+                out, problems = fixed, left
+        repaired: list[str] = []
+        anchors_ok: bool | None = None
+        if problems:
+            out, anchors_ok = repairer(out, ctx)
+            # 고쳐 쓴 결과를 다시 검사해 남은 문제만 실패로 — 고쳐 쓰기가 푼 것은 코드가 고친 것으로 따로 보인다
+            left = recheck(out)
+            repaired = [p for p in problems if p not in left]
+            problems = left
+        return out, problems, patched, repaired, anchors_ok
+
     res = DraftResult()
     if "incident" in template.input_model.model_fields and ctx.incident is not None:
         res.incident_id = ctx.incident.incident_id
@@ -633,7 +704,7 @@ async def draft_task(
             res.fail_reasons.append(f"FillValidationError: {where[:300]}")
             continue
         r = r.model_copy(update={"parsed": parsed})
-        problems = checker(r.parsed, ctx) + (extra_check(r.parsed) if extra_check else [])
+        problems = recheck(r.parsed)
         logger.info(
             "%s attempt=%d problems=%d latency_ms=%d",
             task,
@@ -647,6 +718,16 @@ async def draft_task(
             break
         if attempt == 0:
             res.first_problems = list(problems)
+            if repair_first:
+                out, left, patched, repaired, anchors_ok = await fix(r.parsed, list(problems))
+                if not left:  # 다 풀림 — 전체 재요청을 하지 않는다
+                    logger.info("%s attempt=1 fixed_without_reask problems=%d", task, len(problems))
+                    res.patched = patched
+                    if anchors_ok is not None:
+                        res.anchors_ok = anchors_ok
+                    if repaired:
+                        res.flags.append(FLAG_DRAFT_REPAIRED + "; ".join(repaired))
+                    return _finish(res, out, r.provenance.provenance_id)
             res.errors.append(
                 NodeError(
                     node=task,
@@ -661,35 +742,25 @@ async def draft_task(
     if best is None:
         res.flags.append(FLAG_DRAFT_FAILED)
         return res
-    out, problems, res.provenance_id = best
-    if problems and patch:
-        # 걸린 칸만 고쳐 다시 검사 (spec/patch.py) — 재요청은 전체를 다시 써 같은 문장을 또 넣었다 (2026-11-11 명세 알파)
-        from task_spec.spec.patch import fix_fields
-
-        fixed, left, prov = await fix_fields(
-            out,
-            problems,
-            llm=llm,
-            prompts=prompts,
-            ontology_version=ctx.ontology_version,
-            checker=lambda o: checker(o, ctx) + (extra_check(o) if extra_check else []),
-        )
-        if prov is not None:
-            res.provenance.append(prov)
-        if fixed is not None:
-            res.patched = [p for p in problems if p not in left]
-            out, problems = fixed, left
+    out, problems, provenance_id = best
     if problems:
-        out, res.anchors_ok = repairer(out, ctx)
-        # 고쳐 쓴 결과를 다시 검사해 남은 문제만 실패로 — 고쳐 쓰기가 푼 것은 코드가 고친 것으로 따로 보인다
-        left = checker(out, ctx) + (extra_check(out) if extra_check else [])
-        if fixed := [p for p in problems if p not in left]:
-            res.flags.append(FLAG_DRAFT_REPAIRED + "; ".join(fixed))
+        out, left, patched, repaired, anchors_ok = await fix(out, problems)
+        if patched:
+            res.patched = patched
+        if anchors_ok is not None:
+            res.anchors_ok = anchors_ok
+        if repaired:
+            res.flags.append(FLAG_DRAFT_REPAIRED + "; ".join(repaired))
         if left:
             res.flags.append(FLAG_DRAFT_INVALID + "; ".join(left))
+    return _finish(res, out, provenance_id)
+
+
+def _finish(res: DraftResult, out: Any, provenance_id: str) -> DraftResult:
     if trimmed := trimmed_artifacts(out):
         res.flags.append(FLAG_ARTIFACT_TRIMMED + ", ".join(trimmed))
     res.output = out
+    res.provenance_id = provenance_id
     return res
 
 

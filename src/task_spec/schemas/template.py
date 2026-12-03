@@ -19,6 +19,8 @@ from task_spec.schemas.base import Schema
 InterfaceKind = Literal[
     "http", "cli", "file", "ui"
 ]  # ui = 화면 (계약 screens), 서버 API 는 endpoints
+# 계약 입력 환경(build.Fixture.kind)의 종류 — 템플릿 harness_scope 가 하네스가 깔 수 있는 것을 이 값으로 고른다
+FixtureKind = Literal["db", "file", "service", "browser", "env"]
 HarnessValueKind = Literal["int", "float", "str", "int_list"]
 
 _NAME = r"^[a-z][a-z0-9_]*$"
@@ -129,6 +131,11 @@ class FailureReason(Schema):
     # 이 사유가 그 조절값으로 실제로 일어나는 조건 — 성립하지 않으면 계약 단계에서 숫자를 붙여 재요청한다.
     # 2026-11-10 변별 실패 분석: N+1 계획 23개 중 5개가 200행 × 20ms = 4초 < 요청 한도 30~65초라 흔한 구현이 떨어질 수 없었다.
     feasible: list[Feasibility] = Field(default_factory=list)
+    # 이 사유를 재현하려고 빌드가 실험으로 맞출 수 있는 숨긴 조절값 (#301) — 수치는 LLM 이 아니라 실험이 정한다 [확정: 2026-11-25 사용자].
+    # 계약 LLM 이 넣으면 코드가 뺀다 (plan_contract.fit_tuned_params). 이름은 harness_params 의 숨긴 int 조절값만 (TemplateManifest.tune_problems).
+    # 2026-11-24 세션 유지 알파(#301): 흔한 구현이 Hikari 기본 대기 30초에서 숨은 케이스를 통과했는데, 같은 코드가 대기 한도·지연만 바꾸자
+    # pool_acquire_timeout 으로 떨어졌다 — 재생성으로는 풀 수 없는 조절값 문제였다.
+    tunes: list[str] = Field(default_factory=list)
 
     @field_validator("log_patterns", "requires", "assert_on", "assert_not_on")
     @classmethod
@@ -429,6 +436,21 @@ class ConfigPitfall(Schema):
     overlays: list[SlotKind] = Field(default_factory=lambda: _code_overlays())
 
 
+class HarnessScope(Schema):
+    """채점 하네스가 시험할 수 있는 계약의 범위 — 계약 검사 전용(starter/contract._harness_scope), 같은 vN 에서 고칠 수 있다.
+    #256 (2026-11-18 데이터 알파 woori001): 명세의 '스케줄에 등록' 요구로 계약이 `pipeline/setup_schedule.py --schedule-time` 과
+    kind env 입력 환경(crontab 줄)을 지었고, 채점 컨테이너에 crontab 이 없어 허용·흔한 구현 4개가 모두 그 공개 테스트에서 떨어졌다
+    (수리는 공개 테스트만 다시 만들다 예산을 씀). 하네스가 깔 수 없는 환경·시험할 수 없는 명령은 계약 단계에서 되돌린다."""
+
+    # 하네스가 깔 수 있는 입력 환경 종류 — 계약 fixtures 의 다른 종류는 재요청
+    fixture_kinds: list[FixtureKind] = Field(min_length=1)
+    # 명령(메서드 없는 엔드포인트)마다 파일 입력 환경 위치(path 의 {옵션})에 쓰인 옵션이 하나 이상 — 하네스가 케이스마다 임시 작업 폴더를
+    # 옵션으로 넘기므로, 파일 위치 옵션이 없는 명령은 하네스가 깐 입력·출력에 닿지 않아 시험할 수 없다
+    command_file_option: bool = False
+    # 위 검사에 걸렸을 때 재요청 끝에 붙는 안내 — 이 스택이 시험할 수 없는 것과 그 요구를 대신 담는 법
+    hint: str = ""
+
+
 class TemplateManifest(Schema):
     """템플릿 `templates/<직군>/<스택>/vN/manifest.yaml`."""
 
@@ -485,6 +507,8 @@ class TemplateManifest(Schema):
     # 계약 계획(plan_contract) 입력의 템플릿 설명 끝에 붙는 안내 — 이 스택에서 계약을 적는 법 (예: CLI 명령·옵션·종료 코드).
     # 2026-11-09 데이터 템플릿: 공용 계약 프롬프트는 HTTP·화면 중심이라 CLI·파일 과제의 칸 쓰는 법을 템플릿이 알려 준다.
     contract_guide: list[str] = Field(default_factory=list)
+    # 채점 하네스가 시험할 수 있는 계약의 범위 — 계약 검사 전용 (#256). 없으면 검사하지 않는다
+    harness_scope: HarnessScope | None = None
     repair_terms: RepairTerms = Field(default_factory=RepairTerms)  # 수리 안내 문구의 스택 이름
     # 이 스택에서 되풀이되는 API 실수 (static_check._code_pitfalls)
     code_pitfalls: list[CodePitfall] = Field(default_factory=list)
@@ -510,7 +534,34 @@ class TemplateManifest(Schema):
             param = self.param(name)
             if param is None or param.kind != "int":
                 raise ValueError(f"burst_rows 의 {name} 이 int 조절값이 아님")
+        if bad := self.tune_problems():
+            raise ValueError("; ".join(bad))
         return self
+
+    def tune_problems(self) -> list[str]:
+        """사유의 tunes 가 이 매니페스트의 숨긴 int 조절값인지 — 비면 맞다. 매니페스트 검증과 재료 안내 검사
+        (material_guide.guide_problems — 합친 사유는 model_copy 라 검증을 다시 거치지 않는다)가 같이 쓴다.
+        보이는 값은 지원자가 자료에서 보는 운영 조건이라 빌드가 바꾸면 명세와 채점이 어긋난다."""
+        out: list[str] = []
+        for r in self.failure_reasons:
+            if len(set(r.tunes)) != len(r.tunes):
+                out.append(f"사유 {r.code} 의 tunes 이름이 겹침")
+            for name in r.tunes:
+                param = self.param(name)
+                if param is None:
+                    out.append(f"사유 {r.code} 의 tunes {name} 이 harness_params 에 없음")
+                elif param.visible:
+                    out.append(
+                        f"사유 {r.code} 의 tunes {name} 이 보이는 조절값 — 보이는 값은 보정하지 않는다"
+                    )
+                elif param.kind != "int":
+                    out.append(f"사유 {r.code} 의 tunes {name} 이 int 조절값이 아님")
+                elif param.required:
+                    # 계약이 반드시 내야 하는 값인데 계약 단계가 빼면(plan_contract.fit_tuned_params) 계약 검사와 어긋난다
+                    out.append(
+                        f"사유 {r.code} 의 tunes {name} 이 필수 조절값 — 계약이 내는 값은 보정하지 않는다"
+                    )
+        return out
 
     @property
     def ref(self) -> str:

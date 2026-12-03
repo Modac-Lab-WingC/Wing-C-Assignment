@@ -115,12 +115,33 @@ install -d -m 755 /etc/task-spec/acme
 사내 CA·구매한 공인 인증서라면 3~4 대신 `/etc/task-spec/certs/{fullchain,privkey}.pem` 에 직접 둔다 (디렉토리 700, privkey 600).
 
 nginx 설정(`docker/nginx/nginx.conf`, HTTP 단계는 `nginx.http.conf`) 요점: HTTP→HTTPS(certbot 확인 경로만 예외), TLS 1.2+, HSTS·보안 헤더,
-모든 경로 Basic 인증(`/healthz`·certbot 확인 경로만 예외), SSE(`/runs/{id}/events`) 버퍼링 끔·1시간, 일반 요청 600초(과제 생성),
+모든 경로 Basic 인증(`/healthz`·certbot 확인 경로·Wing 화면 정적 파일만 예외 — 아래 Wing 문단), SSE(`/runs/{id}/events`) 버퍼링 끔·1시간, 일반 요청 600초(과제 생성),
 업로드 25 MB, IP 당 10 r/s 제한(순간 20), 접근 로그에 쿼리·본문 없음, Basic 인증 헤더는 앱으로 넘기지 않음.
 CORS: 다른 origin 의 프론트가 브라우저에서 직접 부를 때만. 허용 origin 은 `docker/nginx/.allow_list`(gitignore, `TASK_NGINX_CORS` 로 경로 변경)에
 한 줄에 하나(`http://203.0.113.5:3000`, 끝 `/` 없이) — 파일이 없으면 CORS 헤더를 내지 않는다. preflight(`OPTIONS`)는 인증 전에 204 로 끝낸다.
 목록을 바꾸면 `podman rm -f task-nginx` 후 `run.sh` 를 다시 실행한다 (run.sh 가 nginx map 조각으로 바꿔 마운트).
+이미 CORS 조각을 마운트해 띄운 컨테이너라면 `.allow_list` 와 `/etc/task-spec/nginx/cors_origins.conf`(`"<origin>" $http_origin;` 줄)에 같이 넣고
+`podman exec task-nginx nginx -s reload` 로도 된다 — 끊김 없음. 운영 Wing 관리 화면(admin-fe)은 443 같은 출처라 CORS 가 필요 없고,
+로컬 개발 `http://localhost:5174` 만 넣는다.
+CORS 로 부르는 브라우저는 443 에도 로그인돼 있어야 한다 (다른 origin 요청에는 로그인 창이 뜨지 않는다 — 먼저 443 을 열어 로그인하거나 프론트가 `Authorization` 헤더를 보낸다).
 `run.sh` 가 만드는 설정 조각(upstream·빈 허용 목록·CORS origin)은 `/etc/task-spec/nginx/` 에 둔다 — `/tmp` 에 두면 재부팅 뒤 재시작이 실패한다.
+`nginx.conf` 는 **파일 하나**를 바인드 마운트한다. `git pull`·`sed -i` 처럼 파일을 새로 만드는 작업 뒤에는 컨테이너가 옛 파일을 계속 보므로
+reload 로는 바뀌지 않는다 — `podman exec task-nginx md5sum /etc/nginx/nginx.conf` 를 호스트 파일과 비교하고, 다르면 `podman restart task-nginx`.
+
+Wing 코딩 테스트(`Wing-C-TEST`, pod `wing`)도 같은 nginx 가 받는다 (2026-11-20 부터) — 443 의 `/` 는 `wing-web`(`127.0.0.1:8080`)에,
+task-api 는 같은 443 의 **`/task-api/`** 가 정식 주소다(앞의 `/task-api` 를 떼고 넘김, Wing 의 `TASK_API_BASE_URL`·`WING_TASK_API_URL` = `https://<공인 IP>/task-api`).
+옛 루트 API 경로(`/builds`·`/runs`·`/postings`·`/pull/` 등 앱의 최상위 경로, `/openapi.json`·`/docs`)는 옛 주소를 쓰는 곳(팀원 로컬 Wing, 받는 쪽 `/pull`)이
+옮길 때까지 남겨 두었다 — Wing 화면 경로(`/`·`/about`·`/exam-sessions/…`·`/admin/`·`/api/`·`/assets/`)와 겹치지 않는다. 앱에 최상위 경로를 더하면 `/task-api/` 로만 쓴다.
+`/healthz` 는 컨테이너 헬스체크라 루트에 계속 둔다. 옛 Wing 주소 `https://<공인 IP>:8443` 은 443 으로 301.
+Wing 은 **화면 정적 파일만 Basic 인증 없이** 연다 — 응시 화면(`/`)·관리 화면(`/admin`). 앱 로그인 폼을 띄우려면 열려 있어야 한다.
+Wing API(`/api/` 전부 — 응시 API `/api/exams`·`/api/exam-sessions/…` 포함)는 Basic 인증 [확정: 2026-11-20 사용자 — 앱 로그인 전까지].
+Wing backend 에는 로그인·가드가 없어서 이 잠금이 관리 데이터(리포트·평가 로그)의 유일한 문이다. Basic 인증에는 계정별 권한이 없어
+맞는 계정이면 관리 데이터와 task-api 까지 열리므로, **앱 로그인이 생기기 전까지는 관리자 계정을 가진 내부 사람만 응시**한다 —
+실제 응시자에게 이 계정을 주지 않는다. 응시 API 를 다시 열 때는 nginx 에 **열 경로만** 적는다: nginx location 은 대소문자를 가리고
+Wing backend(Express)는 안 가려서, 막을 경로를 적으면 `/api/Admin/…` 처럼 대소문자만 바꿔 우회된다.
+미리보기 서브도메인(`p200NN.<공인 IP 대시>.sslip.io:8443`)은 인증 없이 `127.0.0.1:200NN` 에 넘긴다 (인증서 `/etc/task-spec/certs/wing-preview/`,
+발급·갱신 훅은 Wing 레포 `.claude/docs/tooling.md`). 갱신 훅은 모든 인증서 갱신에 돌기 때문에, 이 레포의 hook 은 `task-spec` 인증서
+(`TASK_CERT_NAME`)일 때만 복사·reload 한다. 미리보기 때문에 방화벽·공유기에서 8443/tcp 도 연다.
 `TASK_NGINX_NETWORK=bridge` 는 예전 방식(`task-net`, 포트 전달) — 접속자 IP 를 모르게 되므로 쓰지 않는다.
 
 ### 2-7. 과제 전달 묶음 폴더 (`IMAGES_DIR`) — #115 2-a
@@ -198,6 +219,10 @@ builder(#129)가 다른 호스트 사용자로 쓰게 되면 소유자 전용 �
   예전에는 일부 칸만 봐서 기동은 통과하고 첫 생성 요청에서 죽었다. 자동 업그레이드는 기동 로그만 보고 성공으로 처리했다).
   빌드 출처 칸 `origin`(#175)은 API 기동 때 생기고, 있던 빌드는 요청 시각이 있으면 `request`, 없으면 `eval` 로 채워진다.
   매니페스트 해시 칸 `manifest_sha256`(#176 — 같은 vN 에서 고칠 수 있는 검사·수리 칸의 판)도 API 기동 때 생긴다 (있던 빌드는 NULL). 이 칸이 생긴 뒤의 builder 는 칸이 없으면 기동에서 멈추므로 **API 를 먼저** 올린다.
+  생성기 provenance 칸 `provenance`(#233 — 계약·빌드 단계 LLM 호출마다 프롬프트 판·sha·모델·설정·비용, 실패한 빌드도)도 마찬가지로 API 기동 때 생기고(있던 빌드는 빈 목록) **API 를 먼저** 올린다.
+  builder 역할 권한은 표 단위(`GRANT … ON public.common_task_build`)라 새 칸 때문에 `db-role.sql` 을 다시 돌리지 않아도 된다.
+  **새 표는 다르다** — 회사 결정적 사건 표 `company_incident`(2026-11-19, 빌더가 회사 사례 재료를 읽음)는 API 를 먼저 올려 표를 만든 뒤
+  `db-role.sql` 을 **다시 돌려** 읽기 권한을 준다. 권한이 없으면 회사 사례(`co:…`)로 만든 과제의 빌드만 계약 단계에서 사유와 함께 실패한다.
 - LLM 이 만든 코드는 builder 사용자의 podman 에서 `--network none` 자식 컨테이너로만 돈다 (#127). 이미지에는 JDK·Gradle·Node 가 없다.
 - 묶음은 builder 가 쓰고(권한 0640/0750) API(배포 사용자, keep-id)가 기본 ACL 로 읽는다. 0600 이면 ACL 마스크가 비어 못 읽는다.
 
@@ -242,9 +267,13 @@ podman exec task-api ls /srv/task-spec/images/<build_id>/candidate   # (배포 �
 ```
 
 - 첫 빌드는 검증용 템플릿 층(Java 약 0.7GB·Python 약 0.5GB)과 Node 의존성 캐시를 builder 사용자 저장소·`/srv/task-spec/builder/tools` 에 만든다 — 몇 분, 그때만 인터넷 필요.
-- 실패한 빌드의 작업 폴더(`/srv/task-spec/builder/work/<build_id>`, 생성 코드 평문 — git·외부 반출 금지)는 원인 확인용으로 남는다. 일주일 지난 것 정리 [제안]:
+- 실패한 빌드의 작업 폴더(`/srv/task-spec/builder/work/<build_id>`, 생성 코드 평문 — git·외부 반출 금지)는 원인 확인용으로 남는다.
+  `verify/*.log` = 검증 실행마다의 결과, `overlays/<키>/` = 수리 루프가 실패했을 때의 마지막 생성물(시작 코드·숨은·공개 테스트·흔한/허용 구현,
+  알파 실행 폴더의 overlays/ 와 같은 모양), `error.txt` = 예상 못 한 예외. builder 사용자 폴더라 볼 때는
+  `sudo cp -r /srv/task-spec/builder/work/<build_id> <내 폴더> && sudo chown -R <나>: <내 폴더>/<build_id>`. 일주일 지난 것 정리 [제안]:
   `find /srv/task-spec/builder/work -mindepth 1 -maxdepth 1 -mtime +7 -exec rm -rf {} +`
-- 업그레이드: `podman stop task-builder` (지금 작업 뒤 멈춤, 60초 넘으면 강제 — lease 가 지나 다음 기동 때 다시 대기열로) → `podman rm task-builder` → 새 이미지 `podman load` → `run.sh`.
+- 업그레이드: `podman stop task-builder` (지금 작업 뒤 멈춤, 60초 넘으면 강제 — lease 가 지나 다음 기동 때 다시 대기열로. 묶음을 등록하던
+  중이었으면 다시 하지 않고 실패 `lease_expired` — 다시 요청) → `podman rm task-builder` → 새 이미지 `podman load` → `run.sh`.
 - 비용 상한(작업당·하루)과 모델은 builder 설정 파일 — 모델을 바꾸면 상한도 같이 올린다.
 - 승인된 빌드의 묶음 확정(descriptor approved·평가 키트 `eval_kit/`)도 builder 가 한다 (#130) — 새 작업을 가져가기 전마다, 몇 초.
   빌드 화면에 "묶음 확정 대기"가 오래 남으면 builder 로그와 빌드의 사유(`finalize: …`)를 본다. 전달은 확정된 빌드만.
@@ -300,7 +329,8 @@ docker/builder/deliver.sh    # 이미지 빌드·금지 파일 검사 → 받는
 ```
 
 - 정지는 builder 가 **지금 작업을 끝낼 때까지** 기다린다 (SIGTERM → 새 작업을 잡지 않고 지금 것만 끝냄, 최대 60분). 넘으면 강제 정지하고,
-  끊긴 빌드는 임대가 지나면 다시 대기열로 간다 (시도가 남았을 때 — `build_max_attempts`). 기다리는 동안 새 빌드 요청은 대기로 쌓였다가 새 builder 가 처리한다.
+  끊긴 빌드는 임대가 지나면 다시 대기열로 간다 (시도가 남았을 때 — `build_max_attempts`. 묶음을 등록하던 중에 끊겼으면 다시 하지 않고
+  실패 `lease_expired` — 다시 요청, #244). 기다리는 동안 새 빌드 요청은 대기로 쌓였다가 새 builder 가 처리한다.
   컨테이너의 `--stop-timeout 60`(`run.sh`)은 재부팅 같은 평소 정지용이라 그대로 둔다 (2026-11-13: 60초만 기다려 시작 코드 단계 빌드가 끊겼다).
 
 - 실패하면 `last-upgrade.json` 의 `message` (체크섬·불러오기·기동 실패·되돌림). 자세한 건 task-builder 로 `journalctl --user -u task-builder-upgrade`·`podman logs task-builder`.
@@ -397,7 +427,6 @@ docker/deploy_all.sh --api-only       # API 만 · --builder-only 는 builder �
 
 ```bash
 curl -s http://127.0.0.1:8001/healthz     # status ok, database ok, ontology_resolved = 고정 버전
-curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8001/ui/   # 200 — 임시 화면 (UI_ENABLED=false 면 404)
 # nginx 앞단이면: curl -s https://<서버 주소>/healthz  (인증 없이 ok)
 #                 curl -s -o /dev/null -w '%{http_code}' https://<서버 주소>/runs/x  → 401 (Basic 인증 동작)
 podman logs --tail 50 task-api            # 원문·키가 찍히지 않아야 함
@@ -419,11 +448,41 @@ TASK_API_IMAGE=task-api:<새 버전> docker/api/run.sh
 DB·`task_data` 볼륨은 그대로 남는다. 새 테이블은 앱이 기동할 때 만든다.
 2-7 이전 버전에서 올라올 때는 2-7 의 1)~4) 를 먼저 한다 (`run.sh` 가 볼륨 주인이 맞지 않으면 기동을 거부한다). 2-7 이후 버전에서 그 이전으로 내릴 때는 2-7 의 되돌리기.
 
+### 4-1. 기반 이미지 보안 패치 — nginx·PostgreSQL 마이너
+
+nginx 는 stable 줄 태그(`nginx:1.30-alpine`)를 따라가고, `task-db:1` 의 base `pgvector/pgvector:pg16` 은 PG 16 마이너를 따라간다.
+그래서 패치는 이미지를 다시 받아(DB 는 다시 빌드) 컨테이너만 바꾸면 된다 — 설정 파일·데이터 볼륨은 그대로.
+stable 줄이 끝나면(다음 짝수 판) `docker/nginx/run.sh`·`docker/build_release.sh` 기본값을 같이 올린다.
+실행 중인 run·빌드가 없을 때 한다 (`GET /runs`·`GET /builds` — 승인 대기는 DB 체크포인트라 남는다).
+
+```bash
+# nginx — 새 이미지로 지금 설정을 먼저 검사(지금 컨테이너와 같은 -v 들 + nginx -t), 그다음 교체 (443·8443 수 초 끊김)
+podman pull docker.io/library/nginx:1.30-alpine
+podman rm -f task-nginx
+TASK_NGINX_CERTS=/etc/task-spec/certs TASK_NGINX_AUTH=/etc/task-spec/htpasswd docker/nginx/run.sh
+
+# PostgreSQL 마이너 — 덤프 → 옛 이미지 태그 보존 → 다시 빌드 → 컨테이너 교체 → API 재시작
+#   (API 커넥션 풀은 연결 확인을 하지 않아 끊긴 연결이 남는다)
+podman exec task_db sh -c 'pg_dump -U "$POSTGRES_USER" -d task_db -Fc' > data/exports/task_db_<날짜>_pre-<새 버전>.dump
+podman tag task-db:1 task-db:1-pg<지금 버전>
+podman pull docker.io/pgvector/pgvector:pg16 && podman build -f docker/db/Dockerfile -t task-db:1 docker/db
+podman stop -t 60 task_db && podman rm task_db
+TASK_DB_PASSWORD=<기존 값> TASK_DB_SKIP_BUILD=1 docker/db/run.sh   # 볼륨이 이미 있어 비밀번호는 바뀌지 않는다
+podman restart task-api
+# 롤백: podman tag task-db:1-pg<옛 버전> task-db:1 후 교체 두 줄과 API 재시작
+```
+
+base 의 Debian 판(`postgres --version` 의 `pgdg12` = bookworm)이 바뀌면 glibc 정렬 규칙이 달라져 인덱스를 다시 만들어야 할 수 있다 — 바뀌면 이 절차로 하지 않는다.
+2026-11-24: nginx 1.27.5 → 1.30.8, PG 16.15 → 16.16 (pgvector 0.8.7 그대로).
+
 ## 5. 정해야 할 것 [미정]
 
 - 앱 인증 (지금은 nginx Basic 인증이 임시 대책 — 승인자 식별이 요청 본문의 reviewer 값뿐)
 - DB 백업 주기·보관 위치·기간 (덤프와 `task_data` 볼륨에 지원자 파생물이 있음 — 외부 반출 금지)
 - `DATA_DIR`(`task_data` 볼륨) 보관 기간·삭제 정책
+  - 채용담당자 사례 인터뷰(#262)만 정해졌다 [확정: 2026-11-19 사용자]: 이름 대응표 `data/interviews/<id>/mapping.json` 은 승인·폐기 때,
+    방치 30일(`INTERVIEW_MAPPING_TTL_DAYS`, 업무 저장 기준) 뒤 지우고, 화면 임시 저장 원문(DB `recruiter_interview.ui_drafts`)은 처음 쓴 때부터 하루(`INTERVIEW_DRAFT_TTL_HOURS`) 뒤 지운다.
+    API 안 주기 작업(`INTERVIEW_SWEEP_MINUTES`)이 정리한다 — API 를 오래 내려 두면 그동안 정리되지 않는다.
 
 ## 문제 해결
 

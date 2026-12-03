@@ -14,10 +14,10 @@ from task_spec.llm import Completion, LLMClient
 from task_spec.nodes.starter.build import build_and_repair
 from task_spec.prompting import PromptRegistry
 from task_spec.schemas import GeneratedFile, HiddenPlan, TargetRun, VerifyReport
-from task_spec.starter.repair import DESIGN, assign
+from task_spec.starter.repair import DESIGN, NAIVE_FIRST, RepairPlan, assign
 from task_spec.starter.static_check import Overlay
-from tests.starter.test_generate import D1, D2, SERVICE, STARTER, _files, _inputs
-from tests.starter.test_static_check import CASES, HC1, PKG
+from tests.starter.test_generate import D1, D2, SERVICE, STARTER, _files, _inputs, _task
+from tests.starter.test_static_check import CASES, HC1, PKG, PLAN
 
 PROMPTS = PromptRegistry(__import__("pathlib").Path(__file__).resolve().parents[2] / "prompts")
 
@@ -152,6 +152,62 @@ def test_starter_problems_come_first() -> None:
     plan = _assign(report)
     assert _keys(plan) == ["gen_starter"] and plan.actions[0].gate == "②"
     assert "OrderControllerTest: Status expected:<400> but was:<200>" in plan.actions[0].note
+
+
+def test_failing_starter_test_gets_the_real_seed_values() -> None:
+    """prod-b4: 시작 코드의 기존 기능 테스트가 findByUsername("user1") 로 떨어졌는데(시드의 username 은 'username-<id>') 수리 요청에
+    실제 값이 없어 다시 만들어도 같은 테스트를 썼다 — 실제로 떨어진 테스트 파일의 조회 값만 실제 값 예와 함께 붙인다.
+    통과한 '없음 확인' 테스트(운영 b5 의 findBySessionId("nonexistent-…") 꼴)는 짚지 않는다."""
+    from tests.starter.test_seed_rows import _b4_contract
+
+    base = "src/test/java/com/example/service/"
+    starter = Overlay(
+        kind="starter",
+        files=(
+            GeneratedFile(
+                path=base + "SeedRepositoryTest.java",
+                content='Optional<Member> m = memberRepository.findByUsername("user1");',
+            ),
+            GeneratedFile(
+                path=base + "ExistingApiTest.java",
+                content='assertThat(memberRepository.findByUsername("nonexistent-user")).isEmpty();',
+            ),
+        ),
+    )
+    report = VerifyReport(
+        runs=[
+            TargetRun.model_validate(
+                {
+                    "target": "starter",
+                    "kind": "starter",
+                    "tests": [
+                        _t(
+                            "existing",
+                            "SeedRepositoryTest",
+                            "ASSERT",
+                            msg="Expecting Optional to contain a value",
+                        ),
+                        _t("existing", "ExistingApiTest", "PASS"),
+                    ],
+                }
+            ),
+            _run("d1", "ref_accepted", *GOOD_ACC),
+        ]
+    )
+    overlays = {**OVERLAYS, "starter": starter}
+    plan = assign(report, PLAN2, overlays, MISSED, {}, contract=_b4_contract())
+    assert _keys(plan) == ["gen_starter"] and plan.actions[0].gate == "②"
+    note = plan.actions[0].note
+    assert (
+        "SeedRepositoryTest.java: findByUsername(\"user1\") — 시드의 username 실제 값 예: 'username-1'"
+        in note
+    )
+    assert "nonexistent-user" not in note
+    # 계약이 없으면(예전 호출) 안내 없이 그대로
+    assert (
+        "시드에 없는 값으로 조회한 곳"
+        not in assign(report, PLAN2, overlays, MISSED, {}).actions[0].note
+    )
 
 
 def test_compile_errors_go_to_the_file_owner() -> None:
@@ -314,6 +370,22 @@ def test_naive_regenerated_for_another_failure_keeps_its_structure() -> None:
     assert a.gate == "⑤" and "지적된 실패만 고친다" in a.note and a.pool.suffix == ""
 
 
+def test_starter_that_already_passes_new_public_tests_is_told_to_fix_its_existing_tests_too() -> (
+    None
+):
+    """#337 팩트체크 (알파 fix337-1): 시작 코드가 새 API(로그인)까지 구현하고 그 동작을 확인하는 기존 기능 테스트를 썼다. ②' 수리가
+    새 동작을 자리 표시로 바꾸게 했는데 지시에 기존 테스트 얘기가 없어 — 수리는 고친 파일만 덮어써 — 옛 기존 테스트가 남아 깨졌고
+    시작 코드 예산을 다 썼다. 숨은 케이스 쪽 ②' 지시처럼 기존 기능 테스트도 그 동작만 확인하게 고치라고 한다."""
+    from task_spec.starter.repair import _starter_public
+
+    starter = _run(
+        "starter", "starter", _t("public", "Pt1LoginTest"), _t("public", "Pt2WorkOrdersTest")
+    )
+    acts, _ = _starter_public(starter, {})
+    [a] = acts
+    assert a.gate == "②'" and "기존 기능 테스트" in a.note and "함께 낸다" in a.note
+
+
 def test_starter_that_already_passes_a_hidden_case_is_regenerated() -> None:
     """2026-11-07 알파 테스트: 시작 코드가 새 기능까지 구현해 시작 코드 그대로 숨은 케이스를 통과 — 2회차는 모두, 4회차(배송 감사)는 hc1 만."""
     refs = (_run("naive-all", "ref_naive", *GOOD_NAIVE), _run("d1", "ref_accepted", *GOOD_ACC))
@@ -340,7 +412,7 @@ def test_starter_that_already_passes_a_hidden_case_is_regenerated() -> None:
     assert _keys(plan) == ["gen_starter"] and "숨은 케이스 hc1 통과" in plan.actions[0].reason
     # 이미 다시 만든 시작 코드가 또 통과하면 막지 않고 표시만 — 나머지 게이트는 그대로 본다
     again = _assign(_report(partly, *refs), gen_starter=1)
-    assert again.passed and any("다시 만든 뒤에도" in f and "hc1" in f for f in again.flags)
+    assert again.passed and any("다시 생성한 뒤에도" in f and "hc1" in f for f in again.flags)
     # 숨은 테스트가 컴파일되지 않으면 여기서 보지 않는다 (참조 구현 쪽에서 배정)
     broken = _run("starter+hidden", "starter_hidden", setup="compile_error")
     assert _assign(_report(broken, *refs)).passed
@@ -357,25 +429,6 @@ def test_compile_repair_asks_to_fix_the_same_kind_in_every_file() -> None:
     plan = _assign(_report(naive, _run("d1", "ref_accepted", *GOOD_ACC)))
     hidden = next(a for a in plan.actions if a.generator == "gen_hidden")
     assert hidden.compile and "모든 파일" in hidden.note and "IOException" in hidden.note
-
-
-def test_gate3_prime_kept_requirement_must_pass() -> None:
-    plan2 = PLAN2.model_copy(
-        update={"cases": [PLAN2.cases[0], PLAN2.cases[1].model_copy(update={"trap_id": "t2"})]}
-    )
-    miss_t1 = _run(
-        "naive-miss-t1",
-        "ref_naive",
-        GOOD_NAIVE[0],
-        _t("hidden", "hc2", "ASSERT", "record_missing", "x"),
-    )
-    plan = assign(
-        _report(miss_t1, _run("d1", "ref_accepted", *GOOD_ACC)),
-        plan2,
-        OVERLAYS,
-        {"naive-miss-t1": {"t1"}},
-    )
-    assert _keys(plan) == ["gen_hidden"] and plan.actions[0].gate == "③'"
 
 
 def test_regenerated_design_alone_stuck_in_a_hidden_case_suspects_the_test_once() -> None:
@@ -430,7 +483,7 @@ def test_gate4_accepted_designs() -> None:
     assert _keys(_assign(_report(naive, d1))) == ["gen_accepted:d1"]
     # 다시 만든 뒤에도 실패: 흔한 구현이 그 케이스를 의도한 사유로 잡으면 테스트는 제 몫 → 설계를 못 따름 (사람 확인, 2026-11-07 루프)
     plan = _assign(_report(naive, d1), gen_accepted__d1=1)
-    assert not plan.actions and any("설계를 못 따름" in u for u in plan.unresolved)
+    assert not plan.actions and any("설계를 준수하지 못함" in u for u in plan.unresolved)
     # 그런 근거가 없으면(흔한 구현 결과 없음) 허용 구현이 하나뿐일 때만 숨은 테스트를 의심
     assert _keys(_assign(_report(d1), gen_accepted__d1=1)) == ["gen_hidden"]
     plan = _assign(_report(d1), gen_accepted__d1=1, gen_hidden=1)
@@ -444,7 +497,7 @@ def test_gate4_accepted_designs() -> None:
     # 그 한 번을 썼으면 → 사람 확인 (설계를 못 따름 — 흔한 구현을 의도한 사유로 잡으므로)
     counts = {"gen_accepted:d1": 1, f"gen_hidden{DESIGN.suffix}": 1}
     plan = assign(_report(naive, d1, d2_ok), PLAN2, OVERLAYS, MISSED, counts)
-    assert not plan.actions and any("설계를 못 따름" in u for u in plan.unresolved)
+    assert not plan.actions and any("설계를 준수하지 못함" in u for u in plan.unresolved)
     # 일반 숨은 테스트 예산(③ 등)을 이미 써도 이 의심은 따로 센다
     plan = _assign(_report(naive, d1, d2_ok), gen_accepted__d1=1, gen_hidden=1)
     assert _keys(plan) == ["gen_hidden"]
@@ -624,7 +677,7 @@ async def test_single_accepted_design_regenerated_then_human() -> None:
     out = await _build(ScriptedVerifier(_one_case(NAIVE_OK, D1_FAIL)), llm)
     assert out.status == "failed" and out.rounds == 1
     assert [(r.target, r.result) for r in out.repairs] == [("gen_accepted", "regenerated")]
-    assert any("설계를 못 따름" in f for f in out.review_flags)
+    assert any("설계를 준수하지 못함" in f for f in out.review_flags)
     assert backend.calls.count("gen_accepted") == 2 and backend.calls.count("gen_hidden") == 1
     assert len(out.snapshots) == 2 and out.snapshots[0]["d1"] is not out.snapshots[1]["d1"]
 
@@ -634,7 +687,7 @@ async def test_budget_exhausted_fails_with_flag() -> None:
     llm, _ = _llm()
     out = await _build(ScriptedVerifier(_one_case(wrong, D1_OK)), llm)
     assert out.status == "failed"
-    assert any("재생성 예산을 다 씀 — gen_hidden" in f for f in out.review_flags)
+    assert any("재생성 예산을 소진함 — gen_hidden" in f for f in out.review_flags)
     assert [(r.target, r.result) for r in out.repairs] == [
         ("gen_hidden", "regenerated"),
         ("gen_hidden", "skipped"),
@@ -648,6 +701,7 @@ async def test_generation_failure_stops_before_verify() -> None:
     out = await _build(verifier, llm)
     assert out.status == "failed" and not verifier.seen
     assert any("gen_starter 생성 실패" in f for f in out.review_flags)
+    assert out.failed_steps == ["gen_starter"] and not out.reports  # 검증 전 멈춤 사유 (#337 6절)
 
 
 async def test_two_designs_and_static_cross_check() -> None:
@@ -702,6 +756,61 @@ def test_all_refs_breaking_the_same_test_the_same_way_is_contract_ambiguity() ->
     assert not plan.actions  # 숫자만 다르면 같은 오류 — 다시 만들지 않는다
     assert len(plan.unresolved) == 1 and "계약 모호 의심" in plan.unresolved[0]
     assert "OrderControllerTest" in plan.unresolved[0] and "beforeStatus" in plan.unresolved[0]
+
+
+def test_ambiguity_on_a_test_the_starter_wrote_remakes_the_starter_first() -> None:
+    """2026-11-24 #256 재료 C 알파 2회: 시작 코드 테스트가 '옵션을 주면 종료 코드 1' 을 단언해 참조 구현 셋이 같은 오류로 깼는데
+    계약 모호로 바로 끝났다 — 깨진 테스트가 모두 시작 코드가 쓴 것이면 먼저 시작 코드를 한 번 다시 [확정: 2026-11-24 사용자]."""
+    test_class = GeneratedFile(
+        path="src/test/java/com/example/service/order/OrderControllerTest.java", content="x"
+    )
+    wrote = {
+        **OVERLAYS,
+        "starter": Overlay(kind="starter", files=(*OVERLAYS["starter"].files, test_class)),
+    }
+    report = _report(
+        _breaks("naive-all", "ref_naive", NOT_NULL),
+        _breaks("d1", "ref_accepted", NOT_NULL.replace("999", "1000")),
+    )
+    first = assign(report, PLAN2, wrote, MISSED, {})
+    assert [(a.key, a.gate) for a in first.actions] == [("gen_starter", "②")]
+    assert not first.unresolved
+    note = first.actions[0].note
+    assert "OrderControllerTest" in note and "beforeStatus" in note
+    assert (
+        "지우거나 약하게 바꾸지 않는다" in note
+    )  # 계약이 정한 동작을 확인하는 테스트(11-07 '없음')는 그대로
+    # 다시 만든 뒤에도 같으면(시작 코드 예산 소진) 예전처럼 계약 모호 — 다시 만들지 않는다
+    again = assign(report, PLAN2, wrote, MISSED, {"gen_starter": 1})
+    assert not again.actions and len(again.unresolved) == 1
+    assert "계약 모호 의심" in again.unresolved[0]
+    # 템플릿 테스트가 섞이면 시작 코드로 못 고친다 — 바로 계약 모호 (OVERLAYS 의 시작 코드는 그 테스트를 쓰지 않음)
+    assert not _assign(report).actions
+
+    # Python(테스트 이름 = 파일 경로) · React(파일 이름)도 같은 판정
+    def same_break(name: str, files: tuple[str, ...]) -> list[str]:
+        def run(target: str, kind: str, result: str) -> TargetRun:
+            good = GOOD_NAIVE if kind == "ref_naive" else GOOD_ACC if kind == "ref_accepted" else ()
+            existing = _t("existing", name, result, msg="AssertionError: assert 0 == 1")
+            return TargetRun.model_validate(
+                {"target": target, "kind": kind, "tests": [existing, *good]}
+            )
+
+        rep = VerifyReport(
+            runs=[
+                run("starter", "starter", "PASS"),
+                run("naive-all", "ref_naive", "ASSERT"),
+                run("d1", "ref_accepted", "ASSERT"),
+            ]
+        )
+        starter = Overlay(
+            kind="starter", files=tuple(GeneratedFile(path=p, content="x") for p in files)
+        )
+        return _keys(assign(rep, PLAN2, {**OVERLAYS, "starter": starter}, MISSED, {}))
+
+    assert same_break("tests/test_cli.py", ("tests/test_cli.py",)) == ["gen_starter"]
+    assert same_break("App.test.tsx", ("src/App.test.tsx",)) == ["gen_starter"]
+    assert same_break("tests/test_cli.py", ("tests/test_reader.py",)) == []  # 템플릿의 test_cli.py
 
 
 def test_different_errors_or_one_ref_are_regenerated_as_before() -> None:
@@ -825,7 +934,7 @@ async def test_compile_errors_get_two_repairs() -> None:
     llm, _ = _llm()
     out = await _build(ScriptedVerifier(_compile_broken()), llm)
     assert out.status == "failed" and any(
-        "재생성 예산을 다 씀 — gen_hidden" in f for f in out.review_flags
+        "재생성 예산을 소진함 — gen_hidden" in f for f in out.review_flags
     )
 
 
@@ -900,7 +1009,7 @@ def test_hidden_case_passed_by_a_starter_without_the_feature_regenerates_the_hid
     # 숨은 테스트를 이미 다시 만들었으면 막지 않고 표시만
     again = assign(report, PLAN2, OVERLAYS, MISSED, {"gen_hidden": 1})
     assert not any(a.generator == "gen_hidden" and a.gate == "②'" for a in again.actions)
-    assert any("숨은 테스트를 다시 만든 뒤에도" in f for f in again.flags)
+    assert any("숨은 테스트를 다시 생성한 뒤에도" in f for f in again.flags)
 
 
 def test_python_job_crash_blames_that_implementation_not_the_public_test() -> None:
@@ -925,26 +1034,27 @@ def test_python_job_crash_blames_that_implementation_not_the_public_test() -> No
         run("naive-all", "ref_naive", "ASSERT", "assert 3000 == 5000"),
     ]
     terms = RepairTerms(impl_crash=r"\b[A-Z][A-Za-z]*(?: [A-Z][a-z]+)? ?(?:Error|Exception):")
-    acts, trusted = _public_refs(runs, {}, "", terms)
+    acts, trusted, _ = _public_refs(runs, {}, "", terms)
     assert [(a.generator, a.label) for a in acts] == [("gen_accepted", "d1")]
     assert "실행 오류" in acts[0].reason and trusted == set()
     assert (
         acts[0].budget_key == "gen_accepted:d1#crash"
     )  # 일반 재생성 예산과 따로 센다 (알파 6회차)
     # 패턴이 없는 스택(Java·Node)은 그대로 — 모든 구현 실패는 테스트 의심
-    acts, _ = _public_refs(runs, {}, "", RepairTerms())
+    acts, _, _ = _public_refs(runs, {}, "", RepairTerms())
     assert [a.generator for a in acts] == ["gen_public"]
     # 이미 다시 만든 구현이 또 실행 오류 — 구현 탓을 반복하지 않고 기존 규칙(테스트 의심)으로 (알파 5회차)
-    acts, _ = _public_refs(runs, {"gen_accepted:d1": 1}, "", terms)  # 일반 예산을 쓴 것은 상관없음
+    # 일반 예산을 쓴 것은 상관없음
+    acts, _, _ = _public_refs(runs, {"gen_accepted:d1": 1}, "", terms)
     assert [(a.generator, a.label) for a in acts] == [("gen_accepted", "d1")]
-    acts, _ = _public_refs(runs, {"gen_accepted:d1#crash": 1}, "", terms)
+    acts, _, _ = _public_refs(runs, {"gen_accepted:d1#crash": 1}, "", terms)
     assert [a.generator for a in acts] == ["gen_public"]
     # 모든 구현이 같은 실행 오류 — 공유 원인(입력·계약)일 수 있어 기존 규칙대로
     same = [
         run("d1", "ref_accepted", "ASSERT", crash),
         run("naive-all", "ref_naive", "ASSERT", crash),
     ]
-    acts, _ = _public_refs(same, {}, "", terms)
+    acts, _, _ = _public_refs(same, {}, "", terms)
     assert [a.generator for a in acts] == ["gen_public"]
 
 
@@ -1003,6 +1113,57 @@ def test_grading_environment_error_in_every_implementation_is_escalated_not_rege
     assert not any(u.startswith("채점 환경") for u in plan.unresolved)
 
 
+def test_data_grading_environment_errors_stop_instead_of_rewriting_tests() -> None:
+    """#256 (2026-11-18 데이터 알파 woori001): 공개 테스트가 crontab 등록을 확인해 구현 4개가 모두 `FileNotFoundError: … 'crontab'` 였는데
+    '테스트 의심'으로 공개 테스트를 다시 만들고 예산을 썼다 — 데이터 매니페스트 grading_env 로 '채점 환경 확인 필요'에서 멈춘다."""
+    from task_spec.starter.templates import load_template
+
+    terms = load_template("data/python-duckdb").manifest.repair_terms
+    starter = TargetRun.model_validate(
+        {"target": "starter", "kind": "starter", "setup": "ok", "tests": []}
+    )
+
+    def every(message: str) -> VerifyReport:
+        def run(target: str, kind: str) -> TargetRun:
+            return TargetRun.model_validate(
+                {
+                    "target": target,
+                    "kind": kind,
+                    "setup": "ok",
+                    "tests": [
+                        {"group": "public", "name": "pt3", "result": "ASSERT", "message": message}
+                    ],
+                }
+            )
+
+        return VerifyReport(
+            runs=[starter, run("naive-all", "ref_naive"), run("d1", "ref_accepted")]
+        )
+
+    crontab = (
+        "AssertionError: FileNotFoundError: [Errno 2] No such file or directory: 'crontab' "
+        "assert False + where False = JobResult(code=1).ok"
+    )
+    for message in (
+        crontab,
+        "/bin/sh: 1: crontab: not found",
+        "Temporary failure in name resolution",
+    ):
+        plan = assign(every(message), PLAN2, OVERLAYS, MISSED, {}, (), terms)
+        assert plan.actions == [] and len(plan.unresolved) == 1, message
+        assert (
+            plan.unresolved[0].startswith("채점 환경 확인 필요")
+            and "public pt3" in plan.unresolved[0]
+        )
+    # 데이터 파일(확장자)·작업 폴더 경로(절대 경로)가 없는 것은 채점 환경이 아니다 — 기존 규칙대로 다시 만든다
+    for message in (
+        "FileNotFoundError: [Errno 2] No such file or directory: 'payments.csv'",
+        "FileNotFoundError: [Errno 2] No such file or directory: '/tmp/ws/out/2024-03-14'",
+    ):
+        plan = assign(every(message), PLAN2, OVERLAYS, MISSED, {}, (), terms)
+        assert not any(u.startswith("채점 환경") for u in plan.unresolved), message
+
+
 def test_case_that_still_misses_the_naive_after_a_rewrite_is_flagged_not_failed() -> None:
     """2026-11-10 gen-item2: hc2 가 의도한 사유로 함정을 잡는데 hc1 만 다시 만든 뒤에도 흔한 구현이 통과 — 예산을 다 써 failed 였다.
     허용 구현은 모두 통과했으니 막지 않고 '변별하지 못하는 케이스'로 채점에서 뺀다 (2026-11-11 사용자 — 예전엔 표시만)."""
@@ -1016,7 +1177,7 @@ def test_case_that_still_misses_the_naive_after_a_rewrite_is_flagged_not_failed(
     assert _keys(_assign(report)) == ["gen_hidden"]  # 처음엔 숨은 테스트를 다시
     again = _assign(report, gen_hidden=1)
     assert again.passed and not again.actions
-    assert any("hc1" in f and "hc2" in f and "채점에서 뺐다" in f for f in again.flags)
+    assert any("hc1" in f and "hc2" in f and "채점에서 제외했다" in f for f in again.flags)
     assert again.weak == [
         "hc1"
     ]  # 채점에서 뺀다 [확정: 2026-11-11 사용자] — hc2 가 함정을 잡으니 숨은 요구는 남는다
@@ -1071,6 +1232,32 @@ def test_gate5_rebuilt_accepted_alone_failing_public_suspects_the_test_once() ->
     assert [a.key for a in spent.actions] == [
         "gen_accepted:d2"
     ]  # 한 번 의심했으면 원래대로 (예산이 막는다)
+
+
+def test_gate5_rebuilt_accepted_failing_public_and_hidden_keeps_the_test() -> None:
+    """2026-11-25 재시도 중복 알파: d2 가 @Transactional 메서드를 같은 클래스 안에서 불러 잔액이 저장되지 않아, 다시 만든 뒤에도 공개 pt1
+    ('충전 후 잔액 일치')과 숨은 hc1·hc2 를 함께 틀렸다. 테스트 의심 갈래가 맞던 pt1 을 다시 만들어 잔액 확인을 잃었다 — 두 묶음을 함께
+    틀리면 테스트를 바꾸지 않고 사람에게."""
+    pub = _t("public", "pt1", "ASSERT", None, "expected: 15000 but was: 10000")
+    report = _report(
+        _run("naive-all", "ref_naive", *GOOD_NAIVE, _t("public", "pt1")),
+        _run("d1", "ref_accepted", *GOOD_ACC, _t("public", "pt1")),
+        _run(
+            "d2",
+            "ref_accepted",
+            _t("hidden", "hc1", "ASSERT", "pool_acquire_timeout", "기대와 다른 응답 수 32"),
+            _t("hidden", "hc2"),
+            pub,
+        ),
+    )
+    first = assign(report, PLAN2, OVERLAYS, MISSED, {})
+    assert [a.key for a in first.actions] == ["gen_accepted:d2"]  # 처음엔 그 구현 (전과 같음)
+    again = assign(report, PLAN2, OVERLAYS, MISSED, {"gen_accepted:d2": 1})
+    assert not any(a.generator == "gen_public" for a in again.actions)
+    assert again.unresolved == [
+        "허용 설계 d2 를 다시 만든 뒤에도 공개 테스트 pt1 와 숨은 케이스 hc1 를 함께 틀림 — 따로 만든 두 테스트 묶음이 함께 "
+        "틀렸기보다 구현이 틀렸을 가능성이 커 테스트를 바꾸지 않음 (사람 확인)"
+    ]
 
 
 def test_harness_diagnosed_test_defect_goes_straight_to_the_test() -> None:
@@ -1138,7 +1325,6 @@ def test_budget_pools_are_one_table_with_the_old_limits() -> None:
     from task_spec.starter.repair import (
         COMPILE,
         GENERAL,
-        NAIVE_FIRST,
         POOLS,
         budget_key,
         exhausted,
@@ -1156,12 +1342,15 @@ def test_budget_pools_are_one_table_with_the_old_limits() -> None:
 
 
 def test_merged_gates_are_split_before_comparing() -> None:
-    """#183: KEEP_GATES 가 글자 집합이라 우연히 맞던 비교 — 합친 수리의 이어 붙은 게이트("③③'")는 나눠 비교한다."""
+    """#183: KEEP_GATES 가 글자 집합이라 우연히 맞던 비교 — 합친 수리의 이어 붙은 게이트("③④")는 나눠 비교한다.
+    ' 가 붙은 게이트(②')는 글자로 쪼개지 않고 하나로 본다."""
     from task_spec.nodes.starter.build import KEEP_GATES
     from task_spec.starter.repair import gates_of
 
-    assert gates_of("③③'") == ["③", "③'"] and set(gates_of("③③'")) <= KEEP_GATES
+    assert gates_of("③④") == ["③", "④"] and gates_of("②'③") == ["②'", "③"]
+    assert set(gates_of("③")) <= KEEP_GATES
     assert not set(gates_of("③④")) <= KEEP_GATES and not set(gates_of("setup")) <= KEEP_GATES
+    assert not set(gates_of("②'③")) <= KEEP_GATES
 
 
 def test_regenerated_design_that_regressed_is_rebuilt_not_the_test() -> None:
@@ -1346,4 +1535,474 @@ def test_a_new_api_public_test_passing_on_the_starter_remakes_the_starter() -> N
     acts, flags = _starter_public(run, {}, set())  # 이미 있는 API 의 테스트 — 표시만
     assert not acts and any("시작 코드에서 통과하는 공개 테스트" in f for f in flags)
     acts, flags = _starter_public(run, {"gen_starter": 1}, {"pt1"})  # 예산을 다 썼으면 표시
-    assert not acts and any("다시 만든 시작 코드에서도 새 API" in f for f in flags)
+    assert not acts and any("다시 생성한 시작 코드에서도 새 API" in f for f in flags)
+
+
+# ── ③ 숨은 요구 1개 출력 고정 (#242) ──────────────────────────
+# 판정을 숨은 요구별로 바꿔도 숨은 요구가 1개(지금 운영)면 배정·표시·수리 요청 문구(LLM 입력)가 글자 그대로여야 한다.
+# 기대값은 고치기 전 코드(162a142)의 출력 그대로다 — ③ 의 갈래마다 하나씩.
+MISSING = _t("hidden", "hc2", "ASSERT", "record_missing", "실패 기록 없음")
+UNREASONED = _t("hidden", "hc2", "ASSERT", None, "expected 2 to be greater than or equal to 3") | {
+    "at": "src/__grading__/cases/hc2.test.tsx:66"
+}
+FAMILY = ("pool_acquire_timeout", "rollback_left_success", "record_missing")
+SPENT_NAIVE = {"gen_naive:naive-all#naive-first": 1}
+MARKED = {
+    "overlays": {
+        **OVERLAYS,
+        "naive-all": Overlay(
+            kind="ref_naive",
+            label="naive-all",
+            files=(GeneratedFile(path="src/pages/Search.tsx", content="let cancelled = false;"),),
+        ),
+    },
+    "fix_markers": [r"\blet\s+cancelled\s*="],
+}
+# 이름 → (흔한 구현의 숨은 케이스 결과, 예산, assign 추가 인자)
+ONE_NEED: dict[str, tuple[Sequence[dict[str, Any]], dict[str, int], dict[str, Any]]] = {
+    "naive_first": ((_t("hidden", "hc1"), MISSING), {}, {}),
+    "naive_first_spent": ((_t("hidden", "hc1"), MISSING), SPENT_NAIVE, {}),
+    "shown_elsewhere": ((_t("hidden", "hc1"), GOOD_NAIVE[1]), {}, {}),
+    "weak": ((_t("hidden", "hc1"), GOOD_NAIVE[1]), {"gen_hidden": 1}, {}),
+    "all_pass_spent": (GOOD_ACC, {**SPENT_NAIVE, "gen_hidden": 1}, {}),
+    "fix_markers": (GOOD_ACC, {}, MARKED),
+    "material": (GOOD_ACC, SPENT_NAIVE, MARKED),
+    "other_reason": ((GOOD_NAIVE[0], MISSING), {}, {}),
+    "unreasoned": ((GOOD_NAIVE[0], UNREASONED), {}, {"feature_reasons": FAMILY[1:]}),
+    "substituted": (
+        (
+            _t("hidden", "hc1", "ASSERT", "record_missing", "x"),
+            _t("hidden", "hc2", "ASSERT", "pool_acquire_timeout", "y"),
+        ),
+        {},
+        {"feature_reasons": FAMILY},
+    ),
+    "weak_and_substituted": (
+        (_t("hidden", "hc1"), MISSING),
+        {"gen_hidden": 1},
+        {"feature_reasons": FAMILY},
+    ),
+}
+
+
+def _one_need(name: str) -> dict[str, Any]:
+    """그 시나리오의 assign 출력 전부 — 수리(생성기·라벨·게이트·사유·수정 요청·예산 풀·겨냥한 케이스)·막는 표시·표시·뺄 케이스."""
+    tests, counts, kw = ONE_NEED[name]
+    kw = dict(kw)
+    overlays = kw.pop("overlays", OVERLAYS)
+    report = _report(_run("naive-all", "ref_naive", *tests), _run("d1", "ref_accepted", *GOOD_ACC))
+    plan = assign(report, PLAN2, overlays, MISSED, counts, **kw)
+    return {
+        "actions": [
+            (a.generator, a.label, a.gate, a.reason, a.note, a.pool.suffix, a.cases)
+            for a in plan.actions
+        ],
+        "unresolved": plan.unresolved,
+        "flags": plan.flags,
+        "weak": plan.weak,
+    }
+
+
+ONE_NEED_PINNED: dict[str, dict[str, Any]] = {
+    "naive_first": {
+        "actions": [
+            (
+                "gen_naive",
+                "naive-all",
+                "③",
+                "흔한 구현이 hc1 통과 — 흔한 구현을 먼저 다시 (naive-all)",
+                "이 흔한 구현은 숨은 요구 t1 를 어기는 구현이어야 하는데 숨은 케이스 hc1 를 통과했다 — 입력의 흔한 구현 설명을 "
+                "구조 그대로 따르지 않았다. 설명이 말하는 그 구조를 그대로 쓰고, 설명에 없는 장치를 더하거나 더 안전한 방식으로 "
+                "바꾸지 않는다.",
+                "#naive-first",
+                (),
+            )
+        ],
+        "unresolved": [],
+        "flags": [],
+        "weak": [],
+    },
+    "naive_first_spent": {
+        "actions": [
+            (
+                "gen_hidden",
+                "",
+                "③",
+                "흔한 구현이 hc1 통과 (naive-all); hc2 사유 record_missing ≠ 의도 "
+                "rollback_left_success (naive-all)",
+                "흔한 구현(naive-all)이 숨은 케이스 hc1 를 통과했다. 통과 조건(모두 정상 응답)은 그대로 두고 "
+                "올바른 구현이 통과하는 단언을 유지한다 — 숨은 요구 t1 를 어기는 구현이 어기게 되는 관찰 결과(기대와 "
+                "다른 응답·시간 초과가 없어야 함, 요청마다 결과와 맞는 기록 등)를 그 조건대로 확인하고, 그 단언에 의도한 "
+                "사유(pool_acquire_timeout)를 붙인다. 실패나 시간 초과가 **일어나야 한다**고 단언하지 "
+                "않는다 — 그러면 올바른 구현이 떨어진다.\n"
+                "숨은 케이스 hc2 가 흔한 구현에서 의도한 사유(rollback_left_success) 대신 "
+                "record_missing 로 실패했다: 실패 기록 없음 — 의도한 실패를 가장 먼저 확인하는 단언 순서로, "
+                "사유는 Reasons.as 로 붙인다.",
+                "",
+                (),
+            )
+        ],
+        "unresolved": [],
+        "flags": [],
+        "weak": [],
+    },
+    "shown_elsewhere": {
+        "actions": [
+            (
+                "gen_hidden",
+                "",
+                "③",
+                "흔한 구현이 hc1 통과 (naive-all)",
+                "흔한 구현(naive-all)이 숨은 케이스 hc1 를 통과했다. 통과 조건(모두 정상 응답)은 그대로 두고 "
+                "올바른 구현이 통과하는 단언을 유지한다 — 숨은 요구 t1 를 어기는 구현이 어기게 되는 관찰 결과(기대와 다른 "
+                "응답·시간 초과가 없어야 함, 요청마다 결과와 맞는 기록 등)를 그 조건대로 확인하고, 그 단언에 의도한 "
+                "사유(pool_acquire_timeout)를 붙인다. 실패나 시간 초과가 **일어나야 한다**고 단언하지 않는다 "
+                "— 그러면 올바른 구현이 떨어진다.",
+                "",
+                (),
+            )
+        ],
+        "unresolved": [],
+        "flags": [],
+        "weak": [],
+    },
+    "weak": {
+        "actions": [],
+        "unresolved": [],
+        "flags": [
+            "숨은 케이스 hc1 는 숨은 테스트를 다시 생성한 뒤에도 흔한 구현(naive-all)이 통과 — 같은 숨은 요구 t1 는 hc2 가 의도한 "
+            "사유로 검출한다. hc1 는 흔한 구현과 올바른 구현을 구별하지 않아 채점에서 제외했다 (무엇을 확인했나: 모두 정상 응답)"
+        ],
+        "weak": ["hc1"],
+    },
+    "all_pass_spent": {
+        "actions": [
+            (
+                "gen_hidden",
+                "",
+                "③",
+                "흔한 구현이 hc1 통과 (naive-all); 흔한 구현이 hc2 통과 (naive-all)",
+                "흔한 구현(naive-all)이 숨은 케이스 hc1 를 통과했다. 통과 조건(모두 정상 응답)은 그대로 두고 올바른 "
+                "구현이 통과하는 단언을 유지한다 — 숨은 요구 t1 를 어기는 구현이 어기게 되는 관찰 결과(기대와 다른 응답·시간 "
+                "초과가 없어야 함, 요청마다 결과와 맞는 기록 등)를 그 조건대로 확인하고, 그 단언에 의도한 "
+                "사유(pool_acquire_timeout)를 붙인다. 실패나 시간 초과가 **일어나야 한다**고 단언하지 않는다 "
+                "— 그러면 올바른 구현이 떨어진다.\n"
+                "흔한 구현(naive-all)이 숨은 케이스 hc2 를 통과했다. 통과 조건(실패 기록만 남음)은 그대로 두고 "
+                "올바른 구현이 통과하는 단언을 유지한다 — 숨은 요구 t1 를 어기는 구현이 어기게 되는 관찰 결과(기대와 다른 "
+                "응답·시간 초과가 없어야 함, 요청마다 결과와 맞는 기록 등)를 그 조건대로 확인하고, 그 단언에 의도한 "
+                "사유(rollback_left_success)를 붙인다. 실패나 시간 초과가 **일어나야 한다**고 단언하지 않는다 "
+                "— 그러면 올바른 구현이 떨어진다.",
+                "",
+                (),
+            )
+        ],
+        "unresolved": [],
+        "flags": [],
+        "weak": [],
+    },
+    "fix_markers": {
+        "actions": [
+            (
+                "gen_naive",
+                "naive-all",
+                "③",
+                "흔한 구현이 hc1, hc2 통과 — 정답 장치(let cancelled =)를 사용함 (naive-all)",
+                "이 흔한 구현은 숨은 요구를 어기는 구현이어야 하는데 허용 설계의 장치(let cancelled =)를 썼다 — 그 "
+                "장치를 빼고 입력의 흔한 구현 설명대로만 쓴다 (설명에 없는 장치를 더하지 않는다).",
+                "#naive-first",
+                (),
+            )
+        ],
+        "unresolved": [],
+        "flags": [],
+        "weak": [],
+    },
+    "material": {
+        "actions": [],
+        "unresolved": [
+            "재료 판정: 구별 불가(무력화) — 흔한 구현(naive-all)이 다시 생성한 뒤에도 허용 설계의 장치(let cancelled =)를 사용해 숨은 "
+            "케이스 hc1, hc2 를 통과 — AI 흔한 구현이 기본으로 정답을 사용하므로 이 함정은 AI 첫 답을 구별하지 못할 수 "
+            "있다. 재료의 숨은 요구·흔한 구현 설명 확인 (사람)"
+        ],
+        "flags": [],
+        "weak": [],
+    },
+    "other_reason": {
+        "actions": [
+            (
+                "gen_hidden",
+                "",
+                "③",
+                "hc2 사유 record_missing ≠ 의도 rollback_left_success (naive-all)",
+                "숨은 케이스 hc2 가 흔한 구현에서 의도한 사유(rollback_left_success) 대신 "
+                "record_missing 로 실패했다: 실패 기록 없음 — 의도한 실패를 가장 먼저 확인하는 단언 순서로, 사유는 "
+                "Reasons.as 로 붙인다.",
+                "",
+                (),
+            )
+        ],
+        "unresolved": [],
+        "flags": [],
+        "weak": [],
+    },
+    "unreasoned": {
+        "actions": [
+            (
+                "gen_hidden",
+                "",
+                "③",
+                "hc2 사유 사유 표시 없음 ≠ 의도 rollback_left_success (naive-all)",
+                "숨은 케이스 hc2 가 흔한 구현에서 사유 표시 없는 단언 "
+                "(src/__grading__/cases/hc2.test.tsx:66) 에서 먼저 실패했다: expected 2 to be "
+                "greater than or equal to 3 — 이 단언이 숨은 요구 t1 를 어긴 결과(이 요구의 사유: "
+                "record_missing, rollback_left_success)를 보는 것이면 그 단언에 맞는 사유를 "
+                "Reasons.as 로 붙이고, 기능 준비 확인이면 흔한 구현도 지나가게 쓴다 (흔한 구현이 잃거나 늘리는 값을 준비 "
+                "단계에서 단언하지 않는다). 의도한 실패(rollback_left_success)를 가장 먼저 확인하는 단언 순서로.",
+                "",
+                (),
+            )
+        ],
+        "unresolved": [],
+        "flags": [],
+        "weak": [],
+    },
+    "substituted": {
+        "actions": [],
+        "unresolved": [],
+        "flags": [
+            "숨은 케이스 hc2 는 흔한 구현(naive-all)을 rollback_left_success 대신 "
+            "pool_acquire_timeout 로 검출함 — 같은 숨은 요구의 사유라 변별로 인정함. "
+            "rollback_left_success 를 확인하는 케이스는 없다 (사람 확인)"
+        ],
+        "weak": [],
+    },
+    "weak_and_substituted": {
+        "actions": [],
+        "unresolved": [],
+        "flags": [
+            "숨은 케이스 hc1 는 숨은 테스트를 다시 생성한 뒤에도 흔한 구현(naive-all)이 통과 — 같은 숨은 "
+            "요구 t1 는 hc2 가 의도한 사유로 검출한다. hc1 는 흔한 구현과 올바른 구현을 구별하지 않아 채점에서 "
+            "제외했다 (무엇을 확인했나: 모두 정상 응답)",
+            "숨은 케이스 hc2 는 흔한 구현(naive-all)을 rollback_left_success 대신 "
+            "record_missing 로 검출함 — 같은 숨은 요구의 사유라 변별로 인정함. "
+            "rollback_left_success 를 확인하는 케이스는 없다 (사람 확인)",
+        ],
+        "weak": ["hc1"],
+    },
+}
+
+
+@pytest.mark.parametrize("name", list(ONE_NEED))
+def test_gate3_output_for_one_hidden_need_is_pinned(name: str) -> None:
+    """#242: ③ 을 숨은 요구별로 판정해도 숨은 요구가 1개(지금 운영)면 배정·표시·수리 요청 문구(LLM 입력)가 글자까지 같다."""
+    assert _one_need(name) == ONE_NEED_PINNED[name]
+
+
+# ── ③ 숨은 요구 2개 (#242) ──────────────────────────────────
+# t1: hc1·hc2, t2: hc3. 지금 운영은 숨은 요구 1개지만 ③ 은 숨은 요구마다 따로 판정한다 — 다른 숨은 요구의 케이스는 근거가 아니다.
+PLAN3 = PLAN2.model_copy(
+    update={
+        "cases": [
+            *PLAN2.cases,
+            PLAN2.cases[1].model_copy(
+                update={
+                    "case_id": "hc3",
+                    "ac_id": "h3",
+                    "trap_id": "t2",
+                    "scenario": "기록 단계 실패",
+                    "expect": "요청마다 기록 1건",
+                    "intended_reason": "record_missing",
+                }
+            ),
+        ]
+    }
+)
+MISSED3 = {"naive-all": {"t1", "t2"}}
+# 이슈 재현 결과: t1 은 흔한 구현이 hc1 을 통과하고 hc2 가 의도한 사유로 잡음, t2 는 흔한 구현이 hc3 을 통과 — 허용 구현은 모두 통과
+TWO_NEEDS = _report(
+    _run("naive-all", "ref_naive", _t("hidden", "hc1"), GOOD_NAIVE[1], _t("hidden", "hc3")),
+    _run("d1", "ref_accepted", *GOOD_ACC, _t("hidden", "hc3")),
+)
+
+
+def _assign3(report: VerifyReport, reasons: Sequence[str] = (), **counts: int) -> RepairPlan:
+    budget = {k.replace("__", ":"): v for k, v in counts.items()}
+    return assign(report, PLAN3, OVERLAYS, MISSED3, budget, feature_reasons=reasons)
+
+
+def test_gate3_does_not_let_one_hidden_need_vouch_for_another() -> None:
+    """#242 재현: t1 의 hc2 는 t2 를 잡은 근거가 아니다. 예전엔 숨은 테스트를 한 번 다시 만든 뒤 hc1·hc3 을 함께 '변별 못 함'으로 빼
+    t2 가 채점에서 통째로 빠졌고(승인자 표시 't2 는 hc2 가 잡는다'), 예산 0회차의 '흔한 구현 먼저 다시'도 빠졌다."""
+    # 예산 0회차: t2 는 함정을 보인 케이스가 없다 — 흔한 구현을 먼저 다시 (그 회차엔 이 대상의 다른 ③ 배정을 미룬다)
+    first = _assign3(TWO_NEEDS)
+    assert [(a.key, a.gate, a.pool) for a in first.actions] == [
+        ("gen_naive:naive-all", "③", NAIVE_FIRST)
+    ]
+    note = first.actions[0].note
+    assert "숨은 요구 t2 를" in note and "숨은 케이스 hc3 를" in note and "hc1" not in note
+    # 숨은 테스트를 한 번 다시 만든 뒤(이슈의 재현 조건)에도 t2 의 hc3 은 빼지 않는다 — 흔한 구현을 먼저
+    again = _assign3(TWO_NEEDS, gen_hidden=1)
+    assert again.weak == [] and [a.key for a in again.actions] == ["gen_naive:naive-all"]
+    # 흔한 구현도 다시 만든 뒤: t1 의 hc1 만 뺀다 (hc2 가 잡음). t2 의 hc3 은 숨은 테스트를 다시 — 예산이 없으면 빌드가 멈춘다
+    last = _assign3(TWO_NEEDS, gen_hidden=1, **{"gen_naive__naive-all#naive-first": 1})
+    assert last.weak == ["hc1"]
+    assert [(a.key, a.gate, a.reason) for a in last.actions] == [
+        ("gen_hidden", "③", "흔한 구현이 hc3 통과 (naive-all)")
+    ]
+    [flag] = last.flags
+    assert (
+        "숨은 케이스 hc1 는" in flag
+        and "같은 숨은 요구 t1 는 hc2 가 의도한 사유로 검출한다" in flag
+    )
+
+
+def test_gate3_reasons_count_only_within_the_same_hidden_need() -> None:
+    """#242: 의도한 사유·관찰한 사유도 숨은 요구마다 — 다른 숨은 요구의 사유로 떨어진 케이스는 이 숨은 요구의 함정을 보인 것이 아니고,
+    다른 숨은 요구의 케이스가 본 사유는 이 숨은 요구의 의도한 사유를 확인한 것이 아니다."""
+    d1 = _run("d1", "ref_accepted", *GOOD_ACC, _t("hidden", "hc3"))
+    # t1 의 hc2 가 t2 의 사유(record_missing)로 떨어짐 — t1 의 함정을 보인 것이 아니니 hc1 을 통과한 흔한 구현을 먼저 다시
+    other = _run(
+        "naive-all",
+        "ref_naive",
+        _t("hidden", "hc1"),
+        MISSING,
+        _t("hidden", "hc3", "ASSERT", "record_missing", "기록 없음"),
+    )
+    plan = _assign3(_report(other, d1))
+    assert [a.key for a in plan.actions] == ["gen_naive:naive-all"]
+    assert "숨은 요구 t1 를" in plan.actions[0].note
+    # 재료 사유 묶음으로 대신 잡은 hc1(t1) — 그 의도한 사유(pool_acquire_timeout)를 본 것은 t2 의 hc3 뿐이라 t1 에는 확인한 케이스가 없다
+    swapped = _run(
+        "naive-all",
+        "ref_naive",
+        _t("hidden", "hc1", "ASSERT", "rollback_left_success", "성공 기록이 남음"),
+        GOOD_NAIVE[1],
+        _t("hidden", "hc3", "ASSERT", "pool_acquire_timeout", "기대와 다른 응답 수 32"),
+    )
+    plan = _assign3(_report(swapped, d1), FAMILY)
+    assert plan.actions == []
+    assert any(
+        f.startswith("숨은 케이스 hc1 는")
+        and "pool_acquire_timeout 대신 rollback_left_success" in f
+        for f in plan.flags
+    ), plan.flags
+
+
+HC_CLASSES = {
+    "hc1": "OrderStatusBurstTest",
+    "hc2": "OrderStatusSecondTest",
+    "hc3": "OrderStatusThirdTest",
+}
+
+
+class PerCaseBackend(RoutedBackend):
+    """숨은 테스트는 케이스마다 따로 부른다 — 입력 계획에 보이는 그 케이스의 파일을 돌려준다 (병렬 호출 순서와 무관)."""
+
+    async def complete(self, model: str, messages: list[Any], params: dict[str, Any]) -> Completion:
+        if self.MARKERS["gen_hidden"] not in messages[0].content:
+            return await super().complete(model, messages, params)
+        self.calls.append("gen_hidden")
+        cid = next(c for c in HC_CLASSES if f"- {c} (" in messages[-1].content)
+        name = HC_CLASSES[cid]
+        return _files(
+            (f"{CASES}/{name}.java", HC1.replace("hc1", cid).replace("OrderStatusBurstTest", name))
+        )
+
+
+async def test_build_keeps_a_hidden_need_that_none_of_its_own_cases_catches() -> None:
+    """#242 재현 (build_and_repair 끝까지): 검증 결과가 늘 t1(hc1 통과·hc2 의도한 사유) · t2(hc3 통과)면 예전엔 0회차에 숨은
+    테스트를 다시 만들고 1회차에 hc1·hc3 을 함께 빼 review 로 끝났다 — t2 의 케이스 0개, 표시는 't2 는 hc2 가 잡는다'.
+    이제 0회차에 흔한 구현을 먼저 다시 만들고, 그래도 t2 를 가르는 케이스가 없으면 hc3 을 빼지 않고 멈춘다 (사람 확인)."""
+    task = _task()
+    t2 = task.traps[0].model_copy(update={"trap_id": "t2", "description": "가상 두 번째 숨은 요구"})
+    # 세 케이스 모두 같은 사유(pool_acquire_timeout)·같은 꼴의 케이스 파일 — 정적 검사는 그대로 통과
+    hc1 = PLAN.cases[0]
+    plan = PLAN.model_copy(
+        update={
+            "cases": [
+                hc1,
+                hc1.model_copy(update={"case_id": "hc2", "ac_id": "h2", "data": []}),
+                hc1.model_copy(
+                    update={"case_id": "hc3", "ac_id": "h3", "trap_id": "t2", "data": []}
+                ),
+            ]
+        }
+    )
+    b = _inputs(task=task.model_copy(update={"traps": [*task.traps, t2]}), plan=plan)
+    caught = _t("hidden", "hc2", "ASSERT", "pool_acquire_timeout", "기대와 다른 응답 수 32")
+    report = _report(
+        _run("naive-all", "ref_naive", _t("hidden", "hc1"), caught, _t("hidden", "hc3")),
+        _run("d1", "ref_accepted", *(_t("hidden", c) for c in HC_CLASSES)),
+    )
+    backend = PerCaseBackend(
+        gen_public=[PUBLIC], gen_starter=[_files(*STARTER)], gen_naive=[SVC], gen_accepted=[SVC]
+    )
+    llm = LLMClient({"opencode": backend, "openai": backend, "gemini": backend}, sleep=_no_sleep)  # type: ignore[dict-item]
+    out = await build_and_repair(
+        b,
+        (D1,),
+        llm=llm,
+        prompts=PROMPTS,
+        ontology_version="onto-test",
+        verifier=ScriptedVerifier(report),
+    )
+    # 0회차 — t2 는 함정을 보인 케이스가 없다: 흔한 구현 먼저. 1회차 — hc1·hc3 숨은 테스트를 다시. 2회차 — hc1 은 hc2 가 잡지만
+    # hc3 은 여전히 통과하고 숨은 테스트 예산이 없다
+    assert [(r.gate, r.target, r.result) for r in out.repairs] == [
+        ("③", "gen_naive", "regenerated"),
+        ("③", "gen_hidden", "regenerated"),
+        ("③", "gen_hidden", "skipped"),
+    ]
+    assert "hc3" in out.repairs[0].reason and "hc1" not in out.repairs[0].reason
+    assert out.status == "failed" and out.dropped_cases == []  # t2 의 hc3 은 채점에서 빠지지 않는다
+    assert any("재생성 예산을 소진함 — gen_hidden" in f and "hc3" in f for f in out.review_flags)
+    assert not any("t2 는 hc2" in f for f in out.review_flags)
+
+
+async def test_a_design_whose_implementation_cannot_be_generated_is_dropped() -> None:
+    """설계 검사 #332 T-F8 (알파 g185b): 허용 구현 하나가 재시도 뒤에도 만들어지지 않아도 다른 허용 설계가 남으면 그 설계를 빼고 계속 —
+    예전에는 회차 0 에서 빌드 전체를 끝냈다. drop()(하네스 설정 의존)과 같은 규칙, 사람 확인 표시."""
+    broken = Completion("형식이 맞지 않는 답")
+    llm, _ = _llm(gen_accepted=[SVC, *([broken] * 8)])  # d1 은 코드, d2 는 끝까지 형식 오류
+    verifier = ScriptedVerifier(_one_case(NAIVE_OK, D1_OK))
+    out = await _build(verifier, llm, designs=(D1, D2))
+    assert out.status == "review", out.review_flags
+    assert verifier.seen == [["naive-all", "d1"]]
+    assert any("허용 설계 d2 제외 — 구현 생성 실패" in f for f in out.review_flags)
+
+
+async def test_the_only_design_failing_still_fails_the_build() -> None:
+    """허용 설계가 하나뿐이면 뺄 수 없다 — 지금처럼 실패 (흔한 구현·테스트·시작 코드도 빠지면 판정이 안 된다)."""
+    broken = Completion("형식이 맞지 않는 답")
+    llm, _ = _llm(gen_accepted=[broken] * 8)
+    verifier = ScriptedVerifier(_one_case(NAIVE_OK, D1_OK))
+    out = await _build(verifier, llm, designs=(D1,))
+    assert out.status == "failed" and not verifier.seen
+
+
+async def test_a_failed_regeneration_keeps_the_previous_version_and_goes_on() -> None:
+    """설계 검사 #332 T-F8 (알파 lig024): 수리 회차의 재생성이 재시도 뒤에도 실패하면 쓸 수 있는 이전 판을 두고 다음 회차로 — 그 산출물
+    예산만 쓴 것으로 센다. 예전에는 이전 판이 멀쩡하고 회차가 남아도 빌드 전체를 끝냈다. (관문 수리는 통과 상태로 되돌리는 기존 규칙)"""
+    broken = VerifyReport(
+        runs=[
+            TargetRun.model_validate(
+                {
+                    "target": "starter",
+                    "kind": "starter",
+                    "tests": [_t("existing", "OrderControllerTest", "ASSERT", msg="400≠200")],
+                }
+            )
+        ]
+    )
+    locked = _files(
+        ("build.gradle", "plugins {}")
+    )  # 잠긴 파일 — 재요청에도 같은 답이라 재생성 실패
+    llm, backend = _llm(gen_starter=[_files(*STARTER), locked])
+    out = await _build(ScriptedVerifier(broken, _one_case(NAIVE_OK, D1_OK)), llm)
+    assert out.status == "review" and out.rounds == 1, out.review_flags
+    assert out.regen_counts == {"gen_starter": 1}
+    assert [(r.target, r.result) for r in out.repairs] == [("gen_starter", "failed")]
+    assert any("다시 만들지 못해 이전 판을 유지함 — 시작 코드" in f for f in out.review_flags)
+    assert (
+        backend.calls.count("gen_naive") == 1
+    )  # 시작 코드가 그대로라 참조 구현도 다시 만들지 않는다

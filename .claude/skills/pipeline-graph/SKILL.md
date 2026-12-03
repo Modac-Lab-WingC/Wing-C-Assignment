@@ -95,6 +95,7 @@ class RunState(BaseModel):
     run_id: str
     ontology_version: str                 # 실행 시작 때 고정, 이후 불변
     posting_id: str
+    common_id: str | None = None          # 실행 만들 때 담당자가 고른 문제(승인된 공통 과제) — 없으면 공고 기본 과제
     documents: list[DocumentRef] = []     # 경로·종류(resume|cover_letter)·해시. 원문 텍스트는 State 에 넣지 않는다
     posting_profile: PostingProfile | None = None
     pseudo_docs: list[PseudoDocRef] = []  # 가명화본 저장 위치 + 검사 결과. 매핑 테이블은 State 밖(data/ 암호화 저장)
@@ -122,10 +123,12 @@ class RunState(BaseModel):
 |---|---|
 | 과정 · 담당업무 | 참여 (participate) |
 | 기여한 점 | 주도 (lead) |
-| 기여한 점·담당업무 + 설계 표현(설계·아키텍처·구조 수립/정의) | 설계 (design) |
+| 기여한 점·담당업무 + 원문 인용에서 설계 표현(설계·아키텍처·구조 수립/정의) | 설계 (design) |
 | 문제 정의 · 성과 · 사용 기술 · 칸 밖(자기소개서 산문 등) | 판정 안 함 (None) → 명세에서 '역할 확인 필요' |
 
 주장마다 `field`(칸)·`role_basis`(근거)를 남긴다. 칸은 다음 칸 표시·빈 줄·절 제목·기간 머리말에서 끝난다.
+설계 표현은 원문 대조를 거친 인용(`quote`)에서만 찾고, LLM 이 쓴 행동 요약(`action`)은 보지 않는다
+[확정: 2026-11-18 사용자 #239] — 요약을 보면 같은 인용이 요약 문구에 따라 설계(검증 후보 가중치 4배)가 됐다.
 
 ## 과제 기술 환경 [확정: 2026-11-02 공통 과제 / 제안: 경험 검증 과제 — PR-4 에서 enables 데이터로 확정]
 
@@ -189,6 +192,58 @@ draft_spec 은 선택한 기술 환경과 근거(겹친 언어 / 사용한 enabl
 - 과제 형태 `qa_mutation`(sw.qa): 요구사항 + 작은 모듈 + 커버리지 높고 단언 약한 테스트 → 채점은 비공개로 심은 결함 검출 수.
   실행 채점(돌연변이 실행·커버리지 측정)은 응시 플랫폼 몫 [미정].
 
+## 회사 결정적 사건 [확정: 2026-11-19 사용자] (`spec/company_incidents.py`, `graph/incident_share.py`, `/incidents`)
+
+- 회사의 실제 장애 사례를 DB(`company_incident`)에 두고, **공유 승인된 것만 같은 회사 공고**의 공통 과제에 공개 사례보다 먼저 쓴다.
+  다른 회사의 과제·LLM 입력에는 쓰지 않는다 (회사 = 공고의 company_id). 공개 사례(`incidents/public_v1`)는 파일로만 둔다 (DB 에 넣지 않음).
+- id `co:<직군>:<12자>`, 내용은 PublicIncident 형식. 등록 뒤 내용은 바꾸지 않는다 (고치려면 새로 등록, 이전 것은 보관) — 빌더가 id 로 같은 내용을 읽는다.
+- 상태: pending → shared | rejected (공유 승인 그래프, interrupt — 불변식 9), pending·shared → retired (보관 — 새로 고르지 않을 뿐 이미 만든 과제는 그대로).
+- 등록 때 가명화와 같은 로컬 탐지기로 검사 — LLM 입력 칸(incident_block 칸 + 기능형 재료)의 연락처·링크는 등록 거절, 그 밖의 칸(원문 오류 문구 등)은 표시만.
+  사람 이름·회사·제품 등은 공유 승인 대기 내용에 칸별 개수로만 보인다 (값·본문은 체크포인트에 싣지 않음).
+- draft_spec 고르기: **공고가 쓰던 사례를 계속 쓴다** (불변식 3) — 그 공고 공통 과제의 사례(`CommonTaskRepo.posting_incidents`: 승인된 것 최근 승인 순
+  → 초안만 → "")를 앞에서부터 보고, 쓸 수 있는 회사 사례면 그대로, 공개 사례·사례 없음이면 바꾸지 않고, 더 쓸 수 없는 회사 사례(보관·반려)는
+  건너뛰며 flag (공유 사례가 다 사라졌으면 공개 사례로 + 같은 flag). 회사 사례는 공통 과제가 아직 없는 공고부터. 새로 고를 때는 다른 공고가
+  덜 쓴 사례 먼저 (승인된 공통 과제 기준, `incident_usage`), 이미 다른 공고가 쓰면 명세 flag. 경험 검증만 다시 만들면(공통 과제 유지) 고르지 않고
+  재사용 flag 만 다시 센다. 기능형은 직군 템플릿이 시험할 수 있는 기능형 재료가 있는 사례만. 회사 사례를 쓴 과제 flag 는 `FLAG_COMPANY_INCIDENT`.
+- 회사 = 공고의 company_id — 사람이 정한 값(`posting_company`: PUT /postings/{id}/company·POST /runs 의 company)이 공고 데이터보다 먼저
+  [확정: 2026-11-19 사용자 — 인증 전에는 입력한 회사를 믿는다]. 인증 때 입력자와 회사를 묶는다 [미정].
+- 빌더: 명세 `source_incident` 로 공개 사례는 파일, 회사 사례는 DB 에서 찾는다 (`RealSteps.incident_for`). 재료 id 가 있는데 못 찾으면 다른 재료로
+  바꾸지 않고 실패 (예전에는 말없이 직군의 다른 사례로 빌드). builder DB 역할에 `company_incident` 읽기 권한 (`db-role.sql`).
+
+## 채용담당자 인터뷰 승인 [확정: 2026-11-19 사용자] (`graph/interview_approval.py`, `interview/approval.py`, `/interviews/{id}/approval`)
+
+- 인터뷰 대화(사례·기준 답안 → 기능형 공통 과제)는 API + 형 있는 상태(마법사)이고, **승인만 interrupt 그래프**다 (결정 2 — 결정 1 로 이 승인이
+  공고 지원자 전원의 공통 과제를 정한다). 빌드 승인·회사 사례 공유 그래프와 같은 모양, 같은 체크포인터.
+- thread = (인터뷰, 판본) `interview-{id}-r{판본}`. resume 하면 노드가 지금 판본·단계(task_review)를 다시 보고 다르면 stale.
+  interrupt 앞은 읽기만 (승인 전 검사·교체 대상), 대기 내용에 인터뷰·과제 본문 없음. 사유가 있으면 승인은 다시 대기, 반려는 받음.
+- 확정은 인터뷰 잠금 안에서 **한 트랜잭션**: 인터뷰 approved → 사례 `co:` 등록(pending — 공유 승인은 위 그래프가 따로) →
+  `approve_interview_task(replaces=)` → 같은 인터뷰의 다른 초안 삭제. 충돌이면 아무것도 바뀌지 않고 사유를 붙여 다시 대기. 커밋 뒤 대응표 삭제.
+- 반려 = 사유(API 가 가명화)를 review_note 로, 단계 task_review 유지 → 판본이 올라가 새 thread. 승인한 인터뷰는 닫힌다(고치려면 새 인터뷰로 교체).
+- 사례 출처(D2c): 인터뷰 사례만 승인 때 `co:` 로 등록한다. 공개·회사 사례(`incident/source`)는 이미 있는 사례라 등록하지 않고, 회사 사례는
+  승인 직전에도 공유 승인 상태·회사를 다시 본다. 고른 사례의 기준 답안은 생성 입력에 싣지 않는다.
+
+## 채용담당자 인터뷰 과제 만들기 [확정: 2026-11-20 사용자] (`graph/interview_generate.py`, `api/interview_generation.py`, #280)
+
+- **명세 생성 과정과 같은 실행 방식** — 요청 하나로 끝까지 돌리면 10분 넘게 걸려(운영 첫 생성 11분 35초) 새로고침·nginx 600초에 진행이
+  사라졌다. `POST /interviews/{id}/generate` 는 검증 → 생성 표시 저장 → 그래프 launch → 202. 명세 실행 자체(`POST /runs`)로 돌리지는 않는다
+  (지원자 문서의 주장 추출·대조 파이프라인) — 같은 실행기·체크포인터·상태 모양, 다른 그래프.
+- 노드: `seed`(재료 정리 — 인터뷰 사례만 LLM) → `feature`(build_common + draft_feature_task) → `request`(요청 글) → `slots`(확장 슬롯) →
+  `finish`(질문·공통 과제 초안·InterviewSpec 저장). 생성기는 `TaskMaker.feature/request/slots` 로 나뉘고, 계산 맥락(DraftContext)은
+  단계마다 결정적으로 다시 만든다.
+- **State 에는 id 만** (`interview_id`·`thread_id`·`result`) — 승인 그래프처럼 체크포인트에 사본을 두지 않는다. 단계 산출물(재료 사례·과제 초안)은
+  서비스가 `InterviewState.generation` 에 저장하고, 끝나면 비운다. thread = 생성마다 `interview-gen-{id}-r{판본}` (명세 실행 목록은 run_id 꼴만).
+- 노드는 `service.generation_step` 만 부른다 — 생성 표시 읽기·저장은 잠금 안에서(시작이 표시를 저장한 뒤에 읽게), 입력 수집·LLM 은 잠금 없이.
+  표시가 이 thread 가 아니면 stale 로 끝. 실패 = 고정 문구 사유를 남기고(`generation_failed`) **메시지 없는 `GenerationStepFailed`** 를 던짐 —
+  LangGraph 가 노드 예외를 체크포인트 쓰기(`__error__`)에 repr 로 남기므로 원래 예외(입력·모델 출력 조각이 섞일 수 있음)를 다시 던지지 않는다.
+  체크포인트의 다음 노드가 실패한 단계로 남아, 같은 thread 를 입력 없이 돌리면 그 단계부터. 승인·폐기·30일 정리는 남은 생성 표시(산출물 사본)를 비운다.
+- thread 정리 (#280 I2): 끝까지 간 생성(done·stale)의 thread 는 끝나자마자 실행기가 지운다. 실패·중단한 thread 는 이어서 하기에 두고,
+  그 생성을 버릴 때(다시 만들기·역량 바꾸기 등 다른 업무 저장·승인·폐기·30일 정리) 서비스가 `forget` 으로 지운다 (도는 중이면 두고 끝나면 지움).
+- 진행 판정(`launcher.thread_status`): 이 프로세스에서 도는 중 = running, 사유 있음 = failed, **체크포인트가 중간인데 이 프로세스에서 안 돎 =
+  interrupted**(워커 1개 전제 — 재시작·배포). 명세 실행도 같은 경우를 interrupted 로 보고 `POST /runs/{id}/resume` 로 잇는다 (#280 E —
+  명세 실행은 노드 오류가 체크포인트에 남아 재시작 뒤에도 failed 로 안다, fastapi-service 스킬).
+- 생성 중에는 그 인터뷰의 상태 변경을 409 `interview_generating` (`_expect_revision` 입구·폐기·승인 대기·결정), 임시 저장만 허용. 다른 업무 저장은
+  실패·중단한 생성을 버린다(`_save keep_generation`) — 이어서 한 생성이 그 사이 바뀐 상태를 덮지 않게.
+
 ## 지원서 사용 범위 — 이력서만 [확정: 2026-11-03 사용자]
 
 - 검증할 주장은 **이력서에서만** 뽑는다. `USE_COVER_LETTERS=false`(기본): API 는 자기소개서를 저장하지 않고 응답 `ignored` 로 알리고,
@@ -231,21 +286,51 @@ draft_spec 은 선택한 기술 환경과 근거(겹친 언어 / 사용한 enabl
   검사: 원문 베끼기(가명화 토큰·인용 수치·12자 겹침), 연결 문구 수치·과제 정답 개념. 1회 재요청.
 - 명세 `slot_assignments`(모든 고른 주장 — 슬롯 없으면 면접 질문만) + `verification_tasks`(슬롯이 배정된 주장만:
   `slot_id`·`parent_task_id`·`link_text`·`follow_up_questions`, 시간·역량은 슬롯 것). 승인 전 슬롯이면 review_flags.
-- revise: `revise_target` = common(공통 과제·슬롯 새 판, 배정 유지) / verification(공통 과제·슬롯 재사용, 배정·질문만 다시 + `reassign` 반영) / all.
-  `reassign {주장 id: 슬롯 id | null}` 은 revise 에서만.
+- revise: `revise_target` = common(공통 과제·슬롯 새 판, 배정 유지) / verification(명세의 공통 과제·슬롯 그대로 — 저장소에서 판을 다시 고르지 않음 #234,
+  배정·질문만 다시 + `reassign` 반영) / all.
+  `reassign {주장 id: 슬롯 id | null}` 은 revise 의 verification·all 에서만 반영 — common 은 직전 배정을 그대로 두므로
+  함께 오면 반영하지 않고 `reassign_ignored`(주장마다, 아는 주장 id 만 ref_id)를 남긴다. 화면은 common 일 때 배정 바꾸기를
+  숨기고 보내지 않는다. 예전에는 기록 없이 버렸다 (#249). 결정 검증기로 막지 않는 이유: 노드 입력(State)을 만들 때
+  `ApprovalDecision` 의 mode="after" 검증기가 인스턴스에도 다시 돌아, 이미 저장된 체크포인트의 결정이 깨진다
+  (LangGraph 역직렬화의 model_construct 대체로는 못 피함 — `tests/schemas/test_approval.py`).
 - 지원자별 확장 문항 서술(`verify_task`)은 폐기 — 서면 문항이 경험을 가리지 못함 (AI 단독 풀이 테스트 22/22 수준 3 이상).
 
 ## 공고 단위 공통 과제 재사용 [확정: 2026-11-03] (`spec/store.py`, task_db `public.common_task`)
 
 - 같은 공고 지원자는 같은 공통 과제를 받는다 (context.md §3). 키 = (posting_id, ontology_version, draft_task@N | skeleton).
+- 같은 공고에 승인된 문제가 여럿이면 **실행 만들 때 담당자가 고른다** [확정: 2026-11-20 사용자] — `POST /runs` 의 `common_id`
+  (고를 수 있는 것: `GET /postings/{id}/tasks` = 그 공고와 이어진 공고(`posting_link`, docs/design/posting-link.md)에 실행 판으로
+  승인된 과제). draft_spec 은 고른 과제를 인터뷰 과제처럼 그대로 쓰고(만들지도 고치지도 않음, 공고의 인터뷰 과제보다 먼저),
+  finalize 는 다시 승인하지 않는다. 고른 과제가 저장소에서 사라졌으면 다른 과제로 바꾸지 않고 공통 과제 없는 명세 + 오류.
+  고른 과제가 교체·삭제되면 승인 409(`chosen_task_unavailable`). 묶음에 승인된 문제가 둘 이상인데 고르지 않으면 422, 이어진
+  공고에만 하나면 그것을 고른 것으로 (API 가 `common_id` 를 채운다).
 - draft_spec: revise 가 아니면 저장소에서 **승인된 최신 판 → 없으면 최신 초안**을 재사용 (LLM 호출 없음, 저장된 provenance 를 State 에 싣는다).
   없으면 생성 후 초안으로 저장. task_id = 저장 id(`ct-…`). 명세 `common_refs` 에 판 번호·재사용 여부를 남긴다.
-- revise: 재사용하지 않고 승인자 수정 요청으로 새 판(revision+1) 초안을 만든다.
+- revise(common·all): 재사용하지 않고 승인자 수정 요청으로 새 판(revision+1) 초안을 만든다.
+  revise(verification): 저장소를 보지 않고 명세가 가리키는 판을 그대로 둔다 (LLM 호출 없음, `common_refs` 의 `reused`=true) —
+  다시 고르면 그 사이 승인된 판·다른 실행의 새 판·배포로 바뀐 프롬프트의 새 판으로 바뀌었다 (#234).
 - finalize: 그 판을 approved 로, 같은 키의 이전 approved 판은 superseded 로 (이미 그 판을 받은 지원자의 명세는 그대로).
 - 승인 payload: `summary`(`schemas/summary.py ApprovalSummary` — 과제별 review_flags·시간 합계·공통 과제 판·대조 요약·검증 후보 claim_id·점수·사유) + `spec` + `provenance`.
   대조 요약의 `posting_checks` = 공고 역량마다 대조 결과·출처·확인 판정·근거 주장 id·역할·낮춤 여부 (`check_status` 함께).
   API `RunView.approval_summary` 로 노출. **주장 인용·판정 이유는 인증 전까지 넣지 않는다** — 근거는 주장 id 만 [제안: 인증 후 가명화 인용 추가].
 - 저장소에는 지원자 실행과 연결되는 값(run_id 등)을 두지 않는다. 미승인 초안을 재사용하면 `review_flags` 로 표시.
+
+## 채용담당자 인터뷰 과제 [확정: 2026-11-19 사용자] (`spec/store.py`, `nodes/spec.py`, `nodes/posting_profile.py`)
+
+- 인터뷰가 만든 공통 과제는 저장 키 `prompt_ref` = `interview:{인터뷰 id}`. 공고(같은 온톨로지 판)마다 **승인된 것 하나**
+  (부분 유일 색인 `common_task_one_interview`). 승인은 채용담당자만 — `approve_interview_task(conn, …, replaces=)`:
+  이미 있으면(같은 인터뷰의 고친 판 포함) `replaces` 로 지금 과제 id 를 짚어야 바꾼다 (`InterviewTaskConflict`).
+  교체된 과제는 다시 승인하지 않는다 (새 판으로 저장해 승인). 읽을 때 과제 id·슬롯 parent 를 저장 id 로 맞춘다.
+- draft_spec: 그 과제가 있으면 유형 고르기·골격·서술 없이 **그대로** 쓴다 (`common_refs` reused=true, 명세 flag).
+  revise(verification) 도 저장소를 다시 본다 — 교체됐으면 지금 과제로 바꾸고 배정·질문도 다시 (#234 의 예외: 교체는 명시적이고,
+  교체 전 과제를 가리키는 명세는 승인할 수 없다). revise(common·all)·유형 바꾸기는 API 409(`interview_task_locked`),
+  노드에 들어와도 반영하지 않고 `interview_common_locked` 기록.
+- finalize: 인터뷰 과제는 `store.approve()` 를 부르지 않는다 (승인자 기록을 덮고 교체된 과제를 되살린다 — `approve()` 는 인터뷰 과제를
+  거절). 명세의 과제가 그 공고의 지금 인터뷰 과제인지만 본다 — 아니면(교체됨·인터뷰 승인 전에 만든 P1 과제) API 409
+  `common_task_replaced`, finalize `CommonTaskNotCurrent`.
+- 과제 안의 역량·수행준거 id 는 승인한 판 것이라 다른 판 실행에 쓰지 않는다 (불변식 4). 그 공고의 인터뷰 과제가 **다른 판에만** 있으면
+  ① posting_profile 에서 멈추고(`interview_task_version_mismatch`) `POST /runs` 도 409 — 공개 사례 과제로 바꿔 만들지 않는다.
+  새 판에서 다시 승인하는 흐름은 인터뷰 쪽 (`docs/design/recruiter-interview.md`).
 
 ## 노드 규칙
 

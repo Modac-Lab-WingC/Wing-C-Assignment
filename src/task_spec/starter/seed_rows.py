@@ -12,22 +12,119 @@ from __future__ import annotations
 
 import math
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Literal
 
 from task_spec.schemas import CaseRows, HiddenPlan, SeedGroup, SeedRule, SeedScalar, TaskContract
-from task_spec.schemas.build import Endpoint, Entity
+from task_spec.schemas.build import ContractField, Endpoint, Entity
 from task_spec.schemas.template import TemplateManifest
-from task_spec.starter.auth_rule import requester_rows
-from task_spec.starter.field_types import enum_values
+from task_spec.starter.auth_rule import login_fields, requester_rows
+from task_spec.starter.field_types import enum_values, non_null
 from task_spec.starter.field_types import parse as parse_field
-from task_spec.starter.seed_sql import _insert_fields, default_value, time_kind
+from task_spec.starter.seed_sql import _insert_fields, default_value, text_default, time_kind
 
 PUBLIC_PER_GROUP = 3  # 공개 테스트가 시드 그룹(처음 값)마다 쓸 행 수 — 숨은 범위·작은 id 밖
 RESERVED_ROWS = 10  # 작은 id 쪽 — 숨은 케이스에 나눠 주지 않는다 (지원자 테스트·공개 테스트·시작 코드 테스트 몫)
 _ID_FIELDS = {"id"}
 _QUOTED = re.compile(r"""["'`]([^"'`]+)["'`]""")
+# 고유 칸 — 계약 필드에 고유 표시 칸이 없어 제약 글로 본다 (예: '고유·중복 불가', '회원 고유 식별자 (UUID)')
+_UNIQUE = re.compile(
+    r"고유|유일|중복\s*(?:불가|금지|없|안\s*됨|될\s*수\s*없|허용\s*(?:안|않))|\bunique\b",
+    re.IGNORECASE,
+)
+# 로그인 자격 증명 중 비밀 칸 — 여러 행이 같은 값이어도 된다 (로그인 칸은 식별 칸만 고유로 본다)
+_SECRET = re.compile(r"pass|pwd|secret|pin\b|비밀", re.IGNORECASE)
+
+
+def is_secret(field_name: str) -> bool:
+    """비밀 칸(비밀번호 등) — 여러 행이 같아도 되고(고유 칸 아님), 이름·상수에 그 값만 드러내면 다른 칸처럼 읽힌다."""
+    return bool(_SECRET.search(field_name))
+
+
+def unique_fields(contract: TaskContract, entity_id: str) -> frozenset[str]:
+    """같은 값을 두 행에 둘 수 없는 칸 — 제약 글이 고유를 말하는 칸과, 발급(로그인) 엔티티의 식별 칸(자격 증명 중 비밀 칸이 아닌 것).
+    로그인 칸은 고유라고 적지 않아도 같은 값의 행이 둘이면 'username 으로 찾기' 구현이 깨진다."""
+    m = next((e for e in contract.entities if e.entity_id == entity_id), None)
+    if m is None:
+        return frozenset()
+    out = {f.name for f in m.fields if f.constraints and _UNIQUE.search(f.constraints)}
+    # 로그인 칸은 로그인 행이 정해지기 전(fit_auth 앞, 계약 단계의 실제 순서)에도 찾는다 — auth_rule.login_fields
+    out |= {n for n in login_fields(contract).get(entity_id, []) if not _SECRET.search(n)}
+    return frozenset(out)
+
+
+@dataclass(frozen=True)
+class RowKey:
+    """한 행을 정하는 칸 묶음 — 고유 칸 하나, 또는 경로 변수로 한 행을 가리키는 API 의 변수들(경로 키). 같은 값 묶음이 두 행에
+    있으면 안 된다 (고유 인덱스 위반·여러 건 조회 오류)."""
+
+    fields: tuple[str, ...]
+    endpoint: Endpoint | None = None  # 경로 키면 그 API (검사 안내에 쓴다)
+
+
+def row_keys(contract: TaskContract, entity_id: str) -> list[RowKey]:
+    """그 엔티티의 행 키 — 고유 칸(unique_fields)과 경로 키(_lookup_keys). 코드는 행 키를 시드 값으로 고정하지 않고(fit_seed —
+    strip_keys), 검사는 최종 시드를 행 단위로 펼쳐 겹침을 한 번에 본다(_row_key_problems).
+
+    2026-11-25 #308: 고유 칸 중복이 경로 넷(계약 시드 범위·숨은 케이스 덧붙임·공개 테스트 행·공개 몫)으로 나와 경로마다 막았더니
+    호출 순서·범위 경계에서 다시 샜다. 값을 정하지 않은 행은 행마다 다른 기본값(seed_sql.default_value)을 받고 테스트는 도우미
+    (<칸>Of(row)·loginBody(row))로 값을 받으므로, 코드가 키를 고정하지 않으면 중복이 생길 자리가 없다."""
+    keys = [RowKey((f,)) for f in sorted(unique_fields(contract, entity_id))]
+    seen = {k.fields for k in keys}
+    for k in _lookup_keys(contract, entity_id):
+        if k.fields not in seen:
+            seen.add(k.fields)
+            keys.append(k)
+    return keys
+
+
+def strip_keys(values: Mapping[str, SeedScalar], keys: Sequence[RowKey]) -> dict[str, SeedScalar]:
+    """처음 값에서 행 키를 뺀 것 — 키의 칸을 모두 정했으면 마지막 칸을 뺀다 (고유 칸 하나면 그 칸). 뺀 칸에는 행마다 다른 기본값이
+    들어간다. 키의 칸 일부만 정했으면(예: 경로 키 shopId·orderNo 중 shopId) 다른 칸이 행마다 달라 그대로 둔다."""
+    out = dict(values)
+    for k in keys:
+        if all(f in out for f in k.fields):
+            out.pop(k.fields[-1])
+    return out
+
+
+def _lookup_keys(contract: TaskContract, entity_id: str) -> list[RowKey]:
+    """경로 변수로 그 엔티티의 한 행을 가리키는 API 의 변수 묶음.
+
+    '한 행을 가리킨다' = 경로 변수가 모두 그 엔티티의 칸이고(id 처럼 행마다 다른 칸이 끼면 한 행이 정해진다), 성공 응답이 그 엔티티나
+    응답 모양의 목록이 아니다 (목록이면 같은 값이 여러 행에 있는 것이 정상 — 판별은 response_list_target 한 곳).
+    2026-11-09 alpha-cap1: 시드 규칙 글은 "memberId 는 id 와 같다"인데 groups 가 254행 모두 memberId=1 로 고정해 여러 건 오류로
+    시작 코드·흔한 구현·허용 구현이 모두 같은 500 으로 떨어졌다."""
+    m = next((e for e in contract.entities if e.entity_id == entity_id), None)
+    if m is None:
+        return []
+    fields = {f.name for f in m.fields}
+    out: list[RowKey] = []
+    for e in contract.endpoints:
+        params = _PATH_PARAM.findall(e.path)
+        if not params or any(p in _ID_FIELDS for p in params) or not set(params) <= fields:
+            continue
+        target = response_list_target(e, contract)
+        if (target is not None and target[0] == "shape") or target == ("entity", entity_id):
+            continue
+        out.append(RowKey(tuple(params), e))
+    return out
+
+
+def peak_reasons(manifest: TemplateManifest) -> dict[str, list[str]]:
+    """동시 요청(운영 피크)으로만 재현되는 사유 → 그 성립 조건이 쓰는 버스트 조절값(burst_rows). 성립 조건이 동시 요청 수를 쓰면
+    요청 하나로는 조건이 서지 않는다. 2026-11-25 #308 알파 1: pool_acquire_timeout 케이스 data 가 모두 burst=false 라 정적 검사가
+    peak 를 막아 hc1 이 Burst.fire(1, …) 한 건이 됐고, 풀이 고갈될 수 없으니 흔한 구현이 매 회차 통과했다."""
+    names = set(manifest.burst_rows)
+    out: dict[str, list[str]] = {}
+    for r in manifest.failure_reasons:
+        used = sorted(
+            {n for f in r.feasible for n in names if re.search(rf"\b{re.escape(n)}\b", f.when)}
+        )
+        if used:
+            out[r.code] = used
+    return out
 
 
 @dataclass(frozen=True)
@@ -88,9 +185,87 @@ def _value_problems(
     return out
 
 
+def _distinct_default(f: ContractField) -> bool:
+    """그 칸의 기본값이 행마다 다른가 — 정수(행 번호)·글자(<칸>-<행>)·날짜·일시. enum(첫 값)·boolean(false)·시각(하루 안에서 돈다)은 아니다."""
+    ft = non_null(parse_field(f.type))
+    if (ft.kind == "enum" and ft.values) or ft.kind == "boolean":
+        return False
+    return time_kind(f) != "time"
+
+
+def _spans(rows: Sequence[int]) -> str:
+    """행 번호 목록을 범위 글로 — [1, 6, 7, 8] → '1~1·6~8'."""
+    out: list[str] = []
+    start = prev = rows[0]
+    for r in rows[1:]:
+        if r != prev + 1:
+            out.append(f"{start}~{prev}")
+            start = r
+        prev = r
+    out.append(f"{start}~{prev}")
+    return "·".join(out)
+
+
+def _row_key_problems(contract: TaskContract, s: SeedRule, m: Entity) -> list[str]:
+    """최종 시드를 행 단위로 펼쳐 행 키(row_keys) 값이 겹치는지 한 번에 본다 — 그룹이 정한 값, 없으면 시드 SQL 과 같은 값(외래 키는
+    대상 행 안에서 돌고, 그 밖은 seed_sql.default_value). 코드는 행 키를 고정하지 않으므로(fit_seed) 겹침은 LLM 이 정한 값이라
+    재요청한다. 행을 덧붙이는 경로가 늘어도 이 한 곳이 본다.
+    2026-11-25 #308: 범위 안만 보던 고유 칸 검사가 범위를 넘는 중복(1~1·2~2)을 놓쳤고, 경로 키 검사(alpha-cap1)는 따로 돌았다."""
+    fields = {f.name: f for f in m.fields}
+    keys = [k for k in row_keys(contract, s.entity_id) if all(n in fields for n in k.fields)]
+    if not keys or s.rows <= 0:
+        return []
+    by_name = {e.name: e.entity_id for e in contract.entities}
+    rows_of_target = {x.entity_id: x.rows for x in contract.seed}
+    fk_rows = {fk: rows_of_target.get(by_name.get(t, t), 0) for fk, t in m.fk_pairs()}
+    fixed: dict[int, Mapping[str, SeedScalar]] = {}
+    for g in s.groups:
+        for r in range(max(1, g.first), min(g.last, s.rows) + 1):
+            fixed[r] = g.values
+    out: list[str] = []
+    for k in keys:
+        rows_of: dict[tuple[str, ...], list[int]] = {}
+        for r in range(1, s.rows + 1):
+            values = fixed.get(r, {})
+            value: list[str] = []
+            for name in k.fields:
+                if name in values:
+                    value.append(str(values[name]))
+                elif name in fk_rows:  # seed_sql._value 와 같이 대상 시드 행 안에서 돈다
+                    n = fk_rows[name]
+                    if not n:
+                        break  # 대상 시드가 비면 NULL — 같은 값이 아니다 (고유 인덱스도 NULL 은 겹침으로 보지 않는다)
+                    value.append(str(((r - 1) % n) + 1))
+                elif _distinct_default(fields[name]):
+                    value.append(str(default_value(fields[name], r)))
+                else:
+                    break  # 기본값이 행마다 같은 칸(enum·boolean)을 정하지 않은 행은 보지 않는다
+            else:
+                rows_of.setdefault(tuple(value), []).append(r)
+        out += [_key_message(s, m, k, v, rows) for v, rows in rows_of.items() if len(rows) > 1]
+    return out
+
+
+def _key_message(s: SeedRule, m: Entity, k: RowKey, value: tuple[str, ...], rows: list[int]) -> str:
+    spans = _spans(rows)
+    if k.endpoint is None:
+        return (
+            f"시드 {s.entity_id} 범위 {spans}: 고유 칸 {k.fields[0]} 을 같은 값({value[0]})으로 {len(rows)}행에 둠 — "
+            "고유 칸은 values 에 두지 않는다 (행마다 다른 기본값이 들어가고, 테스트는 도우미로 그 행의 값을 받는다)"
+        )
+    e, params = k.endpoint, ", ".join(k.fields)
+    return (
+        f"시드 {s.entity_id} 범위 {spans}: {e.method or ''} {e.path} 가 {params} 로 {m.name} 한 행을 가리키는데 {params} 가 "
+        f"{len(rows)}행에서 같음 — 여러 건 조회 오류. 이 API 가 목록을 돌려주면 성공 응답을 returns "
+        f'"{s.entity_id}[]" ({m.name} 목록)이나 응답 모양 목록으로 적고, 한 행을 찾는 API 면 {k.fields[-1]} 는 values 에서 뺀다 '
+        "(코드가 행마다 다른 값을 넣는다)"
+    )
+
+
 def seed_problems(contract: TaskContract) -> list[str]:
-    """시드 규칙 — 엔티티·중복·id 범위(1~rows 를 빈틈·겹침 없이)·처음 값 필드."""
-    entity_ids = {m.entity_id for m in contract.entities}
+    """시드 규칙 — 엔티티·중복·id 범위(1~rows 를 빈틈·겹침 없이)·처음 값 필드·행 키(고유 칸·경로 키) 겹침."""
+    entities = {m.entity_id: m for m in contract.entities}
+    entity_ids = set(entities)
     out: list[str] = []
     seen: set[str] = set()
     for s in contract.seed:
@@ -124,7 +299,9 @@ def seed_problems(contract: TaskContract) -> list[str]:
             out.append(f"{label}: 범위가 rows={s.rows} 를 넘음 (id {expected - 1} 까지)")
         elif expected - 1 < s.rows:
             out.append(f"{label}: id {expected}~{s.rows} 이 어느 범위에도 없음")
-    return out + _lookup_key_problems(contract) + _scope_gap_problems(contract)
+        else:  # 범위가 1~rows 를 맞게 덮을 때만 행 단위로 펼친다
+            out += _row_key_problems(contract, s, entities[s.entity_id])
+    return out + _scope_gap_problems(contract)
 
 
 _PATH_PARAM = re.compile(r"\{(\w+)\}")
@@ -132,14 +309,27 @@ _PATH_PARAM = re.compile(r"\{(\w+)\}")
 
 def _scope_gap_problems(contract: TaskContract) -> list[str]:
     """경로 변수인 필드를 어떤 그룹은 정하고 어떤 그룹은 비움 — 빈 그룹 행은 행마다 다른 기본값이 돼 경로로 보낸 값과 안 맞는다
-    (v16-be1: guildId=1 그룹 사이에 guildId 없는 그룹 → 그 행의 guild_id 가 행 번호)."""
+    (v16-be1: guildId=1 그룹 사이에 guildId 없는 그룹 → 그 행의 guild_id 가 행 번호).
+
+    행 키의 마지막 칸(한 행을 찾는 칸 — `/shops/{shopId}/orders/{orderNo}` 의 orderNo)은 반대로 values 에서 뺀다: 모든 범위에 적으면
+    여러 행 범위가 같은 값이 되고(_row_key_problems), 일부에만 적으면 테스트가 행 번호로 값을 받는 도우미(<칸>Of, hidden_helpers.key_fields)가
+    생기지 않는다. 두 검사가 '모두 적어라'·'빼라'를 함께 말하던 것을 한 방향으로 (#308)."""
     params = {p for e in contract.endpoints for p in _PATH_PARAM.findall(e.path)}
     out: list[str] = []
     for s in contract.seed:
+        row_ids = {k.fields[-1] for k in row_keys(contract, s.entity_id)}
         fixed = {k for g in s.groups for k in g.values} & params
         for k in sorted(fixed):
             gaps = [f"{g.first}~{g.last}" for g in s.groups if k not in g.values]
-            if gaps:
+            if not gaps:
+                continue
+            if k in row_ids:
+                out.append(
+                    f"시드 {s.entity_id}: {k} 는 한 행을 찾는 경로 키라 행마다 달라야 하는데 어떤 범위는 정하고 {', '.join(gaps)} 는 비움 — "
+                    f"정한 범위가 있으면 테스트가 행 번호로 값을 받는 도우미({k}Of)가 생기지 않는다. {k} 는 values 에서 뺀다 "
+                    "(코드가 행마다 다른 값을 넣는다)"
+                )
+            else:
                 out.append(
                     f"시드 {s.entity_id}: 경로 변수 {k} 를 어떤 범위는 정하고 {', '.join(gaps)} 는 비움 — 빈 범위 행은 행마다 다른 값이 돼 "
                     f"경로로 보낸 {k} 와 안 맞는다. 모든 범위의 values 에 {k} 를 적는다"
@@ -290,44 +480,6 @@ def _shape_returned(contract: TaskContract, shape_id: str) -> bool:
     return False
 
 
-def _lookup_key_problems(contract: TaskContract) -> list[str]:
-    """경로 변수로 그 엔티티의 한 행을 가리키는 API 에서, 그 변수가 여러 행 그룹 전체에 같은 값이면 문제 — 조회가 여러 건이 된다.
-
-    '한 행을 가리킨다' = 경로 변수가 모두 그 엔티티의 칸이고(id 처럼 행마다 다른 칸이 끼면 한 행이 정해진다), 성공 응답이 그 엔티티나
-    응답 모양의 목록이 아니다 (목록이면 같은 값이 여러 행에 있는 것이 정상 — 판별은 response_list_target 한 곳).
-    2026-11-09 alpha-cap1: 시드 규칙 글은 "memberId 는 id 와 같다"인데 groups 가 254행 모두 memberId=1 로 고정해 여러 건 오류로
-    시작 코드·흔한 구현·허용 구현이 모두 같은 500 으로 떨어졌다. 목록 API 를 한 건 응답으로 잘못 적은 계약(2026-11-11 N+1)도 같은 꼴로
-    걸리므로 안내는 두 고침(목록으로 적기·값 빼기)을 함께 준다 (#180: 사례마다 갈래를 두던 것을 하나로)."""
-    entities = {m.entity_id: m for m in contract.entities}
-    out: list[str] = []
-    for e in contract.endpoints:
-        params = _PATH_PARAM.findall(e.path)
-        if not params or any(p in _ID_FIELDS for p in params):
-            continue
-        target = response_list_target(e, contract)
-        for s in contract.seed:
-            m = entities.get(s.entity_id)
-            if (
-                m is None
-                or (target is not None and target[0] == "shape")
-                or target == ("entity", m.entity_id)
-            ):
-                continue
-            if not set(params) <= {f.name for f in m.fields}:
-                continue  # 칸이 아닌 경로 변수({memberId} → id 등)가 끼면 그게 행마다 다르다
-            for g in s.groups:
-                if g.last > g.first and all(k in g.values for k in params):
-                    msg = (
-                        f"시드 {s.entity_id} 범위 {g.first}~{g.last}: {e.method or ''} {e.path} 가 {', '.join(params)} 로 {m.name} 한 행을 "
-                        f"가리키는데 {', '.join(params)} 가 모든 행에서 같음 — 여러 건 조회 오류. 이 API 가 목록을 돌려주면 성공 응답을 "
-                        f'returns "{s.entity_id}[]" ({m.name} 목록)이나 응답 모양 목록으로 적고, 한 행을 찾는 API 면 {params[-1]} 는 '
-                        "values 에서 뺀다 (코드가 행마다 다른 값을 넣는다)"
-                    )
-                    if msg not in out:
-                        out.append(msg)
-    return out
-
-
 def burst_rows_needed(plan: HiddenPlan, manifest: TemplateManifest) -> tuple[int | None, list[str]]:
     """버스트 케이스가 요청마다 다른 행을 쓰려면 필요한 행 수 (manifest burst_rows 조절값의 곱). 값이 없으면 None + 빠진 이름."""
     if not manifest.burst_rows:
@@ -435,11 +587,15 @@ def public_free(
     for s in contract.seed:
         if s.rows <= 0:
             continue
+        keys = row_keys(contract, s.entity_id)
         for g in sorted(s.groups, key=lambda x: x.first):
             if set(range(g.first, g.last + 1)) <= asked.get(s.entity_id, set()):
                 continue  # 요청자 행만 있는 그룹
-            key = (s.entity_id, tuple(sorted((k, str(v)) for k, v in g.values.items())))
-            _, ids = out.setdefault(key, (dict(g.values), []))
+            # 행 키(고유 칸·경로 키)는 그룹 이름(처음 값)에서 뺀다 — 같은 값의 행은 늘릴 수 없고(#308), 덧붙이는 몫 행은 행마다 다른
+            # 기본값을 받는다. LLM 이 행 키를 정한 한 행 그룹도 그 키만 빼고 같은 처음 값의 몫을 받는다
+            shown = strip_keys(g.values, keys)
+            key = (s.entity_id, tuple(sorted((k, str(v)) for k, v in shown.items())))
+            _, ids = out.setdefault(key, (shown, []))
             for i in range(max(g.first, reserved + 1), g.last + 1):
                 if len(ids) >= PUBLIC_PER_GROUP:
                     break
@@ -487,6 +643,8 @@ def fit_seed(
     """
     notes: list[str] = []
     names = {m.entity_id: m.name for m in contract.entities}
+    # 행 키(고유 칸·경로 키)는 코드가 고정하지 않는다 — 공개 테스트 rows·숨은 케이스 처음 값에서 먼저 뺀다 (row_keys, #308)
+    contract = _strip_row_uses(contract, names, notes)
     seeds = {s.entity_id: s for s in contract.seed}
     need, _ = burst_rows_needed(plan, manifest)
     formula = " × ".join(manifest.burst_rows)
@@ -509,6 +667,14 @@ def fit_seed(
             if d.burst and need is not None and d.rows < need:
                 notes.append(f"숨은 케이스 {c.case_id}: 버스트 행 {d.rows} → {need} ({formula})")
                 d = d.model_copy(update={"rows": need})
+            initial = strip_keys(d.initial, row_keys(contract, d.entity_id))
+            if initial != dict(d.initial):
+                gone = ", ".join(k for k in d.initial if k not in initial)
+                notes.append(
+                    f"숨은 케이스 {c.case_id}: {name} 처음 값에서 행 키 {gone} 를 뺌 — 행마다 다른 기본값이 들어가고, "
+                    "테스트는 도우미로 그 행의 값을 받는다"
+                )
+                d = d.model_copy(update={"initial": initial})
             kept.append(d)
         cases.append(c.model_copy(update={"data": kept}))
     plan = plan.model_copy(update={"cases": cases})
@@ -521,7 +687,8 @@ def fit_seed(
         seed = seeds[d.entity_id]
         first = seed.rows + 1
         tail = max(seed.groups, key=lambda g: g.last) if seed.groups else None
-        values = {**common_values(seed), **d.initial}
+        # 덧붙이는 범위에도 행 키를 두지 않는다 — 공통 값에 끼어 있어도 뺀다 (작은 id 위로 미는 사이 행까지 같은 값이 복사되지 않게, #308)
+        values = strip_keys({**common_values(seed), **d.initial}, row_keys(contract, d.entity_id))
         if tail is not None and tail.last == seed.rows and dict(tail.values) == values:
             # 끝 범위와 처음 값이 같으면 모자란 만큼만 그 범위를 늘린다 (README 에 같은 값 범위가 이어 붙지 않게)
             taken = sum(
@@ -547,6 +714,9 @@ def fit_seed(
     if manifest.public_helper is not None:
         contract = _fit_row_uses(contract, seeds, names, reserved, notes)
         contract = _fit_public(contract, plan, seeds, names, reserved, notes)
+    contract = _fit_rule_text(
+        contract, names, notes
+    )  # 그룹이 다 정해진 뒤 — 덧붙인 그룹의 값까지 보고
     if notes:  # 고친 결과도 스키마(행 상한 등)를 지키는지
         contract = TaskContract.model_validate(contract.model_dump())
         plan = HiddenPlan.model_validate(plan.model_dump())
@@ -558,6 +728,111 @@ def matches(values: Mapping[str, SeedScalar], want: Mapping[str, SeedScalar]) ->
     return all(k in values and str(values[k]) == str(v) for k, v in want.items())
 
 
+# 규칙 글이 값의 형식을 말하는가 — 형식 낱말·범위·자리표시·예시 값 (user1~user20, item-{id}, 'TRK-0001')
+_FORMAT_CLAIM = re.compile(
+    r"형식|모양|패턴|양식|[{}~]|부터|까지|'[^']+'|\"[^\"]+\"|(?<![A-Za-z0-9])[A-Za-z]+[-_]?\d+(?![0-9])"
+)
+
+
+def rule_text_mismatches(s: SeedRule, m: Entity) -> list[tuple[str, str, str]]:
+    """시드 규칙 글(rules) 중 코드가 채우는 칸의 값 형식을 실제와 다르게 말하는 문장 — (문장, 칸, 실제 형식).
+
+    코드가 채우는 칸 = 어느 범위에서든 values 에 없는 글자·정수 칸 (seed_sql.default_value — 글자 '<칸>-<id>', 정수는 그 행의 id).
+    그 칸 이름이 나오고 형식을 말하는데(_FORMAT_CLAIM) 실제 형식('<칸>-', 'id')도 범위에 적은 값도 담지 않으면 어긋난 문장이다.
+    값 목록·참거짓·날짜·시각 칸은 보지 않는다. 형식을 말하지 않는 문장('username 으로 로그인한다')은 그대로 둔다.
+
+    2026-11-25 prod-b4 (운영): 계약이 시드 규칙 글에 'username은 user1~user20 형식'이라 썼지만 실제 값은 'username-<id>' 였다.
+    시작 코드 생성기가 이 글을 믿고 기존 기능 테스트에 findByUsername("user1") 을 써 두 회차 모두 실패했다 (같은 글이 지원자 README
+    에도 나간다). 계약 프롬프트가 '정하지 않는 필드의 형식은 rules 에 (설명용 — 값은 기본값)'이라 쓰게 해 이런 글이 자주 생긴다."""
+    if s.rows <= 0:
+        return []
+    fields = {f.name: f for f in m.fields}
+    filled = [n for n in fields if any(n not in g.values for g in s.groups)]
+    out: list[tuple[str, str, str]] = []
+    for rule in s.rules:
+        if not _FORMAT_CLAIM.search(rule):
+            continue
+        for name in filled:
+            if not re.search(rf"(?<![A-Za-z0-9_]){re.escape(name)}(?![A-Za-z0-9_])", rule):
+                continue
+            f = fields[name]
+            v = default_value(f, 1)
+            if isinstance(v, bool) or time_kind(f) is not None:
+                continue
+            if isinstance(v, str):
+                if v != text_default(name, 1):
+                    continue  # 값 목록 칸 (기본값은 첫 값)
+                if f"{name}-" in rule or f"{v[:-2]}-" in rule:
+                    continue
+                actual = f"'{name}-<id>' (예: id 1 → '{v}')"
+            elif isinstance(v, int):
+                if re.search(r"(?<![A-Za-z])id(?![A-Za-z])", rule, re.IGNORECASE):
+                    continue
+                actual = "그 행의 id"
+            else:
+                continue
+            if any(str(g.values[name]) in rule for g in s.groups if name in g.values):
+                continue  # 범위에 적은 값을 말한다 (그 범위의 형식)
+            out.append((rule, name, actual))
+            break  # 문장 하나에 하나만
+    return out
+
+
+def _fit_rule_text(
+    contract: TaskContract, names: Mapping[str, str], notes: list[str]
+) -> TaskContract:
+    """코드가 채우는 칸의 형식을 실제와 다르게 말하는 시드 규칙 글은 뺀다 (rule_text_mismatches) — 그 칸의 값은 코드가 정하고, 실제 형식은
+    시드 줄이 이미 적는다 (_default_note). 재요청하지 않는다: 계약 프롬프트가 그런 글을 쓰게 해 다시 물어도 또 쓴다."""
+    entities = {m.entity_id: m for m in contract.entities}
+    seeds: list[SeedRule] = []
+    changed = False
+    for s in contract.seed:
+        m = entities.get(s.entity_id)
+        bad = rule_text_mismatches(s, m) if m is not None else []
+        if not bad:
+            seeds.append(s)
+            continue
+        changed = True
+        gone = {rule for rule, _, _ in bad}
+        seeds.append(s.model_copy(update={"rules": [r for r in s.rules if r not in gone]}))
+        for rule, field_name, actual in bad:
+            notes.append(
+                f"{names.get(s.entity_id, s.entity_id)} 시드 규칙 글을 뺌: '{rule}' — {field_name} 는 코드가 {actual} 로 "
+                "채운다 (README·생성기 입력의 시드 줄이 실제 값과 엇갈리지 않게)"
+            )
+    return contract.model_copy(update={"seed": seeds}) if changed else contract
+
+
+def _strip_row_uses(
+    contract: TaskContract, names: Mapping[str, str], notes: list[str]
+) -> TaskContract:
+    """공개 테스트 rows 의 처음 값에서 행 키(고유 칸·경로 키)를 뺀다 — 코드는 행 키를 고정하지 않는다 (row_keys). 공개 테스트는 그 행의
+    값을 도우미(<칸>Of(row)·loginBody(row))로 받는다. 행 키만 정한 항목은 지운다 — 아무 행이나 쓰면 된다 (RowUse.values 는 비울 수 없다).
+    2026-11-25 #308 알파 1·3: 공개 테스트가 로그인할 행(username·password 같은 값)을 코드가 공개 몫 3행으로 늘려 username 이 겹쳤다."""
+    tests = []
+    for t in contract.public_tests:
+        uses = []
+        for use in t.rows:
+            kept = strip_keys(use.values, row_keys(contract, use.entity_id))
+            if kept == dict(use.values):
+                uses.append(use)
+                continue
+            gone = ", ".join(k for k in use.values if k not in kept)
+            name = names.get(use.entity_id, use.entity_id)
+            if kept:
+                uses.append(use.model_copy(update={"values": kept}))
+                notes.append(
+                    f"공개 테스트 {t.test_id} rows: {name} 처음 값에서 행 키 {gone} 를 뺌 — 행마다 다른 기본값이 들어가고, "
+                    "테스트는 도우미로 그 행의 값을 받는다"
+                )
+            else:
+                notes.append(
+                    f"공개 테스트 {t.test_id} rows: {name} 항목은 행 키 {gone} 만 정해 지움 — 아무 행이나 쓰고 값은 도우미로 받는다"
+                )
+        tests.append(t.model_copy(update={"rows": uses}))
+    return contract.model_copy(update={"public_tests": tests})
+
+
 def _fit_row_uses(
     contract: TaskContract,
     seeds: dict[str, SeedRule],
@@ -567,7 +842,8 @@ def _fit_row_uses(
 ) -> TaskContract:
     """공개 테스트가 쓰겠다고 한 행(PublicTest.rows)의 처음 값마다 시드 그룹이 있게 — 없으면 시드 끝에 덧붙인다.
     그 뒤 _fit_public 이 그룹마다 공개 몫 상수를 채운다 (#164: 경계 행·걸러질 행이 시드에 없어 공개 테스트가 규칙을 가르지 못했다).
-    처음에 비어 있는 엔티티·시드 규칙이 없는 엔티티는 고치지 않는다 (row_use_problems 가 잡음)."""
+    처음 값에 행 키는 없다 (fit_seed 가 먼저 뺀다 — _strip_row_uses). 처음에 비어 있는 엔티티·시드 규칙이 없는 엔티티는 고치지
+    않는다 (row_use_problems 가 잡음)."""
     for t in contract.public_tests:
         for use in t.rows:
             seed = seeds.get(use.entity_id)
@@ -575,7 +851,9 @@ def _fit_row_uses(
                 continue
             if any(matches(g.values, use.values) for g in seed.groups):
                 continue
-            values = {**common_values(seed), **use.values}
+            values = strip_keys(
+                {**common_values(seed), **use.values}, row_keys(contract, use.entity_id)
+            )
             first = seed.rows + 1
             last = max(seed.rows, reserved) + PUBLIC_PER_GROUP
             seeds[use.entity_id] = seed.model_copy(
@@ -643,7 +921,8 @@ def _fit_public(
             break
         eid, found, deficit = short[0]
         seed = seeds[eid]
-        values = {**common_values(seed), **found}
+        # 처음 값(found)은 행 키를 뺀 그룹 이름 — 공통 값에 행 키가 끼어도 빼서, 덧붙이는 행은 행마다 다른 기본값을 받는다
+        values = strip_keys({**common_values(seed), **found}, row_keys(contract, eid))
         first = seed.rows + 1
         last = max(seed.rows, reserved) + deficit
         tail = max(seed.groups, key=lambda g: g.last) if seed.groups else None
@@ -665,10 +944,18 @@ def _fit_public(
 def case_rows_problems(
     contract: TaskContract, plan: HiddenPlan, manifest: TemplateManifest
 ) -> list[str]:
-    """숨은 케이스의 data — 처음 값 필드, 버스트 행 수, 배정 가능 여부."""
+    """숨은 케이스의 data — 처음 값 필드, 동시 요청 사유의 버스트 행, 버스트 행 수, 배정 가능 여부. 처음 값의 행 키(고유 칸·경로 키)는
+    fit_seed 가 미리 빼고, 남은 겹침은 seed_problems 가 최종 시드를 행 단위로 펼쳐 본다 (_row_key_problems)."""
     out: list[str] = []
     need, missing = burst_rows_needed(plan, manifest)
+    peak = peak_reasons(manifest)
     for c in plan.cases:
+        if c.intended_reason in peak and not any(d.burst for d in c.data):
+            out.append(
+                f"숨은 케이스 {c.case_id}: 의도한 사유 {c.intended_reason} 는 동시 요청으로만 재현되는데 data 에 버스트 행이 없음 "
+                f"(성립 조건이 {', '.join(peak[c.intended_reason])} 를 씀) — 버스트 행(burst: true, "
+                f"{' × '.join(manifest.burst_rows)} 행 이상)을 둔다"
+            )
         for d in c.data:
             out += _value_problems(
                 f"숨은 케이스 {c.case_id} data", d.initial, contract, d.entity_id
@@ -687,32 +974,43 @@ def case_rows_problems(
     return out + allocate_rows(contract, plan).problems
 
 
+def _default_text(f: ContractField) -> str:
+    """코드가 채우는 칸의 실제 값 설명 (seed_sql.default_value)."""
+    v = default_value(f, 1)
+    if time_kind(f) is not None:  # 행마다 다른 날짜·시각, id 순서와 무관 (seed_sql.time_value)
+        return f"`{f.name}`=행마다 다른 값, id 순서와 무관 (예: id 1 → '{v}')"
+    if (
+        isinstance(v, bool)
+        or not isinstance(v, (int, str))
+        or (isinstance(v, str) and v != text_default(f.name, 1))
+    ):
+        return f"`{f.name}`={v}"  # 행마다 같은 값 (enum 첫 값·false·고정 시각)
+    if isinstance(v, int):
+        return f"`{f.name}`=그 행의 id"
+    return f"`{f.name}`='{f.name}-<id>' (예: id 1 → '{v}')"
+
+
 def _default_note(s: SeedRule, entity: Entity | None) -> str:
     """그룹이 정하지 않은 필드의 실제 값 — 코드(seed_sql.default_value)가 행마다 채운다.
     2026-11-10 gen-item: 시드 줄에 없던 playerId(실제 'playerId-1')를 시작 코드 테스트가 'player-1' 로 짐작해 기존 테스트 5개가 실패,
-    재생성 예산을 다 썼다."""
+    재생성 예산을 다 썼다.
+
+    어느 범위에만 값이 있는 칸도 값이 없는 범위의 실제 값을 따로 적는다 ('위 범위에 적지 않은 행은'). 2026-11-25 prod-b4: 로그인 행에만
+    username 이 적힌 엔티티에서 다른 행의 username('username-<id>')을 시드 줄이 말하지 않았고, 생성기는 계약의 틀린 규칙 글
+    ('username은 user1~user20 형식')을 믿어 findByUsername("user1") 을 썼다."""
     if entity is None or s.rows == 0:
         return ""
-    grouped = {k for g in s.groups for k in g.values}
-    shown: list[str] = []
+    never: list[str] = []
+    partly: list[str] = []
     for f in _insert_fields(entity, s):
-        if f.name in grouped:
-            continue
-        v = default_value(f, 1)
-        if time_kind(f) is not None:  # 행마다 다른 날짜·시각, id 순서와 무관 (seed_sql.time_value)
-            shown.append(f"`{f.name}`=행마다 다른 값, id 순서와 무관 (예: id 1 → '{v}')")
-            continue
-        if (
-            isinstance(v, bool)
-            or not isinstance(v, (int, str))
-            or (isinstance(v, str) and v != f"{f.name}-1"[:20])
-        ):
-            shown.append(f"`{f.name}`={v}")  # 행마다 같은 값 (enum 첫 값·false·고정 시각)
-        elif isinstance(v, int):
-            shown.append(f"`{f.name}`=그 행의 id")
-        else:
-            shown.append(f"`{f.name}`='{f.name}-<id>' (예: id 1 → '{v}')")
-    return " — 그 밖의 필드는 행마다: " + ", ".join(shown) if shown else ""
+        fixed = sum(1 for g in s.groups if f.name in g.values)
+        if s.groups and fixed == len(s.groups):
+            continue  # 모든 범위가 정했다 — 범위 값이 그대로 보인다
+        (partly if fixed else never).append(_default_text(f))
+    out = " — 그 밖의 필드는 행마다: " + ", ".join(never) if never else ""
+    if partly:
+        out += " — 위 범위에 적지 않은 행은: " + ", ".join(partly)
+    return out
 
 
 def seed_markdown(s: SeedRule, name: str, entity: Entity | None = None) -> str:

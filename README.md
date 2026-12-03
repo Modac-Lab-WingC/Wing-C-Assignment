@@ -9,12 +9,14 @@
 - 명세 스키마의 기준: 이 레포 `docs/design/task-spec-schema.md` (2026-11-11 온톨로지 레포 `context.md` §6 에서 옮김)
 - 고영향 AI(AI 기본법)로 다루므로 최종 판단은 사람이 합니다. 명세 승인과 빌드 승인 모두 LangGraph `interrupt()` 로만 받고, 승인 없이 확정되는 경로는 없습니다.
 - 규칙·불변식 전체는 [`CLAUDE.md`](CLAUDE.md) 에 있습니다. 이 README 는 개요와 실행 방법만 다룹니다.
+- **각 단계의 동작 방식과 근거**(검색·대조 규칙, 과제 생성·검사, 빌드 검증 관문 등)는 [`docs/how-it-works.md`](docs/how-it-works.md) 에 있습니다.
 
 ## 전체 흐름
 
 ```
 공고 + 이력서 → 명세 그래프 (POST /runs) → 명세 승인 (interrupt)
                                               │ 승인된 기능형 공통 과제
+채용담당자 인터뷰 (POST /interviews) → 인터뷰 과제 승인 (interrupt) ─┤ (공고의 공통 과제로 그대로 사용)
                                               ▼
               과제 생성 요청 (POST /common-tasks/{common_id}/builds) — 큐에 넣기만
                                               ▼
@@ -49,7 +51,10 @@ approval ─ approved → finalize → END  /  revise → draft_spec  /  rejecte
 | ④ | `approval` | LangGraph `interrupt()` — 승인 / 수정 요청 / 반려 | — |
 | ④ | `finalize` | 승인된 명세 확정, 공통 과제 저장 | 없음 |
 
-자세한 그래프·State 설계는 [`.claude/skills/pipeline-graph/SKILL.md`](.claude/skills/pipeline-graph/SKILL.md).
+- 이력서는 "무엇을 확인할지"(경험 검증)에만 사용합니다. 공통 과제는 공고만으로 생성해 같은 공고 지원자 모두 같은 과제를 받습니다.
+- ③ 은 방향이 다른 두 경로(주장 → 역량 선택, 공고 역량 → 주장 확인)로 판정하고 ④ `compare` 가 규칙으로 병합합니다. 선택 경로만 선택한 역량은 겹침으로 간주하지 않고 "확인 필요"로 표시합니다.
+
+단계별 판정 규칙·점수·검사는 [`docs/how-it-works.md`](docs/how-it-works.md) §1~§6, 그래프·State 설계 규칙은 [`.claude/skills/pipeline-graph/SKILL.md`](.claude/skills/pipeline-graph/SKILL.md).
 
 ## 공통 과제 유형
 
@@ -67,8 +72,19 @@ approval ─ approved → finalize → END  /  revise → draft_spec  /  rejecte
 - 승인자는 수정 요청(`revise_target=common`)에 `task_kind` 를 넣어 유형을 바꿀 수 있습니다.
 - 확장 슬롯·경험 검증 과제는 이슈형만 씁니다.
 - 새로 만드는 기능형은 질문·자료 요청 횟수 한도가 없습니다 (2026-11-16, `analysis-stage.md` §4.4).
-- 기능형 1단계를 "분석 + 구현"으로 바꾸는 **문제 분석 판**(요청 글·요청자 지식, #151)은 스키마와 생성 단계(`draft_analysis_request`)까지 들어왔고 평가 중입니다.
-  `CURRENT` 가 없어 운영 생성에는 아직 쓰지 않습니다.
+- 기능형 1단계는 "분석 + 구현"입니다 — **문제 분석 판**(`draft_analysis_request`, #151)이 완성한 명세를 배경 글·모호한 요청 글로 변환하고,
+  공개 요구는 질문해야 알 수 있는 요청자 지식(열림 조건 `ask_when` + 답)으로 전환합니다. `CURRENT` v3 (2026-11-17).
+- 함정·원리는 실제 사례를 근거로 합니다 — 같은 회사에서 공유 승인한 회사 사례를 우선하고, 없으면 공개 사례(`incidents/public_v1/`).
+
+## 채용담당자 인터뷰 과제·회사 사례
+
+채용담당자가 대화로 팀의 실제 사례·기준 답안을 제공하면 그것으로 공통 과제를 생성합니다. 승인한 인터뷰 과제는 그 공고 지원자 실행에서 **생성·수정 없이 그대로** 사용합니다.
+
+- 대화는 API + 상태(마법사)이고, 과제 생성은 백그라운드 그래프(`seed → feature → request → slots → finish`, 재개 가능), 승인만 interrupt 그래프입니다.
+- 승인하면 인터뷰 사례를 회사 사례(`co:<직군>:…`)로 등록하고(공유 대기), 공유 승인을 따로 받은 사례만 같은 회사의 다른 공고에서 사용합니다.
+- 코딩 템플릿이 없는 직군은 사례형(명세가 곧 과제)으로 생성합니다.
+
+자세히: [`docs/how-it-works-interview.md`](docs/how-it-works-interview.md) (단계별 동작·검사·함정 틀·승인), [`docs/design/recruiter-interview.md`](docs/design/recruiter-interview.md).
 
 ## 과제 생성 (builder)
 
@@ -87,6 +103,8 @@ approval ─ approved → finalize → END  /  revise → draft_spec  /  rejecte
 - 응시용 이미지에는 템플릿 `project/`·의존성 캐시 + 시작 코드 + README 만, 숨은 테스트·하네스·`manifest.yaml` 은 채점용 이미지에만 들어갑니다. 참조 구현은 어느 이미지에도 넣지 않습니다.
 - 빌드 승인 뒤 builder 가 묶음을 `approved` 로 확정하고 평가 키트를 만듭니다. 전달은 확정된 빌드만 받습니다.
 - 비용 상한: 작업당 `BUILD_BUDGET_USD`, 하루 `BUILD_DAILY_BUDGET_USD`.
+
+검증 관문 ①~⑫ 각각의 확인 대상과 목적, 실패 시 재생성할 생성기는 [`docs/how-it-works.md`](docs/how-it-works.md) §8.
 
 시작 코드 템플릿은 `templates/<직군>/<스택>/vN` + `CURRENT` 로 버전을 고정합니다 — 지금 `backend/java-spring-boot3-jpa`, `frontend/react-vite-ts`, `data/python-duckdb`.
 규칙은 [`templates/README.md`](templates/README.md).
@@ -148,7 +166,7 @@ curl -s http://127.0.0.1:8000/healthz
 ```
 
 실행 상태와 SSE 를 프로세스 안에서 관리하므로 **워커는 1개**로 띄웁니다.
-`UI_ENABLED=true` 면 내부 시험용 화면이 뜹니다 — `/ui/`(공고 → 실행 → 명세 승인), `/ui/builds.html`(과제 생성·빌드 승인).
+화면은 Wing 관리 화면이 이 API 를 부릅니다 (예전 내부 시험용 화면 `/ui/` 는 2026-11-20 지웠습니다).
 
 ### 6. builder 실행 (과제 생성을 돌릴 때만)
 
@@ -169,10 +187,16 @@ uv run python -m task_spec.builder --once    # 작업 하나만 처리하고 끝
 | `POST` | `/postings` | 확인한 직군·업종으로 임시 공고 생성 (`posting_id = prov-…`) |
 | `GET` | `/postings` | 공고 검색 (`q`, `pilot_only`, `limit`) |
 | `GET` | `/postings/{posting_id}` | 임시 공고 프로필 |
-| `POST` | `/runs` | 실행 생성 (multipart: `posting_id`, `resumes[]`) → `202` + `run_id` |
+| `PUT` · `DELETE` | `/postings/{posting_id}/link` | 같은 공고로 연결·해제 (과제는 이동하지 않고, 실행 시 선택할 수 있는 문제 범위만 확장) |
+| `GET` | `/postings/{posting_id}/tasks` | 실행 시 선택할 수 있는 승인한 문제 (묶음 포함) |
+| `PUT` | `/postings/{posting_id}/company` · `/career-level` | 공고의 회사 · 신입/경력 지정 |
+| `POST` | `/runs` | 실행 생성 (multipart: `posting_id`, `resumes[]`, 선택 `common_id`) → `202` + `run_id`. 묶음에 승인한 문제가 둘 이상이면 `common_id` 필수 (422) |
+| `GET` | `/runs?status=&company=&limit=` | 실행 목록 — 최근에 시작한 것부터, `limit` 이 없으면 전부. 상태·공고·회사(id·표기·온톨로지 회사인지)·시작/마지막 시각만. `status` 여러 번 가능, `company` 는 회사 id 또는 표기 |
 | `GET` | `/runs/{run_id}` | 실행 상태 (`running` · `awaiting_approval` · `done` · `rejected` · `failed`), 승인 대기 초안·요약 |
 | `GET` | `/runs/{run_id}/events` | 진행 상황 SSE |
 | `POST` | `/runs/{run_id}/approve` | 승인 결정으로 그래프 resume |
+| `POST` | `/runs/{run_id}/resume` | 서버 재시작으로 중단한(`interrupted`) 실행·노드 오류로 중단한(`failed`) 실행을 중단 지점의 노드부터 재개 |
+| `DELETE` | `/runs/{run_id}` | 중단한 실행(`failed`·`interrupted`)과 그 지원자 파일·체크포인트 삭제. 종료한 실행은 409 |
 | `GET` | `/runs/{run_id}/spec` | 승인 확정본 (확정 전에는 404) |
 | `GET` | `/healthz` | DB·온톨로지 버전·LLM 키 설정 여부 |
 
@@ -194,12 +218,35 @@ curl -s -X POST http://127.0.0.1:8000/runs/<run_id>/approve \
 
 `revise` 일 때는 `revise_target` 으로 다시 만들 범위를 고릅니다: `common`(공통 과제) · `verification`(경험 검증 문항만) · `all`(기본).
 
+### 채용담당자 인터뷰·회사 사례
+
+| 메서드 | 경로 | 설명 |
+|---|---|---|
+| `GET` · `POST` | `/interviews` | 인터뷰 목록 · 시작 (공고에서) |
+| `GET` · `DELETE` | `/interviews/{id}` | 인터뷰 상태 · 삭제 |
+| `POST` | `/interviews/{id}/messages` (`/stream`) | 대화 1회 진행 (SSE 판 제공) |
+| `POST` | `/interviews/{id}/project` · `/trap` · `/success` · `/revise` | 프로젝트 설명 · 최초 대응과 결과 · 재현·기대 결과(성공 기준) · 이전 단계로 복귀해 수정 요청 |
+| `POST` | `/interviews/{id}/incident/validate` · `/confirm` | 사례·기준 답안 검증 · 확인 |
+| `GET` · `POST` | `/interviews/{id}/incident/sources` · `/incident/source` | 인터뷰 대신 회사·공개 사례에서 선택 |
+| `GET` · `POST` | `/interviews/{id}/competencies` | 측정 역량 2~3개 선택 |
+| `POST` · `GET` | `/interviews/{id}/generate` · `/generation` | 과제 생성 시작(`202`) · 진행 상황. 재개는 `/generation/resume` |
+| `POST` | `/interviews/{id}/reinforce` | 재료 보강 질문에 응답 (모름 허용) |
+| `POST` | `/interviews/{id}/answers` (`/{question_id}/draft`) | 지원자가 숨은 조건을 지목해 질문할 때 제공할 답 (답 초안 생성) |
+| `PATCH` | `/interviews/{id}/drafts` | 단계별 임시 저장 |
+| `GET` · `POST` | `/interviews/{id}/approval` · `/approve` | 인터뷰 과제 승인 대기 · 승인/반려 (interrupt resume) |
+| `POST` | `/interviews/{id}/discard` | 인터뷰 폐기 |
+| `POST` | `/interviews/{id}/builds` | 승인한 기능형 과제의 빌드 요청 (사례형은 409) |
+| `GET` · `POST` | `/incidents` | 회사 사례 목록 · 직접 등록 (양식) |
+| `GET` | `/incidents/{id}` | 회사 사례 |
+| `GET` · `POST` | `/incidents/{id}/share` | 같은 회사 공유 승인 대기 · 결정 (interrupt resume) |
+| `POST` | `/incidents/{id}/retire` | 보관 (신규 선택에서 제외, 이미 생성한 과제는 유지) |
+
 ### 과제 생성·전달
 
 | 메서드 | 경로 | 설명 |
 |---|---|---|
 | `POST` | `/common-tasks/{common_id}/builds` | 과제 생성 요청 — 큐에 넣기만. 승인된 기능형 공통 과제만 (아니면 409), 진행 중 빌드가 있으면 그 빌드 (200) |
-| `GET` | `/builds` | 빌드 목록 (`?common_id=`, 없으면 최근 빌드) |
+| `GET` | `/builds?common_id=&company=&limit=` | 빌드 목록 — `common_id` 가 없으면 최근 빌드부터, `limit` 이 없으면 전부. 회사 칸(`company_id`·`company`·`company_known`)과 `company` 거르기는 `GET /runs` 와 같은 규칙 (공통 과제 → 공고 → 회사) |
 | `GET` | `/builds/{build_id}` | 상태·검증 요약·검토 표시·파일 수 |
 | `GET` | `/builds/{build_id}/approval` | 빌드 승인 — `review` 빌드면 승인 대기를 열고 검토 표시·사유, 끝난 빌드면 결과 |
 | `POST` | `/builds/{build_id}/approve` | 승인·반려로 그래프 resume |
@@ -263,7 +310,7 @@ prompts/<task>/
 | `verify_overlap` | 공고 역량 → 지원자 주장 확인 |
 | `draft_task` | 이슈형 공통 과제 서술 |
 | `draft_feature_task` · `fix_feature_fields` | 기능형 공통 과제 서술 · 재요청 뒤 남은 '보이면 안 되는 말'만 부분 수리 |
-| `draft_analysis_request` | 문제 분석 판 요청 글·요청자 지식 (평가 중 — `CURRENT` 없음) |
+| `draft_analysis_request` | 문제 분석 판 배경 글·요청 글·요청자 지식 |
 | `draft_slot` · `slot_questions` | 확장 슬롯 (공고 단위) · 지원자별 연결 문구·면접 확인 질문 |
 | `segment_posting` · `suggest_field` | 새 공고 절 분리 · 직군·업종 추천 |
 | `plan_contract` | 공개 계약·숨은 테스트 계획 (과제 생성) |
@@ -308,12 +355,17 @@ data/           git 밖 — 원본·가명화본·실행 결과·온톨로지 �
 
 | 문서 | 내용 |
 |---|---|
+| [`how-it-works.md`](docs/how-it-works.md) | **지금 동작 설명** — 단계별 입력·처리·판정 기준·출력 (설계 문서보다 먼저 참조) |
+| [`how-it-works-interview.md`](docs/how-it-works-interview.md) | **채용담당자 인터뷰 동작 설명** — 사례 수집·과제 생성 그래프·검토 표시·함정 틀·승인 |
 | [`task-spec-schema.md`](docs/design/task-spec-schema.md) | 과제 명세 스키마 (SSOT — `schemas/domain.py` 와 같은 PR 에서 고침) |
 | [`feature-task-backend.md`](docs/design/feature-task-backend.md) | 기능 개발형 공통 과제 — 유형 선택, 숨은 요구, 두 단계, 평가 |
 | [`starter-templates.md`](docs/design/starter-templates.md) | 시작 코드 템플릿·검증·응시용/채점용 이미지·전달 |
 | [`spec-to-code.md`](docs/design/spec-to-code.md) | 명세 → 계약 → 시작 코드 생성 파이프라인 |
 | [`code-skeleton.md`](docs/design/code-skeleton.md) | 코드 뼈대 — 계약에서 코드가 먼저 쓰고 생성기는 몸통만 |
-| [`analysis-stage.md`](docs/design/analysis-stage.md) | 기능형 1단계에 문제 분석 합치기 — 진행자/AI 두 채널, 한도 없음 [제안, #151 — 평가 중] |
+| [`analysis-stage.md`](docs/design/analysis-stage.md) | 기능형 1단계에 문제 분석 통합 — 진행자/AI 두 채널, 한도 없음 (#151) |
+| [`recruiter-interview.md`](docs/design/recruiter-interview.md) | 채용담당자 인터뷰 과제·회사 결정적 사례·인터뷰 승인 |
+| [`trap-frame.md`](docs/design/trap-frame.md) | 함정 틀 — 명세 작성 전에 숨길 항목·공개할 항목·허용 설계 대조 결정 |
+| [`posting-link.md`](docs/design/posting-link.md) | 같은 공고 묶음 — 임시 공고 연결, 실행 시 문제 선택 |
 
 ## 배포
 

@@ -9,7 +9,8 @@
 2. 숨은 요구·운영 조건 낱말(재료 leak·trigger·원인 개념·먼저 말할 개념)·숨은 테스트 이름이 공개 파일(시작 코드·README·주는 공개 테스트)에
    — 코드 식별자는 낱말로 풀어서 본다 (connectionPool → connection pool). 미끼 코드(해법·문제 지점을 가리키는 주석·설정)도 이 낱말로 잡는다.
 3. 운영 값이 시작 코드 설정에 박힘 — 템플릿 `harness_params[].config_keys` 의 값만 대조 (아무 숫자나 비교하면 8·32 같은 값이 오탐).
-4. 비밀 값 · 외부 네트워크 주소 · 실존 회사·제품 이름(원 사례 고유어).
+4. 비밀 값 · 외부 네트워크 주소 · 실존 회사·제품 이름(원 사례 고유어). 비밀 값은 실제 형식(AWS 키·개인 키·sk-/ghp-/xox- 토큰)만
+   재생성 사유이고, 이름 = 값 추정(password·access_token 뒤 12자 이상)은 review_flags — 계약 fixture 의 시험용 토큰을 생성기가 못 바꾼다 (2026-11-18).
 5. 숨은 테스트: 지원자 구현 내부를 import (게이트 ⑥ 사전 확인), 실패 사유 코드가 템플릿 목록 밖, 케이스 id 가 HiddenPlan 과 1:1 이 아님,
    조절값 파일을 손으로 씀(코드가 HiddenPlan 에서 쓴다 — `render.render_params`).
    공개 계약에 없는 API 를 부름 (manifest `hidden_rules.http_calls` 로 찾은 호출의 경로를 `{}` 자리로 정규화해 대조),
@@ -34,13 +35,15 @@ from typing import Any
 
 import yaml
 
-from task_spec.schemas import FeatureSeed, GeneratedFile, HiddenPlan, TaskContract
+from task_spec.schemas import FeatureSeed, ForbiddenStorage, GeneratedFile, HiddenPlan, TaskContract
 from task_spec.schemas.build import Endpoint, FileKind
 from task_spec.schemas.template import SlotKind, TemplateManifest
-from task_spec.spec.feature import find_terms
+from task_spec.spec.feature import find_terms, title_allowed_text
+from task_spec.starter.auth_rule import credentials, issued_rule, locked_existing
 from task_spec.starter.contract import SpecView, contract_fields, existing_endpoints, hidden_terms
 from task_spec.starter.field_types import non_null
 from task_spec.starter.field_types import parse as parse_field
+from task_spec.starter.forbidden_storage import forbidden_for, storage_hits
 from task_spec.starter.header_values import PER_REQUEST, header_values
 from task_spec.starter.hidden_helpers import (
     api_functions,
@@ -51,9 +54,11 @@ from task_spec.starter.hidden_helpers import (
     row_use_consts,
     setting_const,
 )
+from task_spec.starter.hygiene import hygiene_hits
 from task_spec.starter.py_helpers import command_name, py_ident
 from task_spec.starter.render import README, render_params
-from task_spec.starter.seed_sql import schema_problems, time_kind
+from task_spec.starter.seed_rows import peak_reasons
+from task_spec.starter.seed_sql import schema_problems, seed_column_values, time_kind
 from task_spec.starter.skeleton import (
     APP,
     ENDPOINTS,
@@ -73,6 +78,7 @@ from task_spec.starter.tables import (
     referenced_tables,
     same_table,
     spring_snake,
+    tables_with_fields,
 )
 from task_spec.starter.templates import (
     Template,
@@ -104,19 +110,13 @@ KIND_TARGET = {
     "ref_variant": "gen_variant",
 }
 
-_SECRETS = [
-    re.compile(r"AKIA[0-9A-Z]{16}"),
-    re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
-    re.compile(r"\b(?:sk|ghp|gho|xox[abp])[-_][A-Za-z0-9]{20,}"),
-    re.compile(
-        r"(?i)\b(?:password|passwd|secret|api[_-]?key|access[_-]?token)\b\s*[:=]\s*['\"]?(?=[^\s'\"]*\d)(?=[^\s'\"]*[A-Za-z])[^\s'\"]{12,}"
-    ),
-]
-_URL = re.compile(r"https?://([A-Za-z0-9.\-]+)")
-_LOCAL_HOSTS = re.compile(
-    r"^(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]|(?:[\w-]+\.)*example\.(?:com|org|net)|[\w-]+\.test|[\w-]+\.invalid)$"
+# 실제 비밀의 정해진 형식 — 걸리면 생성기에 다시 쓰게 한다
+# 이름과 길이만 보는 추정 — 승인자 표시로만. 2026-11-18 ct-10eb910705dd-b1: 계약 fixture 의 시험용 토큰
+# (access_token: 'test-token-001')을 공개 테스트가 그대로 써야 하는데 이 규칙이 막아, 재요청으로 못 고치고 빌드가 실패했다
+_SECRET_HINT = re.compile(
+    r"(?i)\b(?:password|passwd|secret|api[_-]?key|access[_-]?token)\b\s*[:=]\s*['\"]?(?=[^\s'\"]*\d)(?=[^\s'\"]*[A-Za-z])[^\s'\"]{12,}"
 )
-_IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_\-]*")  # 케밥 표기도 한 이름 (#241)
 _CAMEL = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
 _CONFIG_SUFFIX = (".yml", ".yaml", ".properties")
 
@@ -162,10 +162,10 @@ class StaticResult:
 
 
 def identifier_words(text: str) -> str:
-    """코드 식별자를 낱말로 푼 글 — connectionPoolSize · max_pool → "connection pool size" · "max pool"."""
+    """코드 식별자를 낱말로 푼 글 — connectionPoolSize · max_pool · retry-queue → "connection pool size" · "max pool" · "retry queue"."""
     words = []
     for ident in set(_IDENT.findall(text)):
-        spaced = _CAMEL.sub(" ", ident).replace("_", " ").strip().lower()
+        spaced = _CAMEL.sub(" ", ident).replace("_", " ").replace("-", " ").strip().lower()
         if " " in spaced:
             words.append(spaced)
     return "\n".join(sorted(words))
@@ -287,16 +287,27 @@ def _hygiene(
     out: list[str] = []
     for f in files:
         where = f"{o.name} 파일 {f.path}" if o else f.path
-        if any(rx.search(f.content) for rx in _SECRETS):
+        hits = hygiene_hits(f.content, avoid_terms)
+        if hits.secret:
             out.append(f"{where} 에 비밀 값처럼 보이는 문자열이 있음")
-        hosts = sorted({h for h in _URL.findall(f.content) if not _LOCAL_HOSTS.match(h)})
-        if hosts:
+        if hits.hosts:
             out.append(
-                f"{where} 에 외부 네트워크 주소: {', '.join(hosts)} — 검증·채점은 네트워크 없이 돈다"
+                f"{where} 에 외부 네트워크 주소: {', '.join(hits.hosts)} — 검증·채점은 네트워크 없이 돈다"
             )
-        named = find_terms(avoid_terms, f.content)
-        if named:
-            out.append(f"{where} 에 원 사례의 실존 이름·고유어: {', '.join(named)}")
+        if hits.named:
+            out.append(f"{where} 에 원 사례의 실존 이름·고유어: {', '.join(hits.named)}")
+    return out
+
+
+def _secret_hints(o: Overlay | None, files: Iterable[GeneratedFile]) -> list[str]:
+    """비밀 값처럼 보이는 이름 = 값 — 시험용 값(계약 fixture 의 토큰 등)일 수 있어 승인자가 본다."""
+    out: list[str] = []
+    for f in files:
+        if m := _SECRET_HINT.search(f.content):
+            where = f"{o.name} 파일 {f.path}" if o else f.path
+            out.append(
+                f"{where} 에 비밀 값처럼 보이는 문자열 ({m.group(0)[:60]}) — 시험용 값인지 확인"
+            )
     return out
 
 
@@ -340,7 +351,7 @@ def _operating_values(
                 )
                 if key in base and _same_value(base[key], plan.harness[p.name]):
                     flags.append(
-                        f"템플릿 기본 설정 {key} 가 운영 값과 같음 — 템플릿 기본값을 바꿀 신호"
+                        f"템플릿 기본 설정 {key} 가 운영 값과 같음 — 템플릿 기본값을 변경할 신호"
                     )
                 else:
                     problems.append(StaticProblem(o.target, msg))
@@ -459,6 +470,139 @@ def _java_test_pitfalls(o: Overlay, t: Template, seed_path: str | None) -> list[
                         '구분해 \'Column … not found\' 가 난다. 엔티티도 같은 표기로 매핑하거나(@Column(name = "\\"rank\\"")) 스키마에서 따옴표를 뺀다',
                     )
                 )
+    return out
+
+
+# 기존 기능 테스트의 격리 (#340). 테스트 스레드에서 실행되는 쓰기 — 테스트 트랜잭션이 있으면 되돌린다. 테스트 메서드 안의 더하기·지우기 —
+# 저장 뒤 같은 메서드에서 지우면 남지 않는다 (_uncompensated)
+_TEST_ADD = re.compile(
+    r"\.(?:save|saveAll|saveAndFlush|saveAllAndFlush)\s*\(|\b(?:entityManager|em)\.(?:persist|merge)\s*\("
+    r"|\bjdbc\w*\.(?:update|batchUpdate)\s*\("
+)
+_TEST_DEL = re.compile(
+    r"\.(?:delete|deleteById|deleteAll|deleteAllById|deleteAllInBatch|deleteInBatch)\s*\(|\b(?:entityManager|em)\.remove\s*\("
+)
+_TEST_MVC_WRITE = re.compile(
+    r"\b(?:post|put|patch|delete)\s*\(\s*\"/"
+)  # MockMvc 요청 — MOCK 환경이면 테스트 스레드
+# 실제 HTTP 쓰기 — 서버 스레드에서 커밋돼 테스트의 @Transactional 로 되돌릴 수 없다
+_TEST_HTTP_WRITE = re.compile(
+    r"\.(?:postForEntity|postForObject|patchForObject)\s*\(|\.method\s*\(\s*\"(?:POST|PUT|PATCH|DELETE)\""
+    r"|\.(?:POST|PUT|DELETE)\s*\(|exchange\s*\([^;]*HttpMethod\.(?:POST|PUT|PATCH|DELETE)"
+    r"|send\s*\(\s*\"(?:POST|PUT|PATCH|DELETE)\""
+)
+# 다른 테스트가 더하거나 지운 행에 따라 달라지는 단언 — 표 전체 행 수·목록 크기
+_TEST_SIZE_ASSERT = re.compile(
+    r"\.count\(\)\s*\)\s*\.(?:isEqualTo|isGreaterThan|isLessThan|isBetween)|assert\w*\(\s*\d+L?\s*,\s*[\w.]+\.count\(\)"
+    r"|hasSize\(\s*\d+|\$\.length\(\)|\.size\(\)\s*\)\s*\.isEqualTo\(\s*\d+|COUNT\(\s*\*\s*\)"
+)
+_TEST_ROLLBACK = re.compile(
+    r"@Transactional\b|@DataJpaTest\b|\bTransactionTemplate\b|setRollbackOnly\("
+)
+_TEST_COMMIT = re.compile(r"@Commit\b|@Rollback\s*\(\s*(?:value\s*=\s*)?false")
+_JAVA_COMMENT = re.compile(r"//[^\n]*|/\*.*?\*/", re.DOTALL)
+
+
+def _test_group(text: str) -> str | None:
+    """같은 스프링 컨텍스트(같은 DB)로 보는 묶음 — @DataJpaTest · MOCK · 실제 서버. 저장소를 흉내 내는 @WebMvcTest·단위 테스트는 DB 가 없다."""
+    if "@DataJpaTest" in text:
+        return "jpa"
+    if "@SpringBootTest" not in text:
+        return None
+    return "server" if re.search(r"RANDOM_PORT|DEFINED_PORT", text) else "mock"
+
+
+def _uncompensated(text: str, group: str) -> bool:
+    """테스트 스레드의 쓰기 중 남는 것이 있나 — @Test 사이(테스트 메서드, 첫 @Test 앞의 준비 메서드 포함)마다 본다. 저장 뒤 같은 메서드에서
+    지우면 남지 않는다고 본다 (2026-11-27 스캐너: 알파 sql339b-2 의 기존 테스트가 저장한 행을 바로 지워 행 수 단언과 부딪히지 않았는데 정적
+    검사가 걸었다 — 그 회차는 review). 저장만·지우기만(시드 행)·MOCK 의 MockMvc 쓰기는 남는다."""
+    for chunk in text.split("@Test"):
+        added = _TEST_ADD.search(chunk)
+        if added is not None and _TEST_DEL.search(chunk, added.end()) is None:
+            return True
+        if added is None and _TEST_DEL.search(chunk):
+            return True
+        if group == "mock" and _TEST_MVC_WRITE.search(chunk):
+            return True
+    return False
+
+
+@dataclass(frozen=True)
+class ExistingTestScan:
+    """기존 기능 테스트를 스프링 컨텍스트 묶음(같은 DB)별로 본 것 (#340) — 정적 검사(_existing_test_isolation)와 운영 지표 스캐너
+    (eval/starter/scan_existing_tests.py)가 같은 판정을 쓴다."""
+
+    groups: frozenset[str]  # 스프링 테스트가 있는 묶음 — 비면 기존 테스트가 DB 를 쓰지 않는다
+    writes: dict[str, list[str]]  # 묶음 → 되돌리지 않는 쓰기가 있는 파일
+    sizes: dict[str, list[str]]  # 묶음 → 표 전체 행 수·목록 크기 단언이 있는 파일
+    http: frozenset[str]  # 실제 HTTP 로 쓰는 묶음 — @Transactional 로 되돌릴 수 없다
+
+    @property
+    def flagged(self) -> list[str]:
+        """되돌리지 않는 쓰기와 크기 단언이 함께 있는 묶음 — 정적 검사가 다시 요청한다."""
+        return [g for g in self.writes if g in self.sizes]
+
+
+def existing_test_scan(files: Iterable[GeneratedFile]) -> ExistingTestScan:
+    """기존 기능 테스트(Java, src/test 아래)의 쓰기·되돌림·크기 단언을 묶음별로 (#340).
+
+    파일 단위로 본다 — 되돌림 표지(@Transactional·@DataJpaTest·TransactionTemplate)가 있는 파일의 저장소·MockMvc 쓰기는 되돌린다고 본다
+    (오탐이면 시작 코드 생성이 실패하므로 놓치는 쪽으로). 놓치는 꼴: 파일 안 한 메서드만 @Transactional 이고 다른 메서드가 되돌림 없이 쓰는
+    경우 — 되돌린다고 본다. 실제 HTTP 쓰기는 표지와 상관없이 남는다."""
+    groups: set[str] = set()
+    writes: dict[str, list[str]] = {}
+    sizes: dict[str, list[str]] = {}
+    http: set[str] = set()
+    for f in files:
+        if not f.path.endswith(".java") or "/test/" not in f.path:
+            continue
+        text = _JAVA_COMMENT.sub("", f.content)
+        group = _test_group(text)
+        if group is None or "@Test" not in text:
+            continue
+        groups.add(group)
+        name = f.path.rsplit("/", 1)[-1]
+        remote = group == "server" and bool(
+            _TEST_HTTP_WRITE.search(text) or _TEST_MVC_WRITE.search(text)
+        )
+        local = _uncompensated(text, group)
+        rolled = (group == "jpa" or bool(_TEST_ROLLBACK.search(text))) and not _TEST_COMMIT.search(
+            text
+        )
+        if remote or (local and not rolled):
+            writes.setdefault(group, []).append(name)
+            if remote:
+                http.add(group)
+        if _TEST_SIZE_ASSERT.search(text):
+            sizes.setdefault(group, []).append(name)
+    return ExistingTestScan(frozenset(groups), writes, sizes, frozenset(http))
+
+
+def _existing_test_isolation(o: Overlay, t: Template) -> list[StaticProblem]:
+    """기존 기능 테스트가 되돌리지 않는 쓰기와 표 전체 행 수·목록 크기 단언을 같은 DB(같은 컨텍스트 묶음)에서 함께 하면 다시 요청 (#340).
+
+    테스트 순서는 정해지지 않아(JUnit 기본 순서) 더한 행이 크기 단언을 깬다 — 2026-11-27 알파 sql339-1: 기존 테스트가 부품을 저장(되돌림
+    없음)한 뒤 시드 행 수 127 단언이 128 로 실패해 검증 한 회차와 시작 코드 재생성이 더 들었다 (재현으로 확인). sql339b-1 은 같은 꼴로 재생성
+    예산을 다 썼다. 판정은 existing_test_scan (파일 단위 — 놓치는 꼴은 그 함수에)."""
+    if not is_java(t.manifest):
+        return []
+    scan = existing_test_scan(o.files)
+    out: list[StaticProblem] = []
+    for group in scan.flagged:
+        fix = (
+            "실제 HTTP 로 쓴 행은 테스트의 @Transactional 로 되돌릴 수 없다 — 크기 단언을 정해진 id 의 행 확인으로 바꾸거나, 쓰는 테스트가 만든 "
+            "행을 지운다"
+            if group in scan.http
+            else "쓰는 테스트(또는 클래스)에 @Transactional 을 붙여 되돌리거나, 크기 단언을 정해진 id 의 행 확인으로 바꾼다"
+        )
+        out.append(
+            StaticProblem(
+                o.target,
+                f"{o.name} 기존 기능 테스트가 되돌리지 않는 쓰기({', '.join(sorted(set(scan.writes[group]))[:3])})와 표 전체 행 수·목록 크기 단언"
+                f"({', '.join(sorted(set(scan.sizes[group]))[:3])})을 같은 DB 에서 함께 함 — 테스트 순서는 정해지지 않아 더하거나 지운 행 때문에 "
+                f"크기 단언이 순서에 따라 깨진다. {fix}. 저장 확인(새 엔티티를 저장하면 id 가 생긴다)은 빌드 파이프라인이 쓰므로 따로 쓰지 않는다",
+            )
+        )
     return out
 
 
@@ -869,6 +1013,115 @@ def _starter_new_api_tests(
     return out
 
 
+_STRING = re.compile(r'"((?:[^"\\\n]|\\.)*)"')
+
+
+def _starter_issued_calls(
+    o: Overlay, contract: TaskContract | None, spec: SpecView
+) -> list[StaticProblem]:
+    """시작 코드의 기존 기능 테스트가, 새로 만드는 발급 API(로그인)가 주는 값이 필요한 기존 API 를 부름 — 시작 코드에는 발급 API 가
+    없어 통과하는 값을 만들 수 없고, 새 기능을 구현하면 그 요청은 거절된다 (기존 기능 테스트가 구현마다 깨진다). 새 API 를 부르는
+    것은 _starter_new_api_tests 가 본다 — 여기는 계약에서 도출한 '시작 코드가 부를 수 없는 기존 API'.
+    2026-11-24 세션 알파: 기존 API /api/items·/api/orders 를 X-Session-Id: dummy-session 으로 불러 200 을 단언 — 시작 코드는 통과,
+    참조 구현 3개는 모두 401 이라 '계약 모호 의심'으로 빌드가 멈췄다. 부르는지는 계약이 선언한 그 헤더 이름 글자와 그 엔드포인트
+    경로 글자로 본다 (manifest 의 MockMvc 모양 밖 HttpClient·URI 로 부르는 것도)."""
+    if contract is None:
+        return []
+    locked = [
+        (x.endpoint, x.rule, x.issuer)
+        for x in locked_existing(contract, existing_endpoints(contract, spec))
+    ]
+    if not locked:
+        return []
+    out: list[StaticProblem] = []
+    for f in o.files:
+        if "/test/" not in f"/{f.path}":
+            continue
+        literals = [m.group(1).split("?", 1)[0] for m in _STRING.finditer(f.content)]
+        hits = sorted(
+            {
+                f"{e.method} {e.path}"
+                for e, rule, _ in locked
+                if rule.header in literals
+                or any(
+                    re.search(re.sub(r"\\\{[^}]*\\\}", "[^/]+", re.escape(e.path)) + "/?$", lit)
+                    or ("{" in e.path and lit.endswith(e.path.split("{", 1)[0]))
+                    for lit in literals
+                )
+            }
+        )
+        if hits:
+            _, rule, src = next(x for x in locked if f"{x[0].method} {x[0].path}" in hits)
+            out.append(
+                StaticProblem(
+                    "gen_starter",
+                    f"시작 코드의 기존 기능 테스트 {f.path} 가 {', '.join(hits)} 를 부름 — 이 API 는 새로 만드는 {src.method} {src.path} 가 "
+                    f"발급하는 {rule.header} 가 필요하다. 시작 코드에는 발급 API 가 없어 통과하는 값을 만들 수 없고, 새 기능을 구현하면 "
+                    f"이 요청은 {rule.denied_status} 이 된다 — 기존 기능 테스트는 이 API 를 부르지 않는다 (시드·저장소 수준으로 확인)",
+                )
+            )
+    return out
+
+
+# 저장소 조회에 넘긴 글자 값 — findByUsername("user1")·existsByEmail("…")·findAllByStatus("READY") (그룹 1 = 칸, 2 = 값)
+_FINDER_LITERAL = re.compile(
+    r"\.(?:find|exists|count|delete)(?:All|First|Top\d*)?By([A-Z][A-Za-z0-9]*?)(?:IgnoreCase)?"
+    r"\(\s*\"((?:[^\"\\]|\\.)*)\"\s*\)"
+)
+
+
+def _natural(value: str) -> list[object]:
+    """'username-2' 가 'username-10' 앞에 오게 — 실제 값 예를 행 순서대로 보이려고."""
+    return [int(x) if x.isdigit() else x for x in re.split(r"(\d+)", value)]
+
+
+@dataclass(frozen=True)
+class SeedLiteralMiss:
+    """저장소 조회에 넘긴 글자 값이 렌더된 시드에 없음 — path 의 call 이 field 를 literal 로 찾는다 (sample = 실제 값 예)."""
+
+    path: str
+    call: str
+    field: str
+    literal: str
+    sample: str
+
+
+def seed_literal_misses(
+    files: Iterable[GeneratedFile], contract: TaskContract | None
+) -> list[SeedLiteralMiss]:
+    """테스트 파일이 저장소 조회에 넘긴 글자 값 중 렌더된 시드에 없는 것 (seed_sql.seed_column_values — render_seed_sql 과 같은 규칙).
+    정적 검사로 막지 않는다 — '없는 값을 찾으면 비어 있다' 는 정상 테스트도 같은 꼴이라 의도를 알 수 없다 (2026-11-25 운영 b5:
+    findBySessionId("nonexistent-session-xyz") 를 막아 시작 코드 생성이 실패). 기존 테스트가 실제로 떨어졌을 때 ② 수리 안내에만 쓴다.
+    2026-11-25 prod-b4: findByUsername("user1") — 시드의 username 은 'username-<id>' 였는데 다시 만들어도 같은 테스트를 써 예산을 다 썼다."""
+    if contract is None or not contract.seed:
+        return []
+    fields = {f.name.lower(): f.name for m in contract.entities for f in m.fields}
+    values: dict[str, set[str]] | None = None
+    out: list[SeedLiteralMiss] = []
+    for f in files:
+        if "/test/" not in f"/{f.path}" or not f.path.endswith(".java"):
+            continue
+        for m in _FINDER_LITERAL.finditer(f.content):
+            name = fields.get(m.group(1).lower())
+            if name is None:
+                continue  # 칸 이름이 아닌 조회 (중첩 경로·여러 칸 조건)
+            if values is None:
+                values = seed_column_values(contract)
+            literal = m.group(2)
+            if name not in values:
+                continue
+            if "IgnoreCase(" in m.group(0):
+                found = literal.lower() in {v.lower() for v in values[name]}
+            else:
+                found = literal in values[name]
+            if not found:
+                sample = ", ".join(f"'{v}'" for v in sorted(values[name], key=_natural)[:3])
+                miss = SeedLiteralMiss(f.path, m.group(0).lstrip("."), name, literal, sample)
+                if miss not in out:
+                    out.append(miss)
+    return out
+
+
 def _unknown_calls(
     files: Iterable[GeneratedFile], contract: TaskContract, patterns: Sequence[str]
 ) -> list[str]:
@@ -985,8 +1238,37 @@ def _timed_requests(
     return out
 
 
-def _starter_tables(o: Overlay, t: Template, contract: TaskContract | None) -> list[StaticProblem]:
-    """시작 코드가 선언한 테이블(CREATE TABLE·@Table 등)은 계약이 정한 이름이어야 한다 — 숨은 테스트가 그 이름으로 오류를 주입한다."""
+def _starter_forbidden_storage(
+    o: Overlay, forbidden: Sequence[ForbiddenStorage]
+) -> list[StaticProblem]:
+    """함정 틀이 금지한 저장 엔티티 (#318 검사 4 의 빌드 쪽, 설계 검사 #332 T-F2) — 시작 코드(지원자가 받는 기존 시스템)에 테이블·엔티티·
+    저장소·조회 메서드로 두지 않는다. 템플릿의 테이블 선언 규칙이 없어도(비 Java) 같은 글 꼴로 본다. 두면 틀이 숨은 요구로 막은 흔한
+    구현(예: 요청마다 세션 테이블 조회)이 기존 시스템으로 나가고, README '시작 코드' 절에도 실린다. 2026-11-26 알파 r2 3/3 이 기존 API 의
+    세션 확인에 쓸 session·user_session 테이블을 만들었다."""
+    if not forbidden:
+        return []
+    out: list[StaticProblem] = []
+    for f in o.files:
+        for entity, shown in storage_hits(f.content, forbidden):
+            out.append(
+                StaticProblem(
+                    "gen_starter",
+                    f"시작 코드 {f.path} 에 함정 틀이 금지한 저장 방식 {entity} ('{shown}') — 그 상태를 테이블·엔티티·저장소로 "
+                    "두지 않는다. 이미 있는 API 에는 공개 요구가 더하는 발급 값 확인을 넣지 않고, 저장 방식은 지원자 몫으로 남긴다",
+                )
+            )
+    return out
+
+
+def _starter_tables(
+    o: Overlay,
+    t: Template,
+    contract: TaskContract | None,
+    forbidden: Sequence[ForbiddenStorage] = (),
+) -> list[StaticProblem]:
+    """시작 코드가 선언한 테이블(CREATE TABLE·@Table 등)은 계약이 정한 이름이어야 한다 — 숨은 테스트가 그 이름으로 오류를 주입한다.
+    함정 틀이 금지한 저장 엔티티의 테이블은 여기서 다루지 않는다 — 발급 값 예외로도 통과하지 않고 _starter_forbidden_storage 가 따로
+    막는다 (설계 검사 #332 T-F2: 예외가 세션 테이블을 통과시켰다)."""
     naming = t.manifest.naming.table
     if contract is None or naming is None or not naming.declare_patterns:
         return []
@@ -994,10 +1276,21 @@ def _starter_tables(o: Overlay, t: Template, contract: TaskContract | None) -> l
     if not expected:
         return []
     names = {m.entity_id: m.name for m in contract.entities}
+    # 발급 값(로그인이 주는 sessionId 등)을 담는 테이블은 계약 밖이 맞다 — 저장소는 지원자 설계 몫이라 계약에서 뺐고
+    # (auth_rule.fit_issued_store), 테스트는 HTTP 로만 판정해 이 이름으로 오류를 주입하지 않는다 (이 검사의 목적 밖). 시작 코드(기존 시스템)도
+    # 자기 저장소를 둘 수 있다. 2026-11-25 #322 알파: 시작 코드가 기존 API 의 세션 확인에 쓸 session 테이블을 만들어 두 번 막혀 생성 실패.
+    issued = {
+        e.auth.issued_field
+        for e in contract.endpoints
+        if e.auth is not None and e.auth.kind == "issued" and e.auth.issued_field
+    }
+    stores = tables_with_fields(o.files, issued)
     stray = [
         d
         for d in declared_tables(o.files, naming.declare_patterns)
         if not any(same_table(d, e, naming) for e in expected.values())
+        and not any(same_table(d, s, naming) for s in stores)
+        and forbidden_for(d, forbidden) is None
     ]
     if not stray:
         return []
@@ -1166,6 +1459,37 @@ def _broad_injections(
 _PEAK_CALL = re.compile(r"(?<![\w.])peak\s*\(")
 
 
+def case_applied_tunes(m: TemplateManifest) -> dict[str, list[str]]:
+    """사유 → 숨은 케이스가 직접 읽어 켜야 하는 보정 값 (#301·#308). 사유 tunes 중 운영 설정으로 자동으로 들어가는 값(config_keys)과
+    채점이 밖에서 재는 시간 한도(hidden_rules.observable_params)는 하네스가 넣는다. 그 밖의 값(예: SQL 지연 query_delay_ms)은 케이스가
+    읽어 적용해야 빌드 보정이 바꾼 값이 실제 부하가 된다 — 읽지 않으면 보정이 창을 못 찾고 엉뚱하게 흔한 구현을 다시 만든다."""
+    observable = set(m.hidden_rules.observable_params)
+    out: dict[str, list[str]] = {}
+    for r in m.failure_reasons:
+        names = [
+            n
+            for n in r.tunes
+            if (p := m.param(n)) is not None and not p.config_keys and n not in observable
+        ]
+        if names:
+            out[r.code] = names
+    return out
+
+
+# 단언이 변수 하나를 볼 때 — `assertThat(n)` 의 n (세기·버스트 결과를 변수에 담아 단언하는 꼴)
+_ASSERTED_VAR = re.compile(r"assertThat\(\s*([A-Za-z_]\w*)\s*\)")
+
+
+def _assigned_before(content: str, var: str, end: int) -> str | None:
+    """content[:end] 에서 변수 var 에 마지막으로 대입한 식 — `long n = …`·`var n = …`·`n = …` (`==` 비교는 아님). 단언 바로 앞의 대입만
+    본다 — 파일 전체를 보면 다른 메서드가 같은 이름(n 등)에 세기 결과를 담았을 때 이 단언까지 인정했다 (#339 검토)."""
+    rx = re.compile(rf"(?<![\w.]){re.escape(var)}\s*=(?!=)\s*([^;]*)")
+    last: str | None = None
+    for m in rx.finditer(content, 0, end):
+        last = m.group(1)
+    return last
+
+
 def _reason_rules(
     cases: Iterable[GeneratedFile],
     m: TemplateManifest,
@@ -1178,13 +1502,17 @@ def _reason_rules(
     intended = {c.case_id: c.intended_reason for c in plan.cases}
     requires = {r.code: r.requires for r in m.failure_reasons if r.requires}
     reasons = {r.code: r for r in m.failure_reasons}
+    applied = case_applied_tunes(m)
+    peak = peak_reasons(m)  # 동시 요청으로만 재현되는 사유 — 버스트 없는 케이스 안내를 사유별로
     # 버스트 행이 없는 케이스 — 운영 피크(peak)를 쓰면 요청 하나의 조건이 아니라 동시 부하를 잰다
     single = {c.case_id for c in plan.cases if not any(d.burst for d in c.data)}
     # 사유를 붙여도 되는 단언 — 사유마다 선언(assert_on·assert_not_on) + 모든 사유 공통(hidden_rules.reason_not_on). 한 검사로 (#176 B)
     common_not = [re.compile(p) for p in m.hidden_rules.reason_not_on]
     out: list[str] = []
     for f in cases:
+        start = 0
         for stmt in f.content.split(";"):
+            at, start = start, start + len(stmt) + 1  # 이 문장이 파일에서 시작하는 자리
             codes = {mt.group(1) for rx in reason_rx for mt in rx.finditer(stmt) if mt.groups()}
             for code in sorted(codes):
                 r = reasons.get(code)
@@ -1201,6 +1529,16 @@ def _reason_rules(
                         + (f". {code}: {r.how}" if r and r.how else "")
                     )
                 elif on and not any(rx.search(stmt) for rx in on):
+                    # 결과를 변수에 담아 단언하는 꼴 — 그 변수를 같은 파일에서 사유가 보는 식으로 대입했으면 그 단언이다 (#339 알파:
+                    # `long n = sessionPathStatements(…); assertThat(n).as(Reasons.as(…))` 를 숨은 테스트까지 간 두 회차 모두 첫 답으로 써
+                    # 막혔고 한 회차는 재요청에도 같은 꼴이라 생성 실패). 붙이면 안 되는 단언(not_on)은 위에서 문장 그대로 본다
+                    if any(
+                        rx.search(expr)
+                        for var in _ASSERTED_VAR.findall(stmt)
+                        if (expr := _assigned_before(f.content, var, at)) is not None
+                        for rx in on
+                    ):
+                        continue
                     out.append(
                         f"숨은 테스트 {f.path} 가 사유 {code} 를 그 사유를 보는 단언이 아닌 곳에 붙임: {shown}"
                         + (f" — {r.how}" if r and r.how else "")
@@ -1215,7 +1553,23 @@ def _reason_rules(
                     f"숨은 케이스 {cid} (의도한 사유 {code}) 가 그 사유를 일으키는 것을 쓰지 않음 — 필요한 것: {' 또는 '.join(need)}"
                     + (f". {how}" if how else "")
                 )
-            if cid in single and _PEAK_CALL.search(f.content):
+            for name in applied.get(code or "", []):
+                if f'"{name}"' not in f.content:
+                    # 2026-11-25 #308 팩트체크: 케이스가 지연을 켜지 않으면 보정이 지연을 바꿔도 부하가 그대로라 '보정 불가 → 흔한 구현 재생성'
+                    out.append(
+                        f"숨은 케이스 {cid} (의도한 사유 {code}) 가 조절값 {name} 을 읽지 않음 — 빌드가 이 값을 바꿔 흔한 구현과 "
+                        f'허용 구현을 가르므로, 하네스 문서대로 "{name}" 를 읽어 적용하는 줄을 이 케이스에 둔다'
+                    )
+            if cid in single and _PEAK_CALL.search(f.content) and code in peak:
+                # 2026-11-25 #308 팩트체크 3차: 아래 안내(Burst.fire(1, …))가 사유를 보지 않아, 동시 요청으로만 재현되는 사유에도 요청 한 건을
+                # 권했다 — 그 사유의 how('peak(…) 로 재현')와 정반대. 계획에 버스트 행이 없는 것이 원인이라 숨은 테스트로는 고칠 수 없다
+                # (계약 단계 seed_rows.case_rows_problems 가 거르므로 보통 여기까지 오지 않는다)
+                out.append(
+                    f"숨은 케이스 {cid} (의도한 사유 {code}) 는 동시 요청으로만 재현되는데 계약 케이스 data 에 버스트 행이 없어 peak(...) 를 "
+                    "쓸 수 없음 — 숨은 테스트로 고칠 수 없는 계약 문제다 (케이스 data 에 버스트 행 필요). Burst.fire(1, …) 로 바꾸지 않는다 — "
+                    "요청 한 건으로는 이 사유가 나오지 않는다"
+                )
+            elif cid in single and _PEAK_CALL.search(f.content):
                 # 2026-11-10 nplus1-g: '목록 한 번 조회가 운영 지연에서 1초 안' 케이스를 peak(…) 로 동시 버스트해,
                 # 조인 조회 허용 구현까지 연결·스레드 대기로 시간 초과 — 흔한 구현과 가르지 못했다
                 out.append(
@@ -1319,6 +1673,34 @@ def _call_args(text: str, start: int) -> list[str]:
             continue
         cur += ch
     return [*args, cur.strip()] if cur.strip() or args else []
+
+
+def _hand_built_login(
+    cases: Sequence[GeneratedFile], contract: TaskContract, label: str
+) -> list[str]:
+    """발급 API(로그인) 요청 본문을 손으로 만듦 — 자격 증명은 시드 값이라 짐작하면 모든 구현에서 거절된다. 도우미가 loginBody(row) 를 준다.
+    2026-11-24 세션 알파: 공개 4개·숨은 1개 테스트가 모두 "user-"+id·"pass-"+id 로 지어 401. 계약이 선언한 발급 API 요청 칸 이름이
+    모두 글자로 나오면 손으로 만든 본문으로 본다 — 낱말 목록이 아니라 계약의 칸 이름, 응답 단언에 나오는 칸 하나는 잡지 않게 '모두'.
+    loginBody(…) 를 부르는 줄은 보지 않는다 (틀린 자격 증명 시험의 loginBody(row, "password", "wrong"))."""
+    rule = issued_rule(contract)
+    src = next(
+        (e for e in contract.endpoints if rule is not None and e.endpoint_id == rule.issued_by),
+        None,
+    )
+    if rule is None or src is None or not src.request or not credentials(contract, rule):
+        return []
+    names = [f.name for f in src.request]
+    rxs = [re.compile(r'\\?"' + re.escape(n) + r'\\?"') for n in names]
+    out: list[str] = []
+    for f in cases:
+        text = "\n".join(line for line in f.content.splitlines() if "loginBody(" not in line)
+        if all(rx.search(text) for rx in rxs):
+            out.append(
+                f"{label} {f.path} 가 {src.method} {src.path} 요청 본문({', '.join(names)})을 손으로 만듦 — 자격 증명은 시드 값이라 "
+                "짐작하면 모든 구현에서 거절된다. 도우미의 loginBody(row)(그 행의 자격 증명)·newSession(row)(그 행으로 로그인한 세션)을 "
+                f'쓰고, 틀린 자격 증명은 loginBody(row, "{names[-1]}", "wrong") 로'
+            )
+    return out
 
 
 def _hand_built_keys(
@@ -1464,6 +1846,17 @@ def _fault_calls(
     return out
 
 
+_CODE_NAME = re.compile(r"[A-Za-z_]\w*")  # 코드의 이름 (케밥 표기 없음 — 도우미 상수·함수 이름)
+
+
+def _case_names(helper: str, ids: Collection[str]) -> set[str]:
+    """계약 도우미에서 그 케이스들의 이름 — 케이스 id 를 대소문자와 상관없이 품은 이름(HC2_FIRST·failHc2 …).
+    케이스 id 패턴(`\\bhc\\d{1,2}\\b`)은 소문자·단어 경계라 도우미 상수를 못 본다. 2026-11-19 운영 ct-d367bb7b2d4c-b2: hc1 파일이
+    HC2_FIRST 의 행에 실패를 주입하고 정상 요청까지 보내, 뒤에 도는 hc2 가 남은 SUCCESS 기록으로 모든 구현에서 떨어졌다."""
+    rx = [re.compile(rf"(?i)(?<![0-9]){re.escape(c)}(?![0-9])") for c in ids]
+    return {n for n in _CODE_NAME.findall(helper) if any(r.search(n) for r in rx)}
+
+
 def _hidden_cases(
     o: Overlay,
     t: Template,
@@ -1482,6 +1875,11 @@ def _hidden_cases(
     helper = render_contract_case(contract, plan, m) if contract is not None else None
     helper_path = m.hidden_helper.path if m.hidden_helper else None
     plan_ids = {c.case_id for c in plan.cases}
+    foreign = (
+        _case_names(helper.content, plan_ids - set(only))
+        if helper is not None and only is not None
+        else set()
+    )
     seen_ids: Counter[str] = Counter()
     used_codes: set[str] = set()
     for f in o.files:
@@ -1519,6 +1917,11 @@ def _hidden_cases(
                 f"숨은 테스트 {f.path} 에 다른 케이스 id 가 나옴: {', '.join(others)} — 이 파일은 {', '.join(sorted(only))} 만 다룬다"
                 " (다른 케이스 id 는 주석·이름에도 쓰지 않는다 — 합치면 한 케이스가 여러 파일에 나온다)"
             )
+        if used := sorted(foreign & set(_CODE_NAME.findall(f.content))):
+            out.append(
+                f"숨은 테스트 {f.path} 가 다른 케이스의 도우미 이름을 씀: {', '.join(used)} — 이 파일은 {', '.join(sorted(only or ()))} 의 "
+                "행·실패 지정만 쓴다 (다른 케이스의 행을 바꾸면 그 케이스가 모든 구현에서 떨어진다)"
+            )
     cases = [f for f in o.files if f.path not in (params_path, helper_path)]
     if helper is not None:
         out += unknown_helper_names(cases, helper, "숨은 테스트")
@@ -1542,6 +1945,7 @@ def _hidden_cases(
         out += _hidden_tables(cases, t, contract)
         out += _literal_headers(cases, contract, "숨은 테스트")
         out += _hand_built_keys(cases, contract, "숨은 테스트")
+        out += _hand_built_login(cases, contract, "숨은 테스트")
         out += _injected_status_asserts(cases, m, contract)
     if contract is not None and rules.raw_number_asserts:
         out += _raw_number_asserts(cases, rules.raw_number_asserts, contract)
@@ -1730,9 +2134,10 @@ def element_guesses(
             if kind == "Role" and only_role and only_role.group(1) in DOC_ROLE_QUERIES:
                 continue
             hits.append(f"By{kind}({args[:30]})")
-        hits += [
-            f".{m.group(1)}({m.group(2).strip()[:30]})" for m in _DOM_SELECT.finditer(f.content)
-        ]
+        selects = [m for m in _DOM_SELECT.finditer(f.content)]
+        hits += [f".{m.group(1)}({m.group(2).strip()[:30]})" for m in selects]
+        # 문서 머리(<head>)는 test id 로 찾을 수 없다 — 하네스 도구로 읽는다 (React v15, ct-9433f54e7d06-b1: og meta 를 선택자로 찾다 생성 실패)
+        head = any(re.search(r"\b(?:meta|title)\b", m.group(2)) for m in selects)
         if hits:
             out.append(
                 f"{label} {f.path} 가 계약 test id 밖으로 요소를 찾음 ({'; '.join(dict.fromkeys(hits))}"[
@@ -1740,6 +2145,11 @@ def element_guesses(
                 ]
                 + ") — 요소는 계약의 test id 로만 찾는다 (`await screen.findByTestId(TID.X)`·`byTestId(범위, TID.X)`, 목록 글은 "
                 "`textsByRole(역할, TID.X)`). 이름·글·레이블·선택자는 계약에 없어 짐작이 된다 — 계약에 그 요소가 없으면 화면 결과로 확인한다"
+                + (
+                    ". 문서 머리의 제목·meta 는 `document.title`·`headMeta('og:image')` 로 읽는다 (하네스 문서)"
+                    if head
+                    else ""
+                )
             )
     return out
 
@@ -1811,6 +2221,8 @@ class PySignature:
     varargs: bool  # *args
     varkw: bool  # **kwargs
     returns: str  # 돌려주는 클래스 이름 (모르면 "")
+    # 문자열 기본값 (이름, 값) — 계약 입출력 도우미의 폴더 인자(raw="raw") 를 작업 폴더 이름으로 알아보려고 (#256 2단계)
+    str_defaults: tuple[tuple[str, str], ...] = ()
 
 
 def _signature_of(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> PySignature:
@@ -1825,6 +2237,10 @@ def _signature_of(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> PySignature:
         ret = fn.returns.id
     elif isinstance(fn.returns, ast.Constant) and isinstance(fn.returns.value, str):
         ret = fn.returns.value  # 문자열 표기
+    paired = [
+        *zip([x.arg for x in a.args][len(a.args) - n_def :], a.defaults, strict=True),
+        *((x.arg, d) for x, d in zip(a.kwonlyargs, a.kw_defaults, strict=True) if d is not None),
+    ]
     return PySignature(
         positional=tuple(pos),
         keywords=frozenset([*kw_pos, *(x.arg for x in a.kwonlyargs)]),
@@ -1832,6 +2248,11 @@ def _signature_of(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> PySignature:
         varargs=a.vararg is not None,
         varkw=a.kwarg is not None,
         returns=ret,
+        str_defaults=tuple(
+            (name, d.value)
+            for name, d in paired
+            if isinstance(d, ast.Constant) and isinstance(d.value, str)
+        ),
     )
 
 
@@ -1911,6 +2332,9 @@ def unknown_py_keywords(
             continue  # 문법 오류는 컴파일 확인이 알린다
         funcs: dict[str, PySignature] = {}  # 이 파일이 import 한 하네스·도우미 함수 (별칭 포함)
         commands: set[str] = set()  # 그중 계약 도우미의 명령 함수 (run_…)
+        io_helpers: set[str] = (
+            set()
+        )  # 그중 계약 도우미의 입력 쓰기·출력 읽기 함수 (write_…·read_… — #256 2단계)
         objs: dict[str, str] = {}  # 이름 → 하네스 클래스 (params 같은 인스턴스, workspace() 결과)
         for node in ast.walk(tree):
             if isinstance(node, ast.ImportFrom) and node.module:
@@ -1928,8 +2352,10 @@ def unknown_py_keywords(
                     local = al.asname or al.name
                     if al.name in pool:
                         funcs[local] = pool[al.name]
-                        if pool is c_sigs:
+                        if pool is c_sigs and al.name.startswith("run_"):
                             commands.add(local)
+                        elif pool is c_sigs and al.name.startswith(("write_", "read_")):
+                            io_helpers.add(local)
                     elif pool is h_sigs and al.name in h_inst:
                         objs[local] = h_inst[al.name]
 
@@ -1976,6 +2402,24 @@ def unknown_py_keywords(
                 first = node.args[0].value.strip("/").removeprefix("./").split("/", 1)[0]
                 if first:
                     ws_roots.add(first)
+            elif (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Name)
+                and node.func.id in io_helpers
+            ):
+                # 도우미의 폴더 인자(파일 이름 name 빼고)도 작업 폴더 이름 — 넘긴 값이 없으면 기본값 (raw="raw")
+                dirs = {k: v for k, v in funcs[node.func.id].str_defaults if k != "name"}
+                given = {
+                    kw.arg: kw.value.value
+                    for kw in node.keywords
+                    if kw.arg in dirs
+                    and isinstance(kw.value, ast.Constant)
+                    and isinstance(kw.value.value, str)
+                }
+                for v in {**dirs, **given}.values():
+                    first = v.strip("/").removeprefix("./").split("/", 1)[0]
+                    if first:
+                        ws_roots.add(first)
         for node in ast.walk(tree):
             if not isinstance(node, ast.Call):
                 continue
@@ -2043,8 +2487,8 @@ class DayFlow:
         return {day for _, k, day in self.events if k == kind}
 
 
-def _imported_commands(tree: ast.Module) -> dict[str, str]:
-    """`from …contract import run_x as y` → {y: run_x}."""
+def _imported_commands(tree: ast.Module, prefix: str = "run_") -> dict[str, str]:
+    """`from …contract import run_x as y` → {y: run_x}. prefix="write_" 면 계약 도우미의 입력 쓰기 함수 (#256 2단계)."""
     out: dict[str, str] = {}
     for node in ast.walk(tree):
         if (
@@ -2052,7 +2496,7 @@ def _imported_commands(tree: ast.Module) -> dict[str, str]:
             and (node.module or "").rsplit(".", 1)[-1] == "contract"
         ):
             out |= {
-                al.asname or al.name: al.name for al in node.names if al.name.startswith("run_")
+                al.asname or al.name: al.name for al in node.names if al.name.startswith(prefix)
             }
     return out
 
@@ -2069,6 +2513,9 @@ def day_flows(f: GeneratedFile, options: dict[str, set[str]]) -> list[DayFlow]:
     commands = {alias: name for alias, name in _imported_commands(tree).items() if name in options}
     if not commands:
         return []
+    # 계약 도우미의 입력 쓰기(write_…(ws, rows, date=…)) — 날짜 인자는 명령의 날짜 옵션과 같은 이름 (위치 패턴의 마디 = 옵션)
+    writers = set(_imported_commands(tree, "write_"))
+    dated_names = set().union(*options.values())
     flows: list[DayFlow] = []
     for fn in tree.body:
         if not (
@@ -2090,6 +2537,21 @@ def day_flows(f: GeneratedFile, options: dict[str, set[str]]) -> list[DayFlow]:
                     ]
                 else:
                     unknown = True
+            elif isinstance(node.func, ast.Name) and node.func.id in writers:
+                for kw in node.keywords:
+                    if kw.arg is None:
+                        unknown = True
+                    elif kw.arg in dated_names:
+                        v = kw.value
+                        day = (
+                            _DAY.match(v.value)
+                            if isinstance(v, ast.Constant) and isinstance(v.value, str)
+                            else None
+                        )
+                        if day is None:
+                            unknown = True
+                        else:
+                            events.append((node.lineno, "write", day.group(1)))
             elif isinstance(node.func, ast.Name) and node.func.id in commands:
                 dated = options[commands[node.func.id]]
                 for kw in node.keywords:
@@ -2449,6 +2911,7 @@ def _public_cases(
             )
     out += _literal_headers(cases, contract, "공개 테스트")
     out += _hand_built_keys(cases, contract, "공개 테스트")
+    out += _hand_built_login(cases, contract, "공개 테스트")
     imports = [re.compile(p, re.M) for p in m.hidden_rules.forbidden_imports]
     for f in cases:
         bad = [
@@ -2503,8 +2966,8 @@ def _duplicate_labels(o: Overlay, t: Template) -> list[str]:
         dup = sorted(f'{code} "{msg}"' for (code, msg), n in labels.items() if n > 1)
         if dup:
             flags.append(
-                f"숨은 테스트 {f.path} 에 같은 사유·문구의 단언이 둘 이상: {'; '.join(dup)} — 사유가 단언과 맞는지 확인 "
-                "(흔한 구현이 '의도한 사유'로 실패한 것처럼 보일 수 있음)"
+                f"숨은 테스트 {f.path} 에 같은 사유·문구의 단언이 둘 이상: {'; '.join(dup)} — 사유가 단언과 일치하는지 확인 "
+                "(흔한 구현이 '의도한 사유'로 실패한 것으로 오인할 수 있음)"
             )
     return flags
 
@@ -2521,27 +2984,38 @@ def static_check(
     avoid_terms: Sequence[str] = (),
     public_tests_visible: bool = False,
     hidden_cases_only: Collection[str] | None = None,
+    forbidden_storage: Sequence[ForbiddenStorage] = (),
+    check_terms: Sequence[str] = (),
 ) -> StaticResult:
-    """오버레이 정적 검사 (§6). problems 는 생성기별 재생성 사유, review_flags 는 승인자에게."""
+    """오버레이 정적 검사 (§6). problems 는 생성기별 재생성 사유, review_flags 는 승인자에게.
+    forbidden_storage: 이 공고의 함정 틀이 금지한 저장 엔티티 (틀 적용 재료가 있을 때 — 계약 단계와 같은 목록)."""
     res = StaticResult()
     hidden_files = [f for o in overlays if o.kind == "hidden" for f in o.files]
     # 코드가 쓴 파일(조절값·계약 도우미)의 이름은 빼고 — 2026-11-09 React 알파: 숨은 도우미 contract.ts 의 이름이 공개 테스트의
     # `import … from './contract'`(공개 도우미)를 누설로 막아 공개 테스트 생성이 재생성 예산을 다 썼다
     m_ = template.manifest
-    written = {m_.hidden_layout.params if m_.hidden_layout else None}
-    written |= {m_.hidden_helper.path if m_.hidden_helper else None}
-    hidden_names = [PurePosixPath(f.path).stem for f in hidden_files if f.path not in written]
+    # 코드가 계약에서 결정적으로 쓰는 파일 — 생성기 몫 검사(고유어·외부 주소·비밀 값, 공개 낱말 대조, 숨은 이름)에서 한 집합으로 뺀다.
+    # 그 글의 출처인 계약은 계약 검사가 같은 규칙으로 본다 (starter/hygiene, contract._contract_hygiene — 설계 검사 #332 T-F6: 집합이 셋이라
+    # 시드 SQL·계약 도우미의 글이 생성기를 탓하는 재생성이 되었다)
+    coded = code_written_paths(m_)
+    hidden_names = [PurePosixPath(f.path).stem for f in hidden_files if f.path not in coded]
     terms = list(
-        dict.fromkeys([*hidden_terms(seed, spec), *(n for n in hidden_names if len(n) >= 4)])
+        dict.fromkeys(
+            [*hidden_terms(seed, spec, check_terms), *(n for n in hidden_names if len(n) >= 4)]
+        )
     )
+    # 2026-11-26 #318 알파 3회: 코드가 쓰는 공개 도우미 주석 '동시 요청(peak) …'이 재료 운영 조건 낱말에 걸려 gen_public 이 모두 실패 —
+    # 고정 주석은 hidden_helpers 에서 운영 조건 낱말 없이 쓰고(설계 검사 #332 B-F11), 계약에서 온 글은 계약 검사가 본다
 
     for o in overlays:
         res.problems += _paths(o, template)
-        res.problems += [StaticProblem(o.target, msg) for msg in _hygiene(o, o.files, avoid_terms)]
+        mine = [f for f in o.files if f.path not in coded]  # 생성기가 쓴 파일만
+        res.problems += [StaticProblem(o.target, msg) for msg in _hygiene(o, mine, avoid_terms)]
+        res.review_flags += _secret_hints(o, o.files)
         # 공개 테스트는 지원자에게 주지 않아도 숨은 요구 낱말이 있으면 안 된다 (게이트 ⑤ 누설 사전 확인)
         public = o.kind in ("starter", "public_test")
         if public:
-            for path, shown in _leaks(o.files, terms):
+            for path, shown in _leaks(mine, terms):
                 res.problems.append(
                     StaticProblem(
                         o.target,
@@ -2563,10 +3037,14 @@ def static_check(
         if o.kind == "starter":
             problems, flags = _operating_values(o, template, plan)
             res.problems += problems
-            res.problems += _starter_tables(o, template, contract)
+            res.problems += _starter_tables(o, template, contract, forbidden_storage)
+            res.problems += _starter_forbidden_storage(o, forbidden_storage)
             res.problems += _starter_foreign_keys(o, template, contract)
             res.problems += _starter_new_api_tests(o, template, contract, spec)
+            res.problems += _starter_issued_calls(o, contract, spec)
+            res.problems += _starter_stub_tests(o, template, contract, spec)
             res.problems += _starter_schema(o, template, contract)
+            res.problems += _existing_test_isolation(o, template)  # #340
             if not is_java(template.manifest):
                 res.problems += _starter_options(o, contract)
             else:
@@ -2587,14 +3065,79 @@ def static_check(
             res.problems += _harness_overrides(o, starter, template, plan)
 
     if readme is not None:
-        # README 는 승인된 명세 문장으로 결정적으로 만든다 — 걸리면 명세 문제 (재생성으로 못 고침)
-        for _, shown in _leaks([readme], hidden_terms(seed, spec)):
-            res.review_flags.append(
-                f"{README} 에 숨은 요구·운영 조건을 드러내는 말: {', '.join(shown)} — 승인된 명세 문장에서 나옴, 명세 수정 필요"
-            )
-        res.review_flags += _hygiene(None, [readme], avoid_terms)
+        res.review_flags += readme_flags(
+            readme,
+            spec=spec,
+            seed=seed,
+            avoid_terms=avoid_terms,
+            forbidden_storage=forbidden_storage,
+            check_terms=check_terms,
+        )
     res.review_flags = list(dict.fromkeys(res.review_flags))
     return res
+
+
+def readme_flags(
+    readme: GeneratedFile,
+    *,
+    spec: SpecView,
+    seed: FeatureSeed | None = None,
+    avoid_terms: Sequence[str] = (),
+    forbidden_storage: Sequence[ForbiddenStorage] = (),
+    check_terms: Sequence[str] = (),
+) -> list[str]:
+    """지원자 README 검사 — 승인자 표시(review_flags)만. README 는 승인된 명세 문장으로 결정적으로 만든다 — 걸리면 명세 문제
+    (재생성으로 못 고침). 표시는 '{README} …' 로 시작한다 (승인 화면 README 경고 칸이 이 머리로 고른다 — api/routers/builds.py).
+    #232: 운영 빌드(builder/steps.py)는 README 를 렌더만 하고 검사하지 않아 그 칸이 늘 비어 있었다 — 평가 러너의
+    static_check(…, readme=…)와 같은 문장을 이 함수 하나가 만든다.
+    '진행 방식' 의 자료 목록 줄(명세의 1단계 자료 제목 그대로 — spec.artifact_titles)은 명세 검사와 같은 허용으로 본다
+    — 운영 조건 낱말(trigger_terms)이 재료의 업무 요구·자료 종류 이름에 나왔으면 괜찮다 (spec/feature.title_allowed_text).
+    숨은 요구·원인 낱말·먼저 말할 개념은 명세 검사처럼 자료 제목에서도 표시한다. 2026-11-18: 이 허용을 몰라 명세가 통과시킨
+    자료 제목을 '명세 수정 필요'로 표시했다 — 알파 README 49개 중 33개, 걸린 44줄이 모두 자료 목록 줄."""
+    terms = hidden_terms(seed, spec, check_terms)
+    titles = set(spec.artifact_titles)
+    listed: list[str] = []
+    rest: list[str] = []
+    for line in readme.content.splitlines():
+        (listed if line.strip().removeprefix("-").strip() in titles else rest).append(line)
+    # 명세 검사와 같은 허용 — 운영 조건 낱말만. 숨은 요구·원인 낱말·먼저 말할 개념은 자료 제목에서도 안 된다
+    exempt: set[str] = set()
+    if seed is not None:
+        strict = {*spec.concepts, *seed.leak_terms, *seed.stage2_cause_terms}
+        allowed = title_allowed_text(seed)
+        exempt = {t for t in seed.trigger_terms if t not in strict and find_terms([t], allowed)}
+    shown = [
+        *(
+            s
+            for _, hit in _leaks([GeneratedFile(path=readme.path, content="\n".join(rest))], terms)
+            for s in hit
+        ),
+        *(
+            s
+            for _, hit in _leaks(
+                [GeneratedFile(path=readme.path, content="\n".join(listed))],
+                [t for t in terms if t not in exempt],
+            )
+            for s in hit
+        ),
+    ]
+    out = (
+        [
+            f"{README} 에 숨은 요구·운영 조건을 노출하는 말: {', '.join(dict.fromkeys(shown))} — 승인한 명세 문장에서 유래함, 명세 수정 필요"
+        ]
+        if shown
+        else []
+    )
+    # 함정 틀이 금지한 저장 방식 (설계 검사 #332 T-F2) — README 계약 절·'시작 코드' 절(시작 코드의 public 클래스)에서
+    if hits := storage_hits(readme.content, forbidden_storage):
+        out.append(
+            f"{README} 에 함정 틀이 금지한 저장 방식: "
+            + ", ".join(f"{e} '{s}'" for e, s in dict.fromkeys(hits))
+            + " — 계약 또는 시작 코드에서 유래함, 확인 필요"
+        )
+    out += _hygiene(None, [readme], avoid_terms)
+    out += _secret_hints(None, [readme])
+    return out
 
 
 def _imports_package(stmt: ast.stmt, pkg: str) -> bool:
@@ -2654,6 +3197,202 @@ def _script_imports(o: Overlay, t: Template, contract: TaskContract | None) -> l
                 )
                 break
     return out
+
+
+_HELP_FLAGS = frozenset({"--help", "-h"})
+_CLI_OPTION = re.compile(r"^--?[A-Za-z]")
+_EXIT_ATTRS = frozenset({"returncode", "code", "exit_code"})
+_STUB_ERROR = "NotImplementedError"
+_PyFunc = ast.FunctionDef | ast.AsyncFunctionDef
+
+
+@dataclass(frozen=True)
+class _TestModule:
+    """시작 코드 테스트 파일 하나에서 새 명령을 가리키는 것들 (_starter_stub_tests)."""
+
+    commands: tuple[str, ...]  # 새 명령 스크립트 경로 (pipeline/build_revenue.py)
+    values: dict[str, ast.expr]  # 모듈 수준 이름 = 값 — 명령 경로·인자 목록 상수를 따라간다
+    funcs: dict[str, _PyFunc]  # 모듈 수준 함수
+    # 새 명령 모듈에서 가져온 이름 (from pipeline.x import main · import pipeline.x as m)
+    imported: frozenset[str]
+
+    def is_command(self, value: str) -> bool:
+        return any(
+            value in (c, PurePosixPath(c).name, c.removesuffix(".py").replace("/", "."))
+            or value.endswith("/" + c)
+            for c in self.commands
+        )
+
+    def strings(self, node: ast.AST, seen: frozenset[str] = frozenset()) -> list[str]:
+        """노드 안 문자열 상수 — 모듈 수준 이름은 그 값까지."""
+        out: list[str] = []
+        for n in ast.walk(node):
+            if isinstance(n, ast.Constant) and isinstance(n.value, str):
+                out.append(n.value)
+            elif isinstance(n, ast.Name) and n.id in self.values and n.id not in seen:
+                out += self.strings(self.values[n.id], seen | {n.id})
+        return out
+
+    def runs_command(self, node: ast.AST) -> bool:
+        return any(self.is_command(s) for s in self.strings(node))
+
+
+def _test_module(tree: ast.Module, commands: Sequence[str]) -> _TestModule:
+    modules = {c.removesuffix(".py").replace("/", ".") for c in commands}
+    values: dict[str, ast.expr] = {}
+    funcs: dict[str, _PyFunc] = {}
+    imported: set[str] = set()
+    for node in tree.body:
+        if isinstance(node, ast.Assign):
+            values.update({t.id: node.value for t in node.targets if isinstance(t, ast.Name)})
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and node.value:
+            values[node.target.id] = node.value
+        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            funcs[node.name] = node
+        elif isinstance(node, ast.ImportFrom) and node.module in modules and not node.level:
+            imported |= {a.asname or a.name for a in node.names}
+        elif isinstance(node, ast.Import):
+            imported |= {a.asname or a.name for a in node.names if a.name in modules}
+    return _TestModule(tuple(commands), values, funcs, frozenset(imported))
+
+
+def _py_tests(tree: ast.Module) -> list[_PyFunc]:
+    """pytest 가 모으는 테스트 함수 — 모듈의 test… 와 Test… 클래스 안의 test…."""
+    out: list[_PyFunc] = []
+    for node in tree.body:
+        body = (
+            node.body if isinstance(node, ast.ClassDef) and node.name.startswith("Test") else [node]
+        )
+        out += [
+            n
+            for n in body
+            if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name.startswith("test")
+        ]
+    return out
+
+
+def _dotted(node: ast.expr) -> str:
+    """호출 대상의 점 이름 — main · m.main · pipeline.build_revenue.main (이름이 아니면 빈 문자열)."""
+    parts: list[str] = []
+    while isinstance(node, ast.Attribute):
+        parts.append(node.attr)
+        node = node.value
+    return ".".join([node.id, *reversed(parts)]) if isinstance(node, ast.Name) else ""
+
+
+def _option_args(strings: Sequence[str]) -> bool:
+    """실행 인자에 옵션이 있고 도움말 요청이 아님."""
+    return not _HELP_FLAGS.intersection(strings) and any(_CLI_OPTION.match(s) for s in strings)
+
+
+def _runs_with_options(fn: _PyFunc, m: _TestModule, runners: Collection[str]) -> bool:
+    """새 명령을 옵션과 함께 실행 — 인자 목록 그대로([sys.executable, "pipeline/x.py", "--date", …]), 그 명령을 실행하는 도우미 함수에
+    옵션을 넘김, 새 명령 모듈의 main([...]) 호출."""
+    for n in ast.walk(fn):
+        if isinstance(n, (ast.List, ast.Tuple)) and m.runs_command(n):
+            if _option_args(m.strings(n)):
+                return True
+        elif isinstance(n, ast.Call):
+            name = _dotted(n.func)
+            main = name.rpartition(".")[2] == "main" and name.split(".")[0] in m.imported
+            if name in runners or main:
+                args = [*n.args, *(k.value for k in n.keywords)]
+                if _option_args([s for a in args for s in m.strings(a)]):
+                    return True
+    return False
+
+
+def _exit2_only(fn: _PyFunc, m: _TestModule) -> bool:
+    """실행 결과를 종료 코드 2(인자 오류 — argparse)로만 확인 — 뼈대의 인자 검사라 구현 뒤에도 그대로다."""
+    codes: list[tuple[type[ast.cmpop], object]] = []
+    for n in ast.walk(fn):
+        if not isinstance(n, ast.Compare):
+            continue
+        sides = [n.left, *n.comparators]
+        if not any(
+            (isinstance(s, ast.Attribute) and s.attr in _EXIT_ATTRS)
+            or (isinstance(s, ast.Call) and _dotted(s.func).split(".")[0] in m.imported)
+            for s in sides
+        ):
+            continue
+        for op, a, b in zip(n.ops, sides, sides[1:], strict=False):
+            const = b if isinstance(b, ast.Constant) else a if isinstance(a, ast.Constant) else None
+            codes.append((type(op), const.value if const is not None else None))
+    return bool(codes) and all(c == (ast.Eq, 2) for c in codes)
+
+
+def _asserts_stub(fn: _PyFunc, m: _TestModule, seen: frozenset[str] = frozenset()) -> bool:
+    """자리 표시의 예외를 확인 — pytest.raises(NotImplementedError)·`"NotImplementedError" in p.stderr` (부르는 모듈 함수 안까지).
+    설명 글(docstring)의 낱말은 보지 않는다."""
+    for n in ast.walk(fn):
+        if isinstance(n, ast.Name):
+            if n.id == _STUB_ERROR:
+                return True
+            if (
+                n.id in m.funcs
+                and n.id not in seen
+                and _asserts_stub(m.funcs[n.id], m, seen | {n.id})
+            ):
+                return True
+        elif isinstance(n, (ast.Compare, ast.keyword)) and any(
+            isinstance(c, ast.Constant) and isinstance(c.value, str) and _STUB_ERROR in c.value
+            for c in ast.walk(n)
+        ):
+            return True
+    return False
+
+
+def _starter_stub_tests(
+    o: Overlay, t: Template, contract: TaskContract | None, spec: SpecView
+) -> list[StaticProblem]:
+    """Python 시작 코드의 기존 테스트가 새 명령의 자리 표시를 단언 — 새 명령을 옵션과 함께 실행해 실패 종료를 보거나 NotImplementedError 를
+    확인하면 기능을 채운 구현(참조 구현·지원자)에서 반드시 깨진다. 새 명령은 `--help`(계약 옵션이 보이는지)와 인자 오류(종료 코드 2)까지만.
+    2026-11-15 g187c-de-kb002 · 2026-11-24 #256 재료 C 알파 2회: '옵션을 주면 종료 코드 1 · stderr 에 NotImplementedError' 를 단언해 참조 구현이
+    모두 깼다 — 저장된 데이터 시작 코드 32개 중 3개, 셋 다 빌드 실패. Java 의 새 API 호출 검사(_starter_new_api_tests)는 HTTP 만 본다."""
+    if contract is None or not is_python(t.manifest):
+        return []
+    existing = existing_endpoints(contract, spec)
+    commands = [e.path for e in contract.endpoints if e.method is None and e not in existing]
+    if not commands:
+        return []
+    hits: list[str] = []
+    for f in o.files:
+        name = PurePosixPath(f.path).name
+        if not (f.path.endswith(".py") and (name.startswith("test_") or name.endswith("_test.py"))):
+            continue
+        try:
+            tree = ast.parse(f.content)
+        except SyntaxError:
+            continue
+        m = _test_module(tree, commands)
+        runners = {
+            k
+            for k, fn in m.funcs.items()
+            if not k.startswith("test")
+            and any(
+                isinstance(n, (ast.List, ast.Tuple)) and m.runs_command(n) for n in ast.walk(fn)
+            )
+        }
+        for fn in _py_tests(tree):
+            touches = m.runs_command(fn) or any(
+                isinstance(n, ast.Name) and (n.id in m.imported or n.id in runners)
+                for n in ast.walk(fn)
+            )
+            if touches and (
+                _asserts_stub(fn, m)
+                or (_runs_with_options(fn, m, runners) and not _exit2_only(fn, m))
+            ):
+                hits.append(f"{f.path}::{fn.name}")
+    if not hits:
+        return []
+    return [
+        StaticProblem(
+            o.target,
+            f"시작 코드의 기존 테스트가 새 명령({', '.join(commands)})의 자리 표시를 단언함: {', '.join(hits[:4])} — "
+            "새 명령을 옵션과 함께 실행해 실패 종료를 보거나 NotImplementedError 를 확인하면 기능을 채운 구현에서 반드시 깨진다. "
+            "새 기능 테스트는 쓰지 않는다 (지원자 몫) — 새 명령은 `--help` 가 계약 옵션을 보여 주는지까지만 확인한다",
+        )
+    ]
 
 
 def _skipped_tests(o: Overlay, t: Template) -> list[StaticProblem]:

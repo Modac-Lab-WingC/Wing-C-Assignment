@@ -32,6 +32,7 @@ from task_spec.prompting import PromptRegistry, assemble
 from task_spec.schemas import (
     AcceptedDesign,
     FeatureSeed,
+    ForbiddenStorage,
     GeneratedFile,
     GeneratedFiles,
     GenHiddenInput,
@@ -40,12 +41,13 @@ from task_spec.schemas import (
     GenRefInput,
     GenRefInputV3,
     GenStarterInput,
-    GenStarterInputV3,
+    GenStarterInputV4,
     GenTrapInput,
     GenTrapOutput,
     GenVariantInput,
     GenVariantOutput,
     HiddenPlan,
+    MaterialGuide,
     NodeError,
     Provenance,
     TaskContract,
@@ -53,8 +55,10 @@ from task_spec.schemas import (
 )
 from task_spec.schemas.build import Fault, FileKind, PublicTest
 from task_spec.schemas.template import FailureReason, HiddenHelper, SlotKind, TemplateManifest
+from task_spec.starter.auth_rule import locked_existing
 from task_spec.starter.config_merge import merge_config
 from task_spec.starter.contract import SpecView, existing_endpoints
+from task_spec.starter.hand_refs import HandReferences
 from task_spec.starter.hidden_helpers import (
     render_contract_case,
     render_persistence_check,
@@ -62,7 +66,15 @@ from task_spec.starter.hidden_helpers import (
 )
 from task_spec.starter.init_scripts import ensure_statements
 from task_spec.starter.java_imports import ensure_java_imports
-from task_spec.starter.render import contract_markdown, public_scenario, render_params
+from task_spec.starter.material_guide import hidden_text as guide_hidden_text
+from task_spec.starter.material_guide import public_text as guide_public_text
+from task_spec.starter.material_guide import with_guide
+from task_spec.starter.render import (
+    candidate_contract,
+    contract_markdown,
+    public_scenario,
+    render_params,
+)
 from task_spec.starter.seed_rows import RowRange, allocate_rows
 from task_spec.starter.seed_sql import render_seed_sql
 from task_spec.starter.skeleton import render_skeleton
@@ -244,11 +256,22 @@ def fault_text(f: Fault, apis: Mapping[str, str] | None = None) -> str:
 
 def existing_apis(task: TaskItem, contract: TaskContract) -> list[str]:
     """이미 있는 기능 (시작 코드가 완전히 동작하게 만든다) — 판정은 contract.existing_endpoints (계약 표시 + 명세에 나온 경로).
-    2026-11-07 알파 테스트: 명세가 "거래 상태 변경 API" 라고만 써 목록이 비자 시작 코드가 범위를 짐작했다 → 계약 표시를 먼저."""
-    return [
-        f"{e.method or ''} {e.path} — {e.summary}".strip()
-        for e in existing_endpoints(contract, SpecView.from_task(task))
-    ]
+    2026-11-07 알파 테스트: 명세가 "거래 상태 변경 API" 라고만 써 목록이 비자 시작 코드가 범위를 짐작했다 → 계약 표시를 먼저.
+    새 발급 API(로그인)의 값이 필요한 기존 API 는 목록에 두되(구현은 해야 한다) 기존 기능 테스트에서 부르지 않는다고 줄에 적는다
+    (auth_rule.locked_existing — 시작 코드 검사와 같은 판정)."""
+    existing = existing_endpoints(contract, SpecView.from_task(task))
+    locked = {x.endpoint.endpoint_id: x for x in locked_existing(contract, existing)}
+    out: list[str] = []
+    for e in existing:
+        line = f"{e.method or ''} {e.path} — {e.summary}".strip()
+        if (x := locked.get(e.endpoint_id)) is not None:
+            line += (
+                f" [기존 기능 테스트에서 부르지 않는다 — 새로 만드는 {x.issuer.method} {x.issuer.path} 가 발급하는 {x.rule.header} 가 "
+                f"필요해 시작 코드로는 통과하는 값을 만들 수 없고, 새 기능을 구현하면 이 요청은 {x.rule.denied_status} 이 된다. "
+                "이 API 의 기존 동작은 시드·저장소 수준으로 확인한다]"
+            )
+        out.append(line)
+    return out
 
 
 def _lines(items: Sequence[str]) -> str:
@@ -290,17 +313,32 @@ def public_text(public: Overlay | None) -> str:
     return files_text(public.files) if public is not None else NONE
 
 
+def storage_rules_text(forbidden: Sequence[ForbiddenStorage]) -> str:
+    """시작 코드에 두지 않을 저장 (함정 틀이 금지한 저장 엔티티, 설계 검사 #332 T-F2) — 이름만. 틀의 why(LLM 글, 해법이 들어 있을 수
+    있음)는 싣지 않는다 (B-F10). 정적 검사(_starter_forbidden_storage)가 같은 목록으로 막는다."""
+    if not forbidden:
+        return NONE
+    return "\n".join(
+        f"- {s.entity} — 이 상태를 테이블·엔티티·저장소·조회 메서드로 두지 않는다 (흔한 구현의 저장 방식, 설계는 지원자 몫)"
+        for s in forbidden
+    )
+
+
 def starter_input(
     task: TaskItem,
     contract: TaskContract,
     template: Template,
     note: str | None = None,
     public: Overlay | None = None,
+    forbidden: Sequence[ForbiddenStorage] = (),
 ) -> GenStarterInput:
     m = template.manifest
-    return GenStarterInputV3(
+    return GenStarterInputV4(
         stack=stack_text(m),
-        template_files=_with_app_types(template_files_text(template), contract, template),
+        # 뼈대·앱 계약 타입은 지원자가 받는 판 그대로 (얇은 판이면 엔드포인트 요약 없음 — render.candidate_contract)
+        template_files=_with_app_types(
+            template_files_text(template), candidate_contract(task, contract), template
+        ),
         slots=slots_text(m, "starter"),
         existing_apis=_lines(existing_apis(task, contract)),
         title=task.title or NONE,
@@ -310,6 +348,7 @@ def starter_input(
         contract=contract_markdown(contract, tables=template.manifest.naming.table),
         revision_note=note or NONE,
         public_tests=public_text(public),
+        storage_rules=storage_rules_text(forbidden),
     )
 
 
@@ -325,6 +364,9 @@ def public_input(
     m = template.manifest
     doc = template.hidden / "PUBLIC.md"
     api = doc.read_text("utf-8") if doc.is_file() else NONE
+    api = _with_guide_text(
+        api, guide_public_text(template)
+    )  # 재료가 정한 공개 테스트 입력 규칙 (#256)
     helper = render_contract_case(contract, plan, m, audience="public")
     if helper is not None:
         api += helper_block(m, helper, m.public_helper, "공개 테스트 도우미")
@@ -338,6 +380,13 @@ def public_input(
         acceptance_public=_lines([f"{a.ac_id} {a.text}" for a in task.acceptance_public]),
         revision_note=note or NONE,
     )
+
+
+def _with_guide_text(doc: str, extra: str) -> str:
+    """템플릿 문서 뒤에 재료 안내 글 — 안내가 없으면 문서 그대로(입력이 예전과 같다), 문서가 없으면 안내만."""
+    if not extra:
+        return doc
+    return extra.lstrip() if doc == NONE else doc.rstrip("\n") + extra
 
 
 def public_test_line(contract: TaskContract, t: PublicTest, plan: HiddenPlan | None = None) -> str:
@@ -363,6 +412,9 @@ def hidden_input(
     m = template.manifest
     harness = template.hidden / "HARNESS.md"
     api = harness.read_text("utf-8") if harness.is_file() else NONE
+    api = _with_guide_text(
+        api, guide_hidden_text(template)
+    )  # 재료 안내 — 이 재료의 숨은 테스트 규칙·예시 (#256)
     helper = render_contract_case(contract, plan, m)
     if (
         helper is not None
@@ -445,12 +497,12 @@ def naive_input(
     template: Template,
     starter: Overlay,
     seed: FeatureSeed,
-    keep_traps: Sequence[str] = (),
     note: str | None = None,
     public: Overlay | None = None,
 ) -> GenRefInput:
-    """흔한 구현 — 재료의 naive_impl 만 (깨지는 이유는 주지 않는다: 알면 피해 간다). keep_traps = 하나만 놓친 판에서 지킬 숨은 요구."""
-    keep = [t.description for t in task.traps if t.trap_id in keep_traps]
+    """흔한 구현 — 재료의 naive_impl 만 (깨지는 이유는 주지 않는다: 알면 피해 간다). 모든 숨은 요구를 놓친 판 하나뿐이라 '지킬 것'
+    칸은 비운다 — 하나만 놓친 판(지킬 숨은 요구)은 넘기는 곳이 없어 지웠다 (#243, 숨은 요구 여러 개를 지원할 때 다시 설계).
+    칸은 gen_accepted 와 같이 쓰고 옛 판 프롬프트도 렌더하므로 남긴다."""
     goal = seed.naive_impl
     if (
         template.manifest.naive_conditions
@@ -458,7 +510,7 @@ def naive_input(
         goal += "\n\n이 스택에서 위 구조를 설명대로 동작하게 쓰는 법:\n" + _lines(
             [f"- {c}" for c in template.manifest.naive_conditions]
         )
-    return _ref_input(task, contract, template, starter, goal, _lines(keep), note, public)
+    return _ref_input(task, contract, template, starter, goal, NONE, note, public)
 
 
 def accepted_input(
@@ -624,11 +676,22 @@ class BuildInputs:
     template: Template
     seed: FeatureSeed | None = None
     avoid_terms: tuple[str, ...] = ()
+    # 재료 손 구현 묶음 (#256 3단계, 손 구현 관문 ⑫) — 없으면 관문을 돌지 않는다. 생성기 입력에는 쓰지 않는다
+    references: HandReferences | None = None
+    # 재료 숨은 안내 (#256 재료 옮기기) — 템플릿에 합쳐 붙인다 (사유·허용 구현 조건·생성기 입력의 재료 안내). 없으면 템플릿 그대로
+    guide: MaterialGuide | None = None
+    # 함정 틀이 금지한 저장 엔티티 (#318) — 정적 검사가 시작 코드에서 막는다 (설계 검사 #332 T-F2). 생성기 입력에는 아직 쓰지 않는다
+    forbidden_storage: tuple[ForbiddenStorage, ...] = ()
+    # 재료의 원인 기술 용어 — 정적 검사의 공개 쪽 누설 대조에만 (설계 검사 #332 T-F7). 생성기 입력에는 쓰지 않는다
+    check_terms: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
-        # 재료가 사유를 적었으면 빌드의 모든 생성기 입력·정적 검사가 그 사유 목록만 본다 (계약 단계 plan_contract.for_material 과 같은 목록)
+        # 재료 안내를 합친 뒤, 재료가 사유를 적었으면 빌드의 모든 생성기 입력·정적 검사가 그 사유 목록만 본다
+        # (계약 단계 plan_contract.for_material 과 같은 순서·목록)
+        template = with_guide(self.template, self.guide)
         if self.seed is not None:
-            object.__setattr__(self, "template", restrict_reasons(self.template, self.seed.reasons))
+            template = restrict_reasons(template, self.seed.reasons)
+        object.__setattr__(self, "template", template)
 
     def check(
         self,
@@ -647,6 +710,8 @@ class BuildInputs:
             seed=self.seed,
             avoid_terms=self.avoid_terms,
             hidden_cases_only=cases,
+            forbidden_storage=self.forbidden_storage,
+            check_terms=self.check_terms,
         )
         return res.for_target(KIND_TARGET[overlay.kind])
 
@@ -726,8 +791,11 @@ def _app_overlay(
 ) -> Callable[[list[GeneratedFile]], Overlay]:
     """앱 쪽 계약 타입(src/api/contract-types.ts)은 코드가 쓴다 — 생성기가 같은 경로를 쓰면 버리고, 시작 코드에는 코드 판을 넣는다
     (참조 구현은 시작 코드 위에 놓이므로 시작 코드 판이 그대로 쓰인다)."""
-    types = render_app_types(b.contract, b.template.manifest)
-    skel = render_skeleton(b.contract, b.template.manifest)
+    shown = candidate_contract(
+        b.task, b.contract
+    )  # 지원자가 받는 파일 — 얇은 판이면 요약 없는 주석
+    types = render_app_types(shown, b.template.manifest)
+    skel = render_skeleton(shown, b.template.manifest)
     if types is None and not skel:
         return _overlay(kind, label)
 
@@ -756,7 +824,7 @@ async def gen_starter(
 ) -> GenResult:
     return await _generate(
         "gen_starter",
-        lambda n: starter_input(b.task, b.contract, b.template, n, public),
+        lambda n: starter_input(b.task, b.contract, b.template, n, public, b.forbidden_storage),
         _app_overlay(b, "starter"),
         b.check,
         llm=llm,
@@ -888,7 +956,7 @@ async def gen_hidden(
 ) -> GenResult:
     """숨은 테스트 — 케이스마다 따로 (동시에) 부르고 합친다. 입력 계획에는 그 케이스만 보이고, 도우미·조절값은 계획 전체로 코드가 쓴다.
     수리(previous)는 사유가 가리키는 케이스만 그 케이스의 이전 파일로 다시 만들고, 다른 케이스 파일은 그대로 둔다.
-    keep_previous: 재요청 뒤에도 문제가 남으면 이전 파일을 그대로 둘 케이스 — 빌드가 고른다 (사유 게이트가 모두 ③·③' 이고
+    keep_previous: 재요청 뒤에도 문제가 남으면 이전 파일을 그대로 둘 케이스 — 빌드가 고른다 (사유 게이트가 모두 ③ 이고
     직전 검증에서 허용 구현이 모두 그 케이스를 통과한 것만, build._keepable_cases). 그 밖의 수리는 이전 파일이 올바른 구현에 맞는지
     모르니 비운다 — 남기면 같은 실패가 되풀이된다.
     2026-11-09 (사용자 결정): 한 번에 모든 케이스를 쓰면 한 케이스의 문제로 숨은 테스트 전체를 다시 만들어, 맞던 케이스도 바뀔 수 있다."""
@@ -983,24 +1051,18 @@ async def gen_naive(
     llm: LLMClient,
     prompts: PromptRegistry,
     ontology_version: str,
-    keep_traps: Sequence[str] = (),
     note: str | None = None,
     previous: Overlay | None = None,
     public: Overlay | None = None,
 ) -> GenResult:
+    """흔한 구현 — 모든 숨은 요구를 놓친 판(naive-all) 하나 (#243)."""
     if b.seed is None:
         raise ValueError("gen_naive 는 재료(feature seed)의 흔한 구현 설명이 필요하다")
     seed = b.seed
-    label = (
-        "naive-all"
-        if not keep_traps
-        else "naive-miss-"
-        + "-".join(t.trap_id for t in b.task.traps if t.trap_id not in keep_traps)
-    )
     return await _generate(
         "gen_naive",
-        lambda n: naive_input(b.task, b.contract, b.template, starter, seed, keep_traps, n, public),
-        _app_overlay(b, "ref_naive", label),
+        lambda n: naive_input(b.task, b.contract, b.template, starter, seed, n, public),
+        _app_overlay(b, "ref_naive", "naive-all"),
         b.check,
         llm=llm,
         prompts=prompts,

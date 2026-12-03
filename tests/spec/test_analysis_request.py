@@ -13,7 +13,7 @@ import pytest
 from task_spec.llm import Completion, FakeBackend, LLMClient
 from task_spec.nodes import spec as spec_mod
 from task_spec.nodes.spec import make_draft_spec
-from task_spec.prompting import PromptRegistry
+from task_spec.prompting import PromptError, PromptRegistry
 from task_spec.schemas import (
     ApprovalDecision,
     DraftAnalysisOutput,
@@ -108,6 +108,14 @@ def test_input_has_public_fields_but_no_hidden_requirement() -> None:
 
 def test_good_draft_passes_the_checks() -> None:
     assert check_analysis_draft(DraftAnalysisOutput.model_validate(_good()), _task(), _ctx()) == []
+
+
+def test_hanja_in_the_request_is_a_reask_reason() -> None:
+    """요청 글도 지원자에게 보이는 글 — 명세 초안과 같은 한자 기준 (2026-11-30 사용자 '한자는 막는다')."""
+    d = _good()
+    d["request"] = d["request"] + " 결과를 确认해 주세요."
+    problems = check_analysis_draft(DraftAnalysisOutput.model_validate(d), _task(), _ctx())
+    assert any(p.startswith("한자가 섞인 말이 나옴: 确认") for p in problems)
 
 
 @pytest.mark.parametrize(
@@ -259,7 +267,7 @@ def test_fact_and_clarification_overlap_is_only_flagged() -> None:
 async def test_spec_node_runs_analysis_only_when_the_prompt_has_current(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """CURRENT 가 있으면 기능형 서술 뒤 요청 글·사실을 붙이고 판 키에 그 판을 넣는다. 없으면(지금 저장소) 건너뛴다."""
+    """CURRENT 가 있으면(지금 저장소 — v3, 2026-11-17 사용자 결정 (나)) 기능형 서술 뒤 요청 글·사실을 붙이고 판 키에 그 판을 넣는다. 없으면 건너뛴다."""
 
     async def fake_build(*args: Any, **kw: Any) -> CommonDraft:
         built = await build_common(*args, **kw)
@@ -288,7 +296,7 @@ async def test_spec_node_runs_analysis_only_when_the_prompt_has_current(
     class _NoCurrent(_Prompts):
         def get(self, task: str, version: int | None = None):  # type: ignore[no-untyped-def]
             if task == "draft_analysis_request" and version is None:
-                return _REGISTRY.get(task)  # CURRENT 없음 → PromptError
+                raise PromptError("CURRENT 없음")  # 저장소 상태와 무관하게 CURRENT 가 없는 경우
             return super().get(task, version)
 
     fake = FakeBackend().push(Completion(json.dumps(_fdraft(), ensure_ascii=False)))
@@ -372,4 +380,25 @@ def test_v3_still_links_when_the_generator_did_not() -> None:
     out = DraftAnalysisOutputV2.model_validate(_v3(acceptance_links=_good()["acceptance_links"]))
     assert check_analysis_draft(out, _task(), _ctx()) == []
     out = DraftAnalysisOutputV2.model_validate(_v3())
+    assert any("p1 에 req_ids 가 없음" in p for p in check_analysis_draft(out, _task(), _ctx()))
+
+
+def test_link_defects_the_spec_draft_left_are_not_sent_back() -> None:
+    """설계 검사 #332 S-F15: 모든 공개 수용 기준에 req_ids 가 이미 있으면 이 단계는 연결을 쓰지 않는다(preview·프롬프트 v3) — 명세
+    초안이 남긴 '가리키는 공개 수용 기준이 없는 요구'를 재요청해도 고칠 수 없다. 연결을 쓸 수 있는 명세에서는 그대로 재요청한다."""
+    t = _linked_task()
+    orphaned = t.model_copy(
+        update={
+            "acceptance_public": [
+                a.model_copy(update={"req_ids": ["r1"]}) for a in t.acceptance_public
+            ]
+        }
+    )
+    out = DraftAnalysisOutputV2.model_validate(_v3())
+    assert not [
+        p
+        for p in check_analysis_draft(out, orphaned, _ctx())
+        if "가리키는 공개 수용 기준이 없는 요구" in p
+    ]
+    # 연결이 빈 공개 수용 기준이 있으면 이 단계가 고칠 수 있다 — 그대로 재요청
     assert any("p1 에 req_ids 가 없음" in p for p in check_analysis_draft(out, _task(), _ctx()))

@@ -12,6 +12,8 @@ from typing import Literal
 
 from pydantic import BaseModel
 
+from task_spec.schemas import CareerLevel, CareerSource
+
 MAX_TERMS = 5
 
 
@@ -23,6 +25,28 @@ def like_patterns(q: str) -> list[str]:
         esc = t.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
         out.append(f"%{esc}%")
     return out
+
+
+# postings/company.company_id 와 같은 규칙 (SQL regexp_replace 용). Python split() 이 지우는 NBSP·전각 공백도 — 웹에서 복사한 회사 이름이
+# 어긋나지 않게 (2026-11-20 리뷰)
+COMPANY_NOISE = r"\(주\)|㈜|주식회사|\(유\)|유한회사|[\s\u00a0\u3000]"
+
+
+@dataclass(frozen=True)
+class CompanyFilter:
+    """한 회사 공고만 (GET /postings?company=). 사람이 정한 회사(posting_company)가 공고 데이터보다 먼저다 —
+    include 는 정한 회사가 이 회사인 공고, exclude 는 다른 회사로 정한 공고."""
+
+    key: str  # company_id 값
+    include: tuple[str, ...] = ()
+    exclude: tuple[str, ...] = ()
+
+    def sql(self, company_col: str = "company", id_col: str = "id") -> tuple[str, list[object]]:
+        clause = (
+            f"((lower(regexp_replace(coalesce({company_col}, ''), %s, '', 'g')) = %s OR {id_col} = ANY(%s))"
+            f" AND NOT {id_col} = ANY(%s))"
+        )
+        return clause, [COMPANY_NOISE, self.key, list(self.include), list(self.exclude)]
 
 
 @dataclass(frozen=True)
@@ -51,3 +75,6 @@ class PostingHit(BaseModel):
     sub: str | None = None
     industry_id: str | None = None
     in_pilot: bool = False
+    # 신입·경력 (postings/career.py) — 사람이 정한 값(confirmed)이 먼저, 없으면 공고 문구 추정(posting_text), 둘 다 없으면 null
+    career_level: CareerLevel | None = None
+    career_level_source: CareerSource | None = None

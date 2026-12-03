@@ -19,6 +19,7 @@
 
 from __future__ import annotations
 
+import json
 import math
 import re
 from collections import Counter
@@ -28,6 +29,7 @@ from pathlib import PurePosixPath
 from typing import Literal
 
 from task_spec.schemas.build import (
+    AppSetting,
     ContractField,
     Endpoint,
     Entity,
@@ -38,14 +40,19 @@ from task_spec.schemas.build import (
     UiElement,
 )
 from task_spec.schemas.domain import HiddenFault, TaskItem
-from task_spec.schemas.incident import FeatureSeed, HarnessRule
+from task_spec.schemas.incident import FeatureSeed, HarnessRule, MaterialInterface
 from task_spec.schemas.template import HarnessParam, TemplateManifest
+from task_spec.schemas.trap_frame import ForbiddenStorage
 from task_spec.spec.feature import ORDINAL_FAULT, find_terms
 from task_spec.starter.auth_rule import auth_flags, auth_problems, unreachable_targets
 from task_spec.starter.feasibility import feasibility_problems
 from task_spec.starter.field_types import non_null
 from task_spec.starter.field_types import parse as parse_field
+from task_spec.starter.forbidden_storage import forbidden_for
 from task_spec.starter.header_values import header_problems
+from task_spec.starter.hidden_helpers import COUNT_REASON, count_helper, count_targets
+from task_spec.starter.hygiene import hygiene_hits
+from task_spec.starter.interface import interface_problems, without_fixed
 from task_spec.starter.seed_rows import (
     case_rows_problems,
     row_target_problems,
@@ -76,6 +83,11 @@ class SpecView:
     req_texts: dict[str, str] = field(
         default_factory=dict
     )  # r* → 공식 요구 문장 (새로 추가하는 API 인지 — _added_marked_existing)
+    # 1단계 자료 제목 — 지원자 README '진행 방식' 의 자료 목록 줄 (render.py). README 검사가 명세 검사와 같은 허용으로 본다
+    artifact_titles: tuple[str, ...] = ()
+    # 공개 수용 기준 p* → 그 기준이 확인하는 공개 요구 r* (명세 acceptance_public[].req_ids — 예전 판 명세는 비어 있음). 수용 기준만
+    # refs 에 적은 계약 요소를 그 요구에 잇는다 (fit_covers)
+    ac_reqs: dict[str, tuple[str, ...]] = field(default_factory=dict)
 
     @classmethod
     def from_task(cls, task: TaskItem) -> SpecView:
@@ -98,6 +110,8 @@ class SpecView:
             ),
             hidden_faults={h.ac_id: tuple(h.faults) for h in task.acceptance_hidden if h.faults},
             req_texts={r.req_id: r.text for r in task.requirements},
+            artifact_titles=tuple(a.title for a in task.artifacts),
+            ac_reqs={a.ac_id: tuple(a.req_ids) for a in task.acceptance_public if a.req_ids},
         )
 
 
@@ -157,6 +171,21 @@ def _column_values(text: str, columns: list[re.Pattern[str]]) -> list[str]:
     return found
 
 
+# 값 바로 뒤 ':숫자' — 시각(09:00)이다. 표기 패턴(`in[-_ ]?flight\s*…`)이 줄을 넘어 다음 줄 시각을 값으로 잡았다 (2026-11-27 알파 sql339-2:
+# `http_requests_in_flight` 다음 줄 `09:00` 의 09 를 동시 요청 수로 읽어, 계약 검사가 '명세 자료의 값(09)'으로 안내). 템플릿의 표기 패턴은
+# 같은 판에서 고치지 않는 칸(harness_params)이라 읽는 쪽에서 거른다 — 운영 판에도 같은 패턴이 있다
+_TIME_AFTER = re.compile(r":\d")
+
+
+def pattern_values(rx: re.Pattern[str], text: str) -> list[str]:
+    """표기 패턴(그룹 1 = 값)이 글에서 잡은 값 — 시각 꼴은 뺀다. 계약 검사(extract_values)와 보정(calibrate.spec_values)이 같이 쓴다."""
+    return [
+        m.group(1).strip()
+        for m in rx.finditer(text)
+        if m.group(1) and not _TIME_AFTER.match(text, m.end(1))
+    ]
+
+
 def extract_values(param: HarnessParam, texts: Iterable[str]) -> list[str]:
     """표기 패턴(그룹 1)·표 열 이름으로 명세 글에서 이 조절값의 값을 뽑는다. 못 뽑으면 빈 목록 = "명세에 없음"."""
     texts = list(texts)
@@ -164,7 +193,7 @@ def extract_values(param: HarnessParam, texts: Iterable[str]) -> list[str]:
     for pattern in param.spec_patterns:
         rx = re.compile(pattern)
         for text in texts:
-            found += [m.group(1).strip() for m in rx.finditer(text) if m.group(1)]
+            found += pattern_values(rx, text)
     if param.spec_columns:
         cols = [re.compile(c, re.IGNORECASE) for c in param.spec_columns]
         for text in texts:
@@ -207,7 +236,7 @@ def _norm(text: str) -> str:
     return " ".join(text.split())
 
 
-# 단위가 붙은 수 — 조절값 단위(이름 끝 _ms·_s)로 환산해 맞춰 본다
+# 단위가 붙은 수 — 조절값 단위(이름 끝 _ms·_s)로 환산해 맞춰 본다. 단위 뒤에 한글이 이어지면 조사·어미일 때만 단위다 (_timed)
 _TIMED = re.compile(r"(\d[\d,]*(?:\.\d+)?)\s*(ms|밀리초|초|sec|s|분|min)(?![A-Za-z])", re.I)
 _UNIT_MS = {
     "ms": 1.0,
@@ -218,6 +247,16 @@ _UNIT_MS = {
     "분": 60000.0,
     "min": 60000.0,
 }
+
+
+def _timed(text: str) -> list[tuple[str, str]]:
+    """글 속 시간 값 (수, 단위) — 단위 바로 뒤가 조사·어미가 아닌 한글이면 다른 낱말이라 뺀다 (_time_word 와 같은 기준).
+    #238: 뒤 막기가 영문만 막아 '50 초과'를 50초, '3분기'를 3분, '초기'를 초로 읽어 근거 후보(timed_hints)·환산(_converted)에 넣었다."""
+    return [
+        (m.group(1), m.group(2))
+        for m in _TIMED.finditer(text)
+        if _time_word(text[m.start(2) : m.end(2) + 1]) is not None
+    ]
 
 
 def timed_matches(name: str, value: HarnessValue, texts: Iterable[str]) -> list[str]:
@@ -288,7 +327,7 @@ def _converted(quote: str, unit: str) -> set[float]:
     2026-11-10 nplus1-e: 'p50 은 11.4ms' 로 query_delay_ms=12, '목표는 500ms' 로 request_timeout_s=1 을 냈는데
     인용 안에 12·1 이 그대로 없다고 거절했다 (정수 조절값이라 반올림·초 단위 올림이 맞다)."""
     out: set[float] = set()
-    for raw, u in _TIMED.findall(quote):
+    for raw, u in _timed(quote):
         n = _number(raw)
         if n is None:
             continue
@@ -310,7 +349,7 @@ def timed_hints(name: str, texts: Iterable[str], limit: int = TIMED_CANDIDATES) 
     for text in texts:
         for line in text.splitlines():
             line = line.strip()
-            if _TIMED.search(line) and line not in out:
+            if _timed(line) and line not in out:
                 out.append(line[:MAX_QUOTE])
     return out[:limit]
 
@@ -336,6 +375,14 @@ def _listed_value_ok(value: HarnessValue, quote: str) -> bool:
 _RULE_SKIP = re.compile(r"\d{4}-\d{1,2}-\d{1,2}|\d{1,2}:\d{2}(?::\d{2})?|\d[\d,]*(?:\.\d+)?\s*%")
 # 공백 하나 뒤에 와도 단위로 보는 말 — 그 밖의 말은 다음 항목이다 ('19.8 p95' · '35.1 최대' · '3.1 스크롤')
 _COUNT_UNITS = ("건", "개", "명", "회", "번", "행", "배", "대", "곳", "줄")
+# 개수가 아닌 양의 단위 — 배수·기간·돈·크기 (시간 단위는 _time_word). 개수 조절값의 값에 붙으면 다른 종류이고, 그 밖에 붙은 말(조사·어미)은
+# 단위가 아니다. 2026-11-19 운영 ct-d367bb7b2d4c-b1: 개수 조절값이 '개수 단위나 단위 없음'만 받아 원문 '동시 활성 요청 수가 24로' 의
+# 조사 '로'를 단위로 보고 맞는 근거를 세 번 다 거절했다 — 조사는 열거하지 않고 단위만 알아본다. '만큼'은 배수 '만'이 아니라 조사
+_NON_COUNT = ("만", "억", "천", "시간", "일", "주", "개월", "년", "원", "gb", "mb", "kb", "tb")
+# 수 바로 뒤의 비교 말 — 단위가 아니다 ('동시 요청 50 초과' · '50초과' · '2 이상'). 개수 조절값에서는 단위 없는 수로 보고, 시간 조절값에서는
+# 시간 값이 아니다 (머리 줄 단위가 있으면 그 단위). #238: '초과'를 '초'로 읽어 개수 값 '50 초과'를 wrong_unit 으로 재요청했고(같은 근거뿐이면
+# 계약 실패), 시간 조절값은 개수 문장 '2 초과'를 2초로 받아 통과시켰다
+_COMPARE = ("초과", "이상", "이하", "미만")
 # 머리 줄의 단위 표기 — '왕복 시간 (ms)' · '단위: 초'. 단위 없는 수는 이 단위
 _RULE_HEAD = re.compile(
     r"\(\s*(?:단위\s*[:：]?\s*)?(ms|밀리초|초|sec|s|분|min)\s*\)|단위\s*[:：]\s*(ms|밀리초|초|sec|s|분|min)(?![A-Za-z])",
@@ -344,9 +391,18 @@ _RULE_HEAD = re.compile(
 # 값 앞 이름표 — 백분위·평균·최대 등 (재료 규칙의 이름표와 함께 찾는다)
 _RULE_STAT = r"[pP]\d{2,3}(?:\.\d)?|평균|중앙값|최댓값|최솟값|최대|최소|avg|mean|median|max|min"
 _RULE_LEAD = 16  # 이름표를 찾는 값 앞 글자 수 (앞 토큰이 끝난 뒤부터)
-# 시간 단위 낱말 — 앞에서부터 맞춘다 ('ms' 를 's' 보다 먼저). 's' 는 낱말 전체일 때만 ('sql' 은 단위가 아니다)
+# 시간 단위 낱말 — 앞에서부터 맞춘다 ('ms' 를 's' 보다 먼저). 뒤에 영문 글자가 이어지면 단위가 아니다 ('sql'·'msgs'·'minimum')
 _TIME_WORDS = ("밀리초", "sec", "min", "ms", "분", "초", "s")
-_TOK_NUM = r"\d(?:[\d,]*\d)?(?:\.\d+)?"
+# 시간 단위 바로 뒤에 붙어도 단위로 읽는 한글의 첫 글자 — 조사·어미·의존 명사 ('2초를'·'30분마다'·'2초이내'·'2초초과'·'1분여'·'3초대'·
+# '2초입니다'). 그 밖의 한글이 이어지면 다른 낱말이다 — '초과'·'초기'·'초안'·'분기'·'분석'·'분야' (#238). 받침 없는 '초'·'밀리초' 뒤의
+# '과'는 조사가 아니고('와'가 조사 — '초과'), 받침 있는 '분' 뒤에는 '를·는·로·다·야…' 대신 '을·은·으로·이다·이야…'가 붙는다.
+# 영문 단위(ms·s·sec·min) 뒤의 한글은 늘 조사·어미로 본다 ('500ms의'·'28ms입니다')
+_UNIT_TAIL = "의에도만까부마씩쯤간내후뒤전대째정동짜남여넘이미초밖처뿐조보가인일임입"
+_UNIT_TAIL_OPEN = "를는와로다였며고야나면라"  # 받침 없는 단위 (초·밀리초)
+_UNIT_TAIL_CLOSED = "을은과으"  # 받침 있는 단위 (분)
+# 수 — 쉼표는 세 자리 묶음일 때만 천 단위 구분 (1,200). 그 밖의 쉼표는 나열이라 수를 나눈다 — 예전 꼴(\d[\d,]*\d)은 '85,91,88건'을
+# 한 토큰 859188 로 읽어 '값(8591)과 다름'으로 헛 재요청했다 (설계 검사 #332 T-F5, #318 알파 frame-2·r2-3)
+_TOK_NUM = r"(?:\d{1,3}(?:,\d{3})+(?![\d,]\d)|\d+)(?:\.\d+)?"
 _TOK_WORD = r"[^\s\d.,:;()\[\]{}/|=~～∼<>≤≥·\-–—%]+"
 # 값 토큰 — 수 + 붙은 말, 범위면 '수~수' 째 ('~' 는 띄어 써도, 붙임표는 붙여 쓸 때만 — '3건 - 5건' 은 둘).
 # 앞이 글자·숫자·점·붙임표·빗금이면 수가 아니다 (p50 의 50, EV-2024-011 의 011, 버전 1.2.3 의 뒤쪽, 15/33ms 의 33)
@@ -358,11 +414,32 @@ _SPACED_WORD = re.compile(rf"\s({_TOK_WORD})")
 
 
 def _time_word(word: str) -> str | None:
+    """붙은 말이 시간 단위인가 — 단위 그대로이거나 단위 뒤에 조사·어미만 이어진 말 ('초를'·'ms의'·'분마다'·'초초과').
+    #238: 앞부분만 보아 '초과'·'초기'·'분기'·'msgs'·'minimum' 을 시간 단위로 읽었다."""
     w = word.lower()
     for t in _TIME_WORDS:
-        if w.startswith(t) and (t != "s" or w == "s"):
+        if w.startswith(t) and _unit_tail(t, w[len(t) :]):
             return t
     return None
+
+
+def _non_count(word: str) -> bool:
+    """붙은 말이 개수가 아닌 양의 단위인가 — 시간 단위, 또는 배수·기간·돈·크기 단위로 시작 ('24만건'·'24시간'·'24GB').
+    '24로'·'24입니다'·'24건으로' 처럼 조사·어미·개수 단위는 아니다."""
+    w = word.lower()
+    return bool(_time_word(word)) or (w.startswith(_NON_COUNT) and not w.startswith("만큼"))
+
+
+def _unit_tail(unit: str, rest: str) -> bool:
+    """단위 뒤 글자가 단위를 끊지 않는가 — 없음, 영문 글자가 아닌 것(숫자·기호 — '1분30초'), 한글이면 조사·어미의 첫 글자."""
+    if not rest:
+        return True
+    c = rest[0]
+    if not "가" <= c <= "힣":
+        return not (c.isascii() and c.isalpha())
+    if unit.isascii():
+        return True
+    return c in _UNIT_TAIL + (_UNIT_TAIL_CLOSED if unit == "분" else _UNIT_TAIL_OPEN)
 
 
 @dataclass(frozen=True)
@@ -375,6 +452,7 @@ class _Tok:
         str, ...
     ]  # 끝마다 붙은 말 ('' = 없음) — 범위의 앞 끝에 말이 없으면 뒤 끝의 말을 같이 쓴다
     label: str | None  # 바로 앞 이름표
+    compared: bool = False  # 수 바로 뒤에 비교 말(_COMPARE) — units 에는 넣지 않는다
 
 
 def _value_tokens(quote: str, rule: HarnessRule | None) -> tuple[list[_Tok], str | None]:
@@ -400,11 +478,17 @@ def _value_tokens(quote: str, rule: HarnessRule | None) -> tuple[list[_Tok], str
             _time_word(spaced.group(1)) or spaced.group(1).startswith((*_COUNT_UNITS, *extra))
         ):
             tail, end = spaced.group(1), spaced.end()  # '500 ms' · '14 ~ 16 ms' · '17 건'
+            spaced = None
         if b is None:
             nums, units = (a,), (tail or "",)
         else:  # 범위 — 한 끝에만 말이 붙었으면 두 끝이 같이 쓴다 ('14~16ms' · '14ms~16')
             ua = m.group("ua") or ""
             nums, units = (a, b), (ua or tail or "", tail or ua)
+        # 비교 말은 단위가 아니다 — 붙여 쓴 꼴('50초과')은 단위 자리에서 빼고, 띄어 쓴 꼴('50 초과')은 토큰에 넣지 않고 표시만 (#238)
+        compared = any(u.startswith(_COMPARE) for u in units) or bool(
+            spaced and spaced.group(1).startswith(_COMPARE)
+        )
+        units = tuple("" if u.startswith(_COMPARE) else u for u in units)
         lead = q[max(prev_end, m.start() - _RULE_LEAD) : m.start()]
         labels = list(label_rx.finditer(lead))
         out.append(
@@ -415,6 +499,7 @@ def _value_tokens(quote: str, rule: HarnessRule | None) -> tuple[list[_Tok], str
                 nums,
                 units,
                 labels[-1].group(0) if labels else None,
+                compared,
             )
         )
         prev_end = end
@@ -467,6 +552,24 @@ def _show(expected: tuple[float, float] | None) -> str:
     return f"{lo:g}" if lo == hi else f"{lo:g}~{hi:g}"
 
 
+# 단위 없는 근거 값을 다른 시간 단위로 읽기 — 조절값 단위 → (곱할 수, 승인자 표시). 근거에 단위가 없어 어느 쪽인지 정할 수 없을 때만
+_BARE_SWAP: dict[str, tuple[float, str]] = {
+    "ms": (
+        1000.0,
+        "근거 값 글자 {vt!r} 에 단위가 없어 초로 읽은 값 (밀리초로 읽으면 다름) — 승인자 확인",
+    ),
+    "s": (
+        0.001,
+        "근거 값 글자 {vt!r} 에 단위가 없어 밀리초로 읽은 값 (초로 읽으면 다름) — 승인자 확인",
+    ),
+}
+
+
+def _swapped_notes(notes: list[str], note: str) -> tuple[str, ...]:
+    """단위를 바꿔 읽은 값이면 '조절값 단위로 읽음' 표시를 바꿔 읽은 표시로."""
+    return (*(n for n in notes if "조절값 단위" not in n), note)
+
+
 def value_check(
     value: HarnessValue,
     quote: str,
@@ -502,10 +605,13 @@ def value_check(
         if unit is not None:  # 시간 조절값
             if words:
                 return "same" if all(_time_word(w) for w in words) else "other"
-            return "same" if head_unit else "bare"
+            if head_unit:
+                return "same"
+            # 단위 없는 수 뒤 비교 말('2 초과')은 개수 문장 — 시간 값이 아니다 (#238)
+            return "other" if t.compared else "bare"
         if extra:
             return "same" if words and all(w.startswith(extra) for w in words) else "other"
-        return "same" if all(w.startswith(_COUNT_UNITS) for w in words) else "other"
+        return "other" if any(_non_count(w) for w in words) else "same"
 
     same = [t for t in toks if kind(t) == "same"]
     notes: list[str] = []
@@ -553,10 +659,20 @@ def value_check(
             return ValueCheck("ambiguous", source=tuple(t.raw for t in cands))
         notes.append(f"근거 인용에 같은 종류의 숫자가 여럿 — 값 글자 {vt!r} 를 씀")
     v, eps = float(value), 1e-9
+    # 근거 값에 단위가 없으면(머리 줄·붙은 단위 모두 없음) 어느 단위인지 정할 수 없다 — 조절값 단위로 읽은 값과 초↔밀리초로 바꿔 읽은
+    # 값을 둘 다 받고, 바꿔 읽은 쪽이면 승인자 표시. 표기 패턴(메트릭 이름의 _seconds 등)을 하나씩 더하지 않는다.
+    # 2026-11-25 목록 조회 알파: 'db_query_roundtrip_latency_seconds … p50=0.038' 을 ms 로만 읽어 0 을 강요, 38 을 거절해 계약 실패
+    alt = _BARE_SWAP.get(unit or "") if kind(claimed) == "bare" else None
     if rule is not None:
         expected = (_fit(lo, rule.round), _fit(hi, rule.round))
         if expected[0] - eps <= v <= expected[1] + eps:
             return ValueCheck("ok", expected, (claimed.raw,), tuple(notes))
+        if alt is not None:
+            swapped = (_fit(lo * alt[0], rule.round), _fit(hi * alt[0], rule.round))
+            if swapped[0] - eps <= v <= swapped[1] + eps:
+                return ValueCheck(
+                    "ok", swapped, (claimed.raw,), _swapped_notes(notes, alt[1].format(vt=vt))
+                )
         return ValueCheck("mismatch", expected, (claimed.raw,))
     # 규칙 없는 조절값 — 값 그대로, 또는 정수로 맞춘 값. 시간 단위를 바꾼 값의 반올림·올림은 표시 없이 받고(500ms → 1초),
     # 그 밖에 정수로 맞춘 것은 승인자 표시 [확정: 2026-11-11 사용자 — 'p50: 8.1' 로 8]
@@ -569,6 +685,19 @@ def value_check(
         if v in (_fit(x, "nearest"), _fit(x, "down"), _fit(x, "up")):
             notes.append(f"근거 값 글자 {claimed.raw!r} 를 정수로 맞춘 값")
             return ValueCheck("ok", (lo, hi), (claimed.raw,), tuple(notes))
+    if alt is not None:
+        for x in (lo * alt[0], hi * alt[0]):
+            if lo * alt[0] - eps <= v <= hi * alt[0] + eps or v in (
+                _fit(x, "nearest"),
+                _fit(x, "up"),
+                _fit(x, "down"),
+            ):
+                return ValueCheck(
+                    "ok",
+                    (lo * alt[0], hi * alt[0]),
+                    (claimed.raw,),
+                    _swapped_notes(notes, alt[1].format(vt=vt)),
+                )
     return ValueCheck("mismatch", (lo, hi), (claimed.raw,))
 
 
@@ -763,12 +892,12 @@ def _harness(
             if any(_same(value, raw) for raw in allowed):
                 if len(allowed) > 1:
                     flags.append(
-                        f"운영 값 {p.name} 후보가 자료에 여럿({', '.join(allowed)}) — {value} 을 썼음, 승인자 확인"
+                        f"운영 값 {p.name} 후보가 자료에 여럿({', '.join(allowed)}) — {value} 을 사용했음, 승인자 확인"
                     )
                 continue
             if cited is not None and cited.verdict == "ok" and not cited.notes:
                 flags.append(
-                    f"운영 값 {p.name}={value} 이 템플릿 표기 패턴의 값({', '.join(allowed)})과 다름 — 근거 인용 {quote!r} 로 받음, 승인자 확인"
+                    f"운영 값 {p.name}={value} 이 템플릿 표기 패턴의 값({', '.join(allowed)})과 다름 — 근거 인용 {quote!r} 로 수용함, 승인자 확인"
                 )
                 continue
             problems.append(
@@ -788,7 +917,7 @@ def _harness(
             matched = timed_matches(p.name, value, spec.visible_texts)
             if matched:
                 flags.append(
-                    f"운영 값 {p.name}={value} 의 근거를 계약이 '없음'으로 썼지만 자료의 시간 값과 환산해 맞음: "
+                    f"운영 값 {p.name}={value} 의 근거를 계약이 '없음'으로 작성함. 자료의 시간 값과 환산해 일치함: "
                     + " / ".join(matched[:3])
                     + " — 승인자 확인"
                 )
@@ -872,6 +1001,15 @@ def contract_places(contract: TaskContract) -> list[tuple[str, str]]:
             for k, v in g.values.items()
         ]
     out += [(f"공개 테스트 {t.test_id}", t.checks) for t in contract.public_tests]
+    # README 에 그대로 나가는 그 밖의 칸 — #232: 빠져 있어 숨은 낱말이 지원자 README 로 나가도 재요청하지 않았다 (ui 계약은 background 가
+    # 필수라 프론트 과제는 늘 이 빈틈을 지났다). 앞 자리의 짚는 순서가 바뀌지 않게 끝에 둔다
+    out += [(f"설정 {s.key}", f"{s.key} {_words(s.key)} {s.meaning}") for s in contract.settings]
+    out += [("화면 조작 없이 나가는 요청(background)", contract.background or "")]
+    out += [(f"화면 {sc.route} 들어올 때(on_load)", sc.on_load or "") for sc in contract.screens]
+    out += [
+        (f"시드 파일 {i} 위치(path)", f"{fx.path} {_words(fx.path)}" if fx.path else "")
+        for i, fx in enumerate(contract.fixtures, 1)
+    ]
     return [(w, t) for w, t in out if t and t.strip()]
 
 
@@ -933,8 +1071,11 @@ def fit_covers(contract: TaskContract, spec: SpecView) -> tuple[TaskContract, li
     2026-11-08 상류 평가: 200 응답 모양으로 만든 엔티티(필드 refs r1·p1)를 covers 에 잇지도 빼지도 않아 재요청 2회 모두 실패.
     refs 는 공개 id 만 허용되므로 잇는다고 숨은 요구가 계약에 들어오지는 않는다.
     #180: 수용 기준 키는 공개 테스트가 대응하는 것이라 covers 에 두지 않는다 — 저장된 알파 계약 207개 중 100개가 p… 키를 썼고(재요청하면
-    되풀이), 예전엔 그 값까지 '연결됨'으로 세어 요소를 수용 기준에만 이어도 통과했다. refs 가 수용 기준뿐인 요소는 어느 요구와 관련인지
-    계약에서 알 수 없어 잇지 않는다 — '연결되지 않은 요소'로 재요청."""
+    되풀이), 예전엔 그 값까지 '연결됨'으로 세어 요소를 수용 기준에만 이어도 통과했다. refs 가 수용 기준뿐인 요소는 명세가 그 기준이
+    확인하는 요구(acceptance_public[].req_ids → spec.ac_reqs)에 잇는다 — 2026-12-01 알파(Java, 인터뷰 재료 seed-dev-02): 공개 테스트로
+    재고를 확인하는 조회 API 가 refs p1 만 적어 재요청 3회 모두 실패했고, 같은 과제를 다시 돌리면 통과했다 (모델 답에 따라 갈림 —
+    계약 프롬프트는 refs 에 r*·p* 를 적게 한다). 명세에 그 대응이 없으면(예전 판) 어느 요구와 관련인지 알 수 없어 잇지 않는다 —
+    '연결되지 않은 요소'로 재요청."""
     req = set(spec.req_ids)
     dropped = [k for k in contract.covers if k not in req and k in spec.public_ac_ids]
     covers = {k: list(v) for k, v in contract.covers.items() if k not in dropped}
@@ -948,13 +1089,15 @@ def fit_covers(contract: TaskContract, spec: SpecView) -> tuple[TaskContract, li
         if eid in covered:
             continue
         keys = [r for r in refs if r in req]
+        how = "그 요소가 적은 refs 대로"
+        if not keys:
+            keys = list(dict.fromkeys(k for r in refs for k in spec.ac_reqs.get(r, ()) if k in req))
+            how = "그 요소가 적은 공개 수용 기준이 확인하는 요구로"
         if not keys:
             continue
         for k in keys:
             covers.setdefault(k, []).append(eid)
-        notes.append(
-            f"계약 요소 {eid} 를 covers {', '.join(keys)} 에 이음 (그 요소가 적은 refs 대로)"
-        )
+        notes.append(f"계약 요소 {eid} 를 covers {', '.join(keys)} 에 이음 ({how})")
     if not notes:
         return contract, []
     return contract.model_copy(update={"covers": covers}), notes
@@ -1148,6 +1291,76 @@ def spec_named_fields(spec: SpecView | None) -> set[str]:
     }
 
 
+# 분·시간 단위 설정 → 초로 곱할 수 (칸 unit 으로 — 키 이름·뜻 글자로 짐작하지 않는다)
+_TO_SECONDS = {"minutes": 60, "hours": 3600}
+SETTING_DEFAULT_MAX = 100_000  # AppSetting.default 상한
+
+
+def _seconds_key(key: str, unit: str) -> str:
+    """키 끝 마디가 단위 칸의 낱말(minutes·minute)이면 seconds 로 — 값이 초가 되므로 키가 다른 단위를 말하지 않게."""
+    head, sep, last = key.rpartition("-") if "-" in key.rsplit(".", 1)[-1] else key.rpartition(".")
+    return f"{head}{sep}seconds" if last in (unit, unit.removesuffix("s")) else key
+
+
+def fit_setting_units(
+    contract: TaskContract, plan: HiddenPlan
+) -> tuple[TaskContract, HiddenPlan, list[str]]:
+    """unit 이 분·시간인 설정을 초 단위로 — 기본값에 60·3600 을 곱하고, 키 끝 마디가 그 단위 낱말이면 seconds 로 바꿔 계약·숨은 계획 글의
+    옛 키도 바꾼다. 테스트는 설정을 기본값과 다른 작은 값(도우미 SETTING_…_PROBE)으로 덮고 결과가 따르는지 보는데, 시간 설정이면 덮은
+    값만큼 기다린다 — 분 단위면 수 분을 기다려 채점 시간 한도를 넘는다.
+    2026-11-24 plan_contract v32 첫 평가(세션 유지 과제): '초 단위 키' 지시에도 2회 중 1회가 app.session.ttl-minutes=30 으로 적었고,
+    재요청으로 물으니 명세의 'TTL(30분)'을 따라 다시 분으로 답해 계약이 실패했다 — 그래서 묻지 않고 코드가 맞춘다.
+    초로 바꾼 기본값이 상한을 넘거나 바꾼 키가 이미 있으면 그대로 두고 _setting_units 가 재요청한다."""
+    taken = {st.key for st in contract.settings}
+    renames: dict[str, str] = {}
+    settings: list[AppSetting] = []
+    notes: list[str] = []
+    for st in contract.settings:
+        factor = _TO_SECONDS.get(st.unit)
+        key = _seconds_key(st.key, st.unit)
+        if (
+            factor is None
+            or st.default * factor > SETTING_DEFAULT_MAX
+            or (key != st.key and key in taken)
+        ):
+            settings.append(st)
+            continue
+        default = st.default * factor
+        settings.append(st.model_copy(update={"key": key, "default": default, "unit": "seconds"}))
+        if key != st.key:
+            renames[st.key] = key
+        notes.append(
+            f"설정 {st.key} (기본 {st.default} {st.unit}) 를 초 단위로: {key} = {default} — 테스트가 설정을 작은 값으로 덮고 그만큼 기다린다"
+        )
+    if not notes:
+        return contract, plan, []
+
+    def renamed(text: str) -> str:
+        for old, new in renames.items():
+            text = re.sub(r"(?<![\w.-])" + re.escape(old) + r"(?![\w-]|\.\w)", new, text)
+        return text
+
+    body = contract.model_dump(mode="json", exclude={"settings"})
+    contract = TaskContract.model_validate(
+        {
+            **json.loads(renamed(json.dumps(body, ensure_ascii=False))),
+            "settings": [x.model_dump(mode="json") for x in settings],
+        }
+    )
+    plan = HiddenPlan.model_validate_json(renamed(plan.model_dump_json()))
+    return contract, plan, notes
+
+
+def _setting_units(contract: TaskContract) -> list[str]:
+    """fit_setting_units 가 초로 바꾸지 못한 분·시간 단위 설정 → 재요청 (초로 바꾼 기본값이 상한을 넘음 등)."""
+    return [
+        f"설정 {st.key} 가 {st.unit} 단위인데 초로 바꾸면 기본값이 {SETTING_DEFAULT_MAX} 을 넘음 — 시간 설정은 초 단위(unit seconds)로 "
+        "적는다. 테스트가 이 설정을 작은 값으로 덮고 그만큼 기다린다 — 더 긴 기간은 기다려 확인할 수 없으니 설정으로 두지 않는다"
+        for st in contract.settings
+        if st.unit in _TO_SECONDS
+    ]
+
+
 def _naming(
     contract: TaskContract, manifest: TemplateManifest, spec: SpecView | None = None
 ) -> list[str]:
@@ -1220,9 +1433,12 @@ def _naming(
     return problems
 
 
-def hidden_terms(seed: FeatureSeed | None, spec: SpecView) -> list[str]:
-    """계약에 나오면 안 되는 말 — 재료의 숨은 요구·원인·운영 조건 낱말 + 먼저 말할 개념. 공개된 업무 요구에 나온 말은 뺀다."""
-    terms = list(spec.concepts)
+def hidden_terms(seed: FeatureSeed | None, spec: SpecView, extra: Sequence[str] = ()) -> list[str]:
+    """계약에 나오면 안 되는 말 — 재료의 숨은 요구·원인·운영 조건 낱말 + 먼저 말할 개념. 공개된 업무 요구에 나온 말은 뺀다.
+    extra: 검사에만 더하는 말 — 재료의 원인 기술 용어(PublicIncident.hidden_terms). 명세 단계는 보는데 빌드 단계는 안 봐 'idempotency'
+    같은 원인 용어가 계약·시작 코드·README 로 나갈 수 있었다 (설계 검사 #332 T-F7). 회사 사례에서는 LLM 입력에 싣지 않는 칸
+    (company_incidents.OTHER_FIELDS)이라 계약 생성 입력(forbidden_text)에는 넣지 않는다."""
+    terms = [*spec.concepts, *extra]
     if seed is not None:
         terms += [*seed.leak_terms, *seed.stage2_cause_terms, *seed.trigger_terms]
         public = set(find_terms(terms, seed.business_need))
@@ -1230,9 +1446,53 @@ def hidden_terms(seed: FeatureSeed | None, spec: SpecView) -> list[str]:
     return list(dict.fromkeys(terms))
 
 
-def _leaks(contract: TaskContract, spec: SpecView, seed: FeatureSeed | None) -> list[str]:
+def plan_places(plan: HiddenPlan) -> list[tuple[str, str]]:
+    """(자리, 글) — 숨은 계획 케이스 글 (숨은 테스트 코드가 되는 것). 근거 인용(evidence·evidence_value)은 명세 문장 그대로여야 해서
+    넣지 않는다 (#337 5절)."""
+    out: list[tuple[str, str]] = []
+    for c in plan.cases:
+        out += [
+            (f"{c.case_id} 시나리오", c.scenario),
+            (f"{c.case_id} 통과 조건", c.expect),
+            *((f"{c.case_id} 준비 {i}", s) for i, s in enumerate(c.setup, 1)),
+            *((f"{c.case_id} 실패 주입", f.model_dump_json()) for f in c.faults),
+            *((f"{c.case_id} 행", r.model_dump_json()) for r in c.data),
+        ]
+    return out
+
+
+def _contract_hygiene(
+    contract: TaskContract, avoid_terms: Sequence[str], plan: HiddenPlan | None = None
+) -> list[str]:
+    """계약 글의 비밀 값·외부 주소·원 사례 고유어 (starter/hygiene — 생성기 산출물과 같은 규칙). 시드 SQL·계약 도우미·공개 테스트 값처럼
+    코드가 계약에서 쓰는 파일은 생성기 몫 정적 검사에서 빠지므로, 그 글의 출처인 계약에서 보고 계약 재요청으로 고친다 (설계 검사 #332 T-F6:
+    생성기가 고칠 수 없는 재생성이 되었다). 숨은 계획 케이스 글도 본다 — 숨은 테스트 코드가 되어 숨은 테스트 위생 검사에 막히면 생성기가
+    고칠 수 없다 (#337 5절, 운영 b1: 외부 주소 5곳 중 4곳이 setup)."""
+    places = [(f"공개 계약 {w}", t) for w, t in contract_places(contract)]
+    if plan is not None:
+        places += [(f"숨은 계획 {w}", t) for w, t in plan_places(plan)]
+    out: list[str] = []
+    for where, text in places:
+        hits = hygiene_hits(text, avoid_terms)
+        if hits.secret:
+            out.append(f"{where} 에 비밀 값처럼 보이는 문자열이 있음 — 시험용 값으로 바꾼다")
+        if hits.hosts:
+            out.append(
+                f"{where} 에 외부 네트워크 주소: {', '.join(hits.hosts)} — 검증·채점은 네트워크 없이 돈다 "
+                "(example.com·localhost 같은 주소로)"
+            )
+        if hits.named:
+            out.append(
+                f"{where} 에 원 사례의 실존 이름·고유어: {', '.join(hits.named)} — 가상 이름으로"
+            )
+    return list(dict.fromkeys(out))
+
+
+def _leaks(
+    contract: TaskContract, spec: SpecView, seed: FeatureSeed | None, extra: Sequence[str] = ()
+) -> list[str]:
     places = contract_places(contract)
-    shown = find_terms(hidden_terms(seed, spec), "\n".join(t for _, t in places))
+    shown = find_terms(hidden_terms(seed, spec, extra), "\n".join(t for _, t in places))
     if not shown:
         return []
     where = []
@@ -1264,6 +1524,30 @@ def _reasons(
     ]
 
 
+def _count_target(
+    contract: TaskContract, plan: HiddenPlan, manifest: TemplateManifest
+) -> list[str]:
+    """요청당 DB 사용 세기(db_per_request) 케이스가 부를 도우미 — 코드가 계약에서 만들고(count_helper), 만들 수 없으면 두지 않는다.
+    그대로 두면 케이스가 없는 함수를 불러 채점 코드가 컴파일되지 않는다 (#339). 도우미와 같은 판단(count_helper)을 본다."""
+    if COUNT_REASON not in manifest.reason_codes or not any(
+        c.intended_reason == COUNT_REASON for c in plan.cases
+    ):
+        return []
+    if count_helper(contract, manifest) is not None:
+        return []
+    if count_targets(contract):  # 부를 API 는 있는데 로그인 세션 도우미를 만들 수 없음
+        return [
+            f"숨은 케이스의 실패 사유 {COUNT_REASON} 는 로그인 세션 도우미(newSession·sessionHeaders)로 잰다 — 권한 칸 issued 의 "
+            "로그인 엔티티·자격 증명(발급 API 요청 칸)·발급 값 헤더를 도우미가 정할 수 있게 계약을 고친다"
+        ]
+    return [
+        f"숨은 케이스의 실패 사유 {COUNT_REASON}(세션 확인의 요청당 DB 사용)를 잴 업무 조회 API 가 계약에 없음 — 로그인 세션 헤더(권한 칸 "
+        "issued)로 부르는 GET 하나가 필요: 경로 변수·필수 쿼리 매개변수가 없고, 2xx 응답이 엔티티(m…)나 그 목록을 그대로 돌려주며, 그 "
+        "엔티티가 로그인·세션 엔티티가 아니고 외래 키·관계·칸으로 로그인·세션 엔티티를 가리키지 않는 것 (예: 기존 목록 조회 API 의 응답을 "
+        "응답 모양 대신 엔티티 목록으로)"
+    ]
+
+
 # 글에 나온 'METHOD /path' — 백틱으로 감싸도, 경로 변수는 {id}·:id 둘 다, 끝 문장 부호는 빼고 (`POST /x.` → /x).
 # 계약 검사·화면 폼 대조가 같은 파서를 쓴다 (#179: 두 정규식이 같은 글을 다르게 잘랐다)
 _API = re.compile(r"\b(GET|POST|PUT|PATCH|DELETE)\s+`?(/(?:[A-Za-z0-9_\-./:{}]*[A-Za-z0-9_\-/}])?)")
@@ -1288,24 +1572,42 @@ def mentioned_apis(texts: Iterable[str]) -> list[str]:
 # 새로 만드는 API 라는 말 — 'API 를 추가한다'·'엔드포인트를 구현한다'·'새로'·'신규'
 _ADDS = re.compile(r"추가|새로|신규|구현한다|구현해|구현하고|만든다|만들어")
 _SENT = re.compile(r"[^.。\n]+")
+# 이미 있는 API 라는 말 — _ADDS 의 거울 (#337 팩트체크)
+_EXISTS = re.compile(r"기존|이미 (?:있|제공|운영)|현재 (?:있|제공|운영)")
 
 
 def added_apis(texts: Iterable[str]) -> set[str]:
-    """새로 만든다고 말한 문장에 나온 'METHOD /path' — 그 문장은 그 API 가 이미 있다는 근거가 아니다."""
+    """새로 만든다고 말한 문장에 나온 'METHOD /path' — 그 문장은 그 API 가 이미 있다는 근거가 아니다. '기존·이미 있는' 이라고 밝힌 문장은
+    뺀다 — '기존 GET /robots/status … 에 세션 토큰 검증을 추가한다' 의 '추가' 는 API 가 아니라 그 API 에 더하는 동작이다 (알파
+    frame-r2-2, #337 팩트체크: 계약 단계 검사가 이 문장 때문에 기존 API 를 새 API 로 적게 했다)."""
     return {
         k
         for t in texts
         for sent in _SENT.findall(t)
-        if _ADDS.search(sent)
+        if _ADDS.search(sent) and not _EXISTS.search(sent)
+        for k in mentioned_apis([sent])
+    }
+
+
+def stated_existing_apis(texts: Iterable[str]) -> set[str]:
+    """'기존·이미 있는' 이라고 밝힌 문장에 나온 'METHOD /path' — 명세가 그 API 가 이미 있다고 말한 근거."""
+    return {
+        k
+        for t in texts
+        for sent in _SENT.findall(t)
+        if _EXISTS.search(sent)
         for k in mentioned_apis([sent])
     }
 
 
 def existing_endpoints(contract: TaskContract, spec: SpecView) -> list[Endpoint]:
-    """이미 있는 API (시작 코드가 동작하게 만든다) = 계약이 `existing` 으로 표시한 것 + 명세 공개 글에 `METHOD /path` 로 나온 계약 API.
-    시작 코드 생성 입력(generate.existing_apis)과 시작 코드 정적 검사(static_check._starter_new_api_tests)가 같은 판정을 쓴다.
-    '…엔드포인트를 구현한다'처럼 새로 만든다고 말한 문장의 언급은 빼고 센다 (2026-11-15 손 시범 retry: 'POST /api/v1/charges 엔드포인트를 구현한다')."""
-    named = set(mentioned_apis(spec.public_texts)) - added_apis(spec.public_texts)
+    """이미 있는 API (시작 코드가 동작하게 만든다) = 계약이 `existing` 으로 표시한 것 + 명세가 '기존·이미 있는' 이라고 밝힌 문장에 나온
+    계약 API. 시작 코드 생성 입력(generate.existing_apis)과 시작 코드 정적 검사(static_check._starter_new_api_tests)가 같은 판정을 쓴다.
+    예전에는 명세 공개 글에 경로가 나오기만 하면 기존으로 셌다 (2026-11-07 — 계약 표시를 교차 검사하기 전). 공개 수용 기준·요구는 새 API
+    의 동작도 경로로 말해, 계약이 새 API 로 적은 것을 기존으로 잡았다 — 알파 46회 중 6회, fix337-1 은 시작 코드가 새 API(로그인)와 그
+    기존 테스트를 만들어 빌드가 멈췄다 (#337 팩트체크). 명세가 새로 만든다는 API 를 계약이 기존으로 적는 반대 방향은
+    _added_marked_existing 이 계약 단계에서 막는다."""
+    named = stated_existing_apis(spec.public_texts)
     out: list[Endpoint] = []
     for e in contract.endpoints:
         key = mentioned_apis([f"{e.method} {e.path}"]) if e.method else []
@@ -1509,7 +1811,7 @@ def _entity_existing(contract: TaskContract, plan: HiddenPlan) -> tuple[list[str
                 "바꿀 행은 이미 있는 엔티티(existing: true, 기존 API 가 다루는 대상)에 둔다. 새 엔티티는 요청으로 쌓이는 것이라 시드 행이 아니다"
             )
     flags = [
-        f"새로 만드는 엔티티 {names[s.entity_id]} 에 시드 {s.rows}행 — 이 과제 전에 없던 테이블이면 처음 0행이어야 한다 (사람 확인)"
+        f"새로 생성하는 엔티티 {names[s.entity_id]} 에 시드 {s.rows}행 — 이 과제 전에 없던 테이블이면 처음 0행이어야 한다 (사람 확인)"
         for s in contract.seed
         if s.rows > 0 and s.entity_id not in existing and s.entity_id in names
     ]
@@ -1595,6 +1897,22 @@ def _related_problems(contract: TaskContract, note: str) -> list[str]:
         "엔티티를 읽을 필요가 없어진다. 그 칸은 테이블 엔티티에서 빼고, 응답에 필요한 모양은 response_shapes(예: v1 OrderSummary — 칸 제약에 "
         "출처)로 두어 목록·한 건 조회의 returns(v1[]·v1)로 가리킨다"
     ]
+
+
+def _forbidden_storage(contract: TaskContract, forbidden: Sequence[ForbiddenStorage]) -> list[str]:
+    """함정 틀 검사 4 (#318) — 계약 엔티티가 틀이 금지한 저장 방식이면 재요청 (빌드 안전망 — 다른 틀 검사는 표시만).
+    새 엔티티만 보면 b3 의 Session(existing=true)을 놓쳐 새·기존 모두 본다. 낱말 대조(_leaks)로는 못 한다 — 식별자를 낱말로 풀어
+    sessionId 같은 공개 칸까지 걸리고, 업무 요구에 나온 말('세션')은 숨은 낱말에서 빠진다. 그래서 엔티티 이름 단위로 — 시작 코드 정적
+    검사와 같은 규칙(starter/forbidden_storage.names_entity: 끝 낱말들이 같으면, 단·복수 같게 — UserSession·LoginSession 도).
+    틀의 why(LLM 글)는 싣지 않는다 — 허용 설계(해법)가 들어 있을 수 있고 계약은 지원자가 받는다 (설계 검사 B-F10)."""
+    out: list[str] = []
+    for m in contract.entities:
+        if forbidden_for(m.name, forbidden) is not None:
+            out.append(
+                f"엔티티 {m.name}({m.entity_id}) 는 공개 계약에 두지 않는다 — 함정 틀: 흔한 구현의 저장 방식이라 숨은 요구를 드러낸다. "
+                "entities·seed·공개 테스트에서 빼고, 그 상태를 어떻게 둘지는 구현 몫으로 남긴다"
+            )
+    return out
 
 
 def _needs(
@@ -1793,6 +2111,46 @@ def _file_fixtures(contract: TaskContract) -> list[str]:
     return out
 
 
+def _harness_scope(contract: TaskContract, manifest: TemplateManifest) -> list[str]:
+    """채점 하네스가 시험할 수 없는 계약 요소 (manifest harness_scope) — 깔 수 없는 종류의 입력 환경, 파일 위치 옵션이 없는 명령.
+    #256 (2026-11-18 데이터 알파 woori001): 명세의 '스케줄에 등록' 요구로 계약이 `pipeline/setup_schedule.py --schedule-time` 과
+    kind env 입력 환경(crontab 줄)을 지었고, 채점 컨테이너에 crontab 이 없어 허용·흔한 구현 4개가 모두 그 공개 테스트에서 떨어졌다
+    — 수리는 '테스트 의심'으로 공개 테스트만 다시 만들다 예산을 썼다. 안내 글(hint)은 템플릿 지식이라 매니페스트에 둔다."""
+    scope = manifest.harness_scope
+    if scope is None:
+        return []
+    out = [
+        f"입력 환경 {fx.fixture_id} 의 kind {fx.kind} 는 채점 하네스가 깔 수 없음 (깔 수 있는 것: {', '.join(scope.fixture_kinds)}) "
+        "— 이 입력 환경을 빼고, 그것으로 담던 요구는 깔 수 있는 입력 환경·명령 옵션으로 담는다"
+        for fx in contract.fixtures
+        if fx.kind not in scope.fixture_kinds
+    ]
+    files = [fx for fx in contract.fixtures if fx.kind == "file"]
+    options = command_options(contract)
+    # 파일 위치가 모두 정해지고 자리표시자가 모두 명령 옵션일 때만 명령을 판정한다 — 위치가 없거나 틀리면 _file_fixtures 가 먼저 묻는다
+    # (11-15 이전 계약처럼 path 가 없으면 본 명령까지 '파일에 닿지 않음'으로 잘못 걸린다)
+    located = (
+        {slot for fx in files for slot in path_slots(fx.path or "")}
+        if files and all(fx.path for fx in files)
+        else set()
+    )
+    if scope.command_file_option and located and located <= set(options):
+        for e in contract.endpoints:
+            if e.method is not None:
+                continue
+            names = [f.name for f in [*e.request, *e.query]]
+            if not located & set(names):
+                out.append(
+                    f"명령 {e.endpoint_id} {e.path} 의 옵션({', '.join(names) or '없음'})이 어느 파일 입력 환경의 위치(path 의 {{옵션}})에도 "
+                    "쓰이지 않음 — 채점은 케이스마다 임시 작업 폴더에 입력을 쓰고 그 위치를 명령 옵션으로 넘겨 출력을 읽으므로, 파일을 읽거나 "
+                    "쓰지 않는 명령은 시험할 수 없다. 파일 위치를 옵션으로 받게 하거나(입력 환경 path 에 그 {옵션}), 파일을 다루지 않는 명령이면 "
+                    "빼고 그 요구를 파일을 다루는 명령으로 담는다"
+                )
+    if out and scope.hint:
+        out[-1] += f" — {scope.hint}"
+    return out
+
+
 def _ui_actions(contract: TaskContract) -> list[str]:
     """조작하는 화면 요소(버튼·입력 등)에 조작 방법(action)이 없음 — 무엇을 하면 언제 서버 요청이 나가는지 계약이 정해야 테스트와 구현이
     같은 조작을 한다. 2026-11-09 React 알파(낙관적 갱신): 수량 입력의 저장 시점이 계약에 없어 테스트는 입력 즉시, 허용 구현은 포커스 이동 때 요청."""
@@ -1856,7 +2214,7 @@ _ENUM_BLOCK = re.compile(r"\benum\s+\w+\s*\{([^}]*)\}")
 _PIPES = re.compile(r"""(?:["']?[A-Za-z][\w-]*["']?\s*\|\s*)+["']?[A-Za-z][\w-]*["']?""")
 _TOKEN = re.compile(r"[A-Za-z][\w-]*")
 _UPPER = re.compile(r"^[A-Z][A-Z0-9_]*$")
-FLAG_MATERIAL = "계약 상태 값이 자료와 다름 (재요청 후에도 — 요구가 새 상태를 더하는지 확인): "
+FLAG_MATERIAL = "계약 상태 값이 자료와 다름 (재요청 후에도 — 요구가 새 상태를 추가하는지 확인): "
 
 
 def material_enums(texts: Iterable[str]) -> list[list[str]]:
@@ -1961,6 +2319,47 @@ def _ui_data_source(contract: TaskContract) -> list[str]:
         "나오거나 같은 공개 요구를 refs 로 적은 GET — ·브라우저 저장소·입력 환경이 없음) — 화면에 들어올 때 목록을 읽는 서버 API(GET, 이미 있는 "
         "API 면 existing)를 endpoints 와 그 화면 on_load 에 'GET /경로' 로 적거나, 브라우저 저장소(storage)와 "
         "그 처음 내용(fixtures kind=browser)을 적는다. 테스트는 그 API 응답·저장소로만 처음 항목을 줄 수 있다"
+    ]
+
+
+# 자료·fixtures 코드가 내보내는 함수 — 선언(`export declare function f`)·정의·화살표 함수
+_EXPORTED_FN = re.compile(
+    r"export\s+(?:default\s+)?(?:declare\s+)?(?:async\s+)?function\s*\*?\s*([A-Za-z_$][\w$]*)"
+    r"|export\s+(?:const|let)\s+([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=\s*(?:async\s*)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>"
+)
+
+
+def _ui_direct_calls(contract: TaskContract, spec: SpecView) -> list[str]:
+    """ui 계약: 공개 테스트 checks 가 자료·fixtures 코드의 함수를 직접 부름 — 화면 과제의 공개 테스트는 지원자 코드를 import 하지
+    않아(gen_public_react 규칙) 그 장면을 만들 수 없고, 생성기가 화면 장면을 따로 지어낸다. 2026-11-27 운영 ct-2fda b5·b7·b9: checks 가
+    'schedule(…) 을 호출하면' 이라 공개 테스트 생성기가 홈 화면 응답으로 옮기면서 숨은 요구 장면(같은 태스크에 둘 이상 예약)에 들어가,
+    한 번은 흔한 구현만·다시 만든 뒤엔 모든 구현이 떨어졌다. 함수 이름은 명세 자료·fixtures 에서 읽는다 (이 과제의 이름을 박지 않음).
+    고칠 방향은 명세 화면이 실제로 그 함수를 부르는 장면 — 같은 날 측정(ct-2fda, v33·v34 각 5회)에서 '요소 조작' 을 제안하자 재요청 답이
+    명세에 없는 계기 버튼·HTTP API 를 지어냈다 (명세는 '사용자가 눌러서 뜨지 않는다'). 그런 장면이 명세에 없으면 지어내지 않고
+    빌드가 드러내게 둔다."""
+    if contract.interface_kind != "ui":
+        return []
+    names = {
+        a or b
+        for text in (*spec.visible_texts, *(f.content or "" for f in contract.fixtures))
+        for a, b in _EXPORTED_FN.findall(text)
+    }
+    if not names:
+        return []
+    call = re.compile(
+        r"(?<![\w.$])("
+        + "|".join(re.escape(n) for n in sorted(names, key=len, reverse=True))
+        + r")(?:\s*\(|하(?:면|고|여)|\s*(?:을|를)?\s*(?:호출|부르|불러))"
+    )
+    hits: dict[str, list[str]] = {}
+    for t in contract.public_tests:
+        for n in dict.fromkeys(call.findall(t.checks)):
+            hits.setdefault(n, []).append(t.test_id)
+    return [
+        f"화면 과제의 공개 테스트 {', '.join(ids)} 가 지원자 코드 함수 {n} 을 직접 부름 — 공개 테스트는 지원자 코드를 import 하지 못해 "
+        "이 장면을 만들 수 없다. 명세의 화면이 실제로 그 함수를 부르는 장면으로 적는다 (그 화면에 들어올 때의 서버 응답·저장소 처음 값, "
+        "명세가 말한 조작·이벤트) — 명세에 없는 조작 요소·API 를 새로 만들지 않는다"
+        for n, ids in hits.items()
     ]
 
 
@@ -2223,30 +2622,38 @@ def _ui_form_fields(contract: TaskContract) -> list[str]:
         forms = [el for el in sc.elements if el.role == "form"]
         if not forms:
             continue
-        roles = {el.role for el in sc.elements}
-        missing = [
-            w
-            for w, ok in (("입력란", bool(roles & _FIELD_ROLES)), ("제출 버튼", "button" in roles))
-            if not ok
-        ]
-        if not missing:
-            continue
-        sent = [(f, e) for f in forms if (e := _form_endpoint(contract, f)) is not None]
-        if sent:
-            how = "; ".join(
-                f"{f.test_id} 는 {e.method} {e.path} 를 보낸다 — 요청 칸 {'·'.join(x.name for x in e.request) or '없음'} 중 사용자가 입력하는 칸마다"
-                for f, e in sent
+        # 폼마다 그 폼의 요소로 — fit_forms 와 같은 소속 (폼이 하나면 화면 전체, 여럿이면 test id 접두). #248: 화면 전체의 역할을
+        # 한데 모아 완전한 폼(login-form) 옆의 입력란·버튼 없는 폼(profile-form)을 놓쳤다. 빠진 것이 같은 폼끼리 한 문장
+        broken: dict[tuple[str, ...], list[UiElement]] = {}
+        for form in forms:
+            roles = {el.role for el in sc.elements if len(forms) == 1 or _owned(form, el)}
+            missing = tuple(
+                w
+                for w, ok in (
+                    ("입력란", bool(roles & _FIELD_ROLES)),
+                    ("제출 버튼", "button" in roles),
+                )
+                if not ok
             )
-            advice = f"{how} 입력란(textbox 등)을, 그리고 제출 버튼을 각각 test id 가 있는 요소로 적고 조작(action)을 쓴다"
-        else:
-            advice = (
-                "폼 요소의 조작(action)에 제출할 때 나가는 요청을 메서드·경로로 적고 (예: '제출 버튼을 누르면 POST /api/auth/login'), "
-                "그 요청 칸 중 사용자가 입력하는 칸마다 입력란(textbox 등)과 제출 버튼을 각각 test id 가 있는 요소로 적는다"
+            if missing:
+                broken.setdefault(missing, []).append(form)
+        for missing, bad in broken.items():
+            sent = [(f, e) for f in bad if (e := _form_endpoint(contract, f)) is not None]
+            if sent:
+                how = "; ".join(
+                    f"{f.test_id} 는 {e.method} {e.path} 를 보낸다 — 요청 칸 {'·'.join(x.name for x in e.request) or '없음'} 중 사용자가 입력하는 칸마다"
+                    for f, e in sent
+                )
+                advice = f"{how} 입력란(textbox 등)을, 그리고 제출 버튼을 각각 test id 가 있는 요소로 적고 조작(action)을 쓴다"
+            else:
+                advice = (
+                    "폼 요소의 조작(action)에 제출할 때 나가는 요청을 메서드·경로로 적고 (예: '제출 버튼을 누르면 POST /api/auth/login'), "
+                    "그 요청 칸 중 사용자가 입력하는 칸마다 입력란(textbox 등)과 제출 버튼을 각각 test id 가 있는 요소로 적는다"
+                )
+            out.append(
+                f"화면 {sc.route} 의 폼({', '.join(f.test_id for f in bad)})에 {'·'.join(missing)} 요소가 없음 — {advice} "
+                "(테스트는 test id 로만 찾는다). 입력란이 필요 없는 폼이면 form 대신 button 하나로 적는다"
             )
-        out.append(
-            f"화면 {sc.route} 의 폼({', '.join(f.test_id for f in forms)})에 {'·'.join(missing)} 요소가 없음 — {advice} "
-            "(테스트는 test id 로만 찾는다). 입력란이 필요 없는 폼이면 form 대신 button 하나로 적는다"
-        )
     return out
 
 
@@ -2299,28 +2706,42 @@ def check_contract(
     manifest: TemplateManifest,
     seed: FeatureSeed | None = None,
     first_answer: bool = True,
+    interface: MaterialInterface | None = None,
+    forbidden_storage: Sequence[ForbiddenStorage] = (),
+    check_terms: Sequence[str] = (),
+    avoid_terms: Sequence[str] = (),
 ) -> ContractCheck:
     """공개 계약·HiddenPlan 결정적 검사 (§3.3). problems 는 재요청 사유, spec_gaps 는 명세 수정 사유.
-    first_answer: 자료와 다른 상태 값은 첫 답에서만 재요청하고 그 뒤엔 확인 표시 (요구가 새 상태를 더할 수 있다)."""
+    first_answer: 자료와 다른 상태 값은 첫 답에서만 재요청하고 그 뒤엔 확인 표시 (요구가 새 상태를 더할 수 있다).
+    interface: 재료가 정한 명령·입출력 파일·엔티티 (#256) — 그대로인지·밖의 요소가 없는지 보고, 누설 검사에서는 그 부분을 뺀다."""
     problems = _ids(contract, plan)
     problems += _coverage(contract, plan, spec)
     problems += _naming(contract, manifest, spec)
+    problems += _setting_units(contract)
     problems += _command_paths(contract, manifest)
     problems += _api_refs(contract, plan, spec)
     problems += _added_marked_existing(contract, spec)
-    problems += _leaks(contract, spec, seed)
+    problems += _leaks(without_fixed(contract, interface), spec, seed, check_terms)
+    problems += _forbidden_storage(contract, forbidden_storage)
+    problems += _contract_hygiene(contract, avoid_terms, plan)
     problems += _ui_actions(contract)
     problems += _ui_options(contract)
     problems += _ui_load_and_background(contract)
     problems += _ui_data_source(contract)
+    problems += _ui_direct_calls(contract, spec)
     problems += _ui_form_fields(contract)
     if "file" in manifest.interfaces:
         problems += _file_fixtures(contract)
+    problems += _harness_scope(contract, manifest)
     harness_problems, gaps, flags = _harness(
         plan, spec, manifest, seed.harness_rules if seed is not None else None
     )
     problems += harness_problems
+    interface_issues, interface_flags = interface_problems(contract, interface, manifest)
+    problems += interface_issues
+    flags += interface_flags
     problems += _reasons(plan, manifest, seed)
+    problems += _count_target(contract, plan, manifest)
     problems += _faults(contract, plan, spec)
     problems += feasibility_problems(plan, manifest)
     if manifest.seed_rows:

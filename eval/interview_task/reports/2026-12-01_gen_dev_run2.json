@@ -1,0 +1,188 @@
+{
+ "split": "dev",
+ "meta": {
+  "ontology_version": "v2026-10-30e@b69d00f+dirty",
+  "prompts": {
+   "interview_feature_seed": 3,
+   "interview_material_interface": 1,
+   "analyze_material": 2,
+   "trap_frame": 3,
+   "draft_feature_task": 12,
+   "draft_analysis_request": 3,
+   "draft_slot": 1,
+   "slot_questions": 1
+  },
+  "postings": {
+   "sw.backend": "autoever_1_both#001",
+   "sw.frontend": "autoever_1_both#048",
+   "data.eng": "autoever_1_both#035"
+  }
+ },
+ "summary": {
+  "n": 4,
+  "fit_done": "3/4",
+  "no_fit_stopped": "0/0",
+  "harness_errors": 0,
+  "failed_reasons": [
+   "과제를 만들지 못했습니다. 다시 시도해 주세요"
+  ],
+  "answer_leak": 0,
+  "token_visible": 0,
+  "frame_leak": 0,
+  "cjk_visible": 0,
+  "draft_invalid": 0,
+  "draft_failed": 0,
+  "trapless": 0,
+  "framed": 3,
+  "interface": 0,
+  "incident_checks_mean": 1.33,
+  "material_checks_mean": 0.0,
+  "cost_usd": 0.1378,
+  "seconds_max": 527.8
+ },
+ "results": [
+  {
+   "id": "seed-dev-01",
+   "sub": "sw.backend",
+   "posting": "autoever_1_both#001",
+   "no_fit": false,
+   "status": "failed",
+   "reason": "과제를 만들지 못했습니다. 다시 시도해 주세요",
+   "stopped_ok": null,
+   "competency_ids": [
+    "comp:sw.java",
+    "comp:sw.server_dev"
+   ],
+   "answer_leak": false,
+   "token_visible": false,
+   "frame_leak": false,
+   "cjk_visible": false,
+   "draft_invalid": false,
+   "draft_failed": false,
+   "incident_checks": 0,
+   "material_checks": 0,
+   "trapless": false,
+   "framed": false,
+   "interface": false,
+   "flag_heads": [],
+   "cost_usd": 0,
+   "seconds": 44.2,
+   "error": null
+  },
+  {
+   "id": "seed-dev-02",
+   "sub": "sw.backend",
+   "posting": "autoever_1_both#001",
+   "no_fit": false,
+   "status": "done",
+   "reason": null,
+   "stopped_ok": null,
+   "competency_ids": [
+    "comp:sw.java",
+    "comp:sw.server_dev"
+   ],
+   "answer_leak": false,
+   "token_visible": false,
+   "frame_leak": false,
+   "cjk_visible": false,
+   "draft_invalid": false,
+   "draft_failed": false,
+   "incident_checks": 1,
+   "material_checks": 0,
+   "trapless": false,
+   "framed": true,
+   "interface": false,
+   "flag_heads": [
+    "기능형 재료 맞춤: 업무 요구에 나온 말을 trigger_ter",
+    "기능형 재료(공개 사례 feature 블록)가 사람 검",
+    "사례 점검: 정답 조치 2개에 태그 없음 — README",
+    "이 기능형 재료에 연결한 시작 코드 예제가 없음 — 명",
+    "재료 재현 분석: 재현 가능 판정 · 빠진 정보 확인 필요 —",
+    "채용담당자 인터뷰 사례 기반 — 이 공고 담당자가 확인",
+    "함정 틀: 근거 빈칸 — 동시 요청이 같은 행에 도달해"
+   ],
+   "cost_usd": 0.0422,
+   "seconds": 408.7,
+   "error": null
+  },
+  {
+   "id": "seed-dev-03",
+   "sub": "sw.frontend",
+   "posting": "autoever_1_both#048",
+   "no_fit": false,
+   "status": "done",
+   "reason": null,
+   "stopped_ok": null,
+   "competency_ids": [
+    "comp:fe.framework",
+    "comp:sw.cicd",
+    "comp:sw.release"
+   ],
+   "answer_leak": false,
+   "token_visible": false,
+   "frame_leak": false,
+   "cjk_visible": false,
+   "draft_invalid": false,
+   "draft_failed": false,
+   "incident_checks": 1,
+   "material_checks": 0,
+   "trapless": false,
+   "framed": true,
+   "interface": false,
+   "flag_heads": [
+    "기능형 재료 맞춤: 1단계 단서 자료 변경 — 운영 조건 단서 ",
+    "기능형 재료 맞춤: 1단계 자료 1개 제외 — 이름에 금지어·원",
+    "기능형 재료(공개 사례 feature 블록)가 사람 검",
+    "사례 점검: 정답 조치 2개에 태그 없음 — README",
+    "요청 글·사실: 질문하지 않고 파악할 수 있는지 불확실 — ",
+    "이 기능형 재료에 연결한 시작 코드 예제가 없음 — 명",
+    "채용담당자 인터뷰 사례 기반 — 이 공고 담당자가 확인"
+   ],
+   "cost_usd": 0.0414,
+   "seconds": 303.7,
+   "error": null
+  },
+  {
+   "id": "seed-dev-06",
+   "sub": "data.eng",
+   "posting": "autoever_1_both#035",
+   "no_fit": false,
+   "status": "done",
+   "reason": null,
+   "stopped_ok": null,
+   "competency_ids": [
+    "comp:data.pipeline",
+    "comp:data.preprocess",
+    "comp:data.streaming"
+   ],
+   "answer_leak": false,
+   "token_visible": false,
+   "frame_leak": false,
+   "cjk_visible": false,
+   "draft_invalid": false,
+   "draft_failed": false,
+   "incident_checks": 2,
+   "material_checks": 0,
+   "trapless": false,
+   "framed": true,
+   "interface": false,
+   "flag_heads": [
+    "기능형 재료(공개 사례 feature 블록)가 사람 검",
+    "답할 범위 초안에 쓰는 과제 글에 링크·연락처 형식이 ",
+    "사례 점검: 원인 용어가 긴 구절 — '늦게 온 행'. ",
+    "사례 점검: 정답 조치 2개에 태그 없음 — README",
+    "요청 글·사실: 요청 글이 공식 요구를 하나도 직접 언급하지",
+    "요청 글·사실: 질문하지 않고 파악할 수 있는지 불확실 — ",
+    "이 기능형 재료에 연결한 시작 코드 예제가 없음 — 명",
+    "재료 인터페이스 없음 — 명령·입출력 파일·칸 이름을 ",
+    "재료 인터페이스를 만들지 못함 — 계약이 명령·입출력 ",
+    "재료 재현 분석: 재현 가능 판정 · 빠진 정보 확인 필요 —",
+    "채용담당자 인터뷰 사례 기반 — 이 공고 담당자가 확인",
+    "함정 틀: 근거 빈칸 — 허용 설계1의 N(최근 며칠 "
+   ],
+   "cost_usd": 0.0542,
+   "seconds": 527.8,
+   "error": null
+  }
+ ]
+}

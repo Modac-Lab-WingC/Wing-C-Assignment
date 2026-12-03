@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Collection
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass, field, replace
 
 from pydantic import BaseModel
@@ -21,7 +21,10 @@ from task_spec.nodes.starter.generate import reason_line
 from task_spec.prompting import PromptRegistry, assemble
 from task_spec.schemas import (
     FeatureSeed,
+    ForbiddenStorage,
     HiddenPlan,
+    MaterialGuide,
+    MaterialInterface,
     NodeError,
     PlanContractInputAll,
     PlanContractInputV3,
@@ -32,7 +35,7 @@ from task_spec.schemas import (
 )
 from task_spec.schemas.domain import HiddenAcceptance
 from task_spec.schemas.template import TemplateManifest
-from task_spec.starter.auth_rule import fit_auth
+from task_spec.starter.auth_rule import fit_auth, fit_issued_store
 from task_spec.starter.contract import (
     EVIDENCE_FRAGMENT,
     NO_EVIDENCE,
@@ -45,15 +48,25 @@ from task_spec.starter.contract import (
     fit_covers,
     fit_field_actions,
     fit_forms,
+    fit_setting_units,
     fit_traps,
     hidden_terms,
     param_unit,
     timed_hints,
     unevidenced,
 )
+from task_spec.starter.feasibility import fit_feasible_rows
 from task_spec.starter.header_values import fit_per_request
 from task_spec.starter.hidden_helpers import SETTING_MIN_ROWS, SETTING_PROBE, SETTING_PROBE_ALT
-from task_spec.starter.seed_rows import RESERVED_ROWS, fit_row_targets, fit_seed
+from task_spec.starter.interface import fit_interface, interface_text, stale_name_problems
+from task_spec.starter.material_fit import (
+    FLAG_MATERIAL_FIT,
+    fit_capability,
+    hidden_devices,
+    without_item_faults,
+)
+from task_spec.starter.material_guide import contract_rules_text, with_guide
+from task_spec.starter.seed_rows import RESERVED_ROWS, fit_row_targets, fit_seed, peak_reasons
 from task_spec.starter.state_rule import fit_state
 from task_spec.starter.templates import Template, restrict_reasons, supports_settings
 
@@ -81,6 +94,9 @@ class PlanResult:
         default_factory=list
     )  # 코드가 맞춘 행 수 (seed_rows.fit_seed) — 승인 화면에 보임
     raw: PlanContractOutput | None = None  # 채택한 답의 LLM 원본 (코드가 맞추기 전) — 회귀 검사용
+    seed: FeatureSeed | None = (
+        None  # 재료 거름(starter.material_fit)을 거친 재료 — 빌드 단계가 같은 재료를 쓰게
+    )
 
     @property
     def ok(self) -> bool:
@@ -103,11 +119,15 @@ def plan_evidence_missing(plan: HiddenPlan, name: str) -> bool:
     return name in plan.harness and (not quote or quote.strip() == NO_EVIDENCE)
 
 
-def for_material(template: Template, seed: FeatureSeed | None) -> Template:
+def for_material(
+    template: Template, seed: FeatureSeed | None, guide: MaterialGuide | None = None
+) -> Template:
     """재료가 선언한 조절값(FeatureSeed.harness)만 필수이고, 지원자가 자료에서 찾을 운영 조건이라 보이는 값 — 명세 자료의 근거
     인용으로 값을 확인한다. 재료가 harness 를 적지 않으면(None) 템플릿 그대로 (예전과 같음).
     2026-11-10 nplus1-d: query_delay_ms·request_timeout_s 가 템플릿에서 안 보이는 값이라 명세의 '쿼리당 11ms·응답 한도 1초' 대신
-    하네스 기본값(20ms·30초)이 들어가, 지연 로딩 흔한 구현(200건 ≈ 8초)도 hc1 을 통과했다."""
+    하네스 기본값(20ms·30초)이 들어가, 지연 로딩 흔한 구현(200건 ≈ 8초)도 hc1 을 통과했다.
+    guide: 재료 숨은 안내 (#256 재료 옮기기) — 재료 사유를 템플릿 사유에 합친 뒤 좁힌다 (빌드 BuildInputs 와 같은 순서)."""
+    template = with_guide(template, guide)
     if seed is None:
         return template
     template = restrict_reasons(
@@ -269,7 +289,7 @@ def template_mechanics(m: TemplateManifest) -> set[str]:
     """재료가 조절값을 나열해도 남기는 숨은 장치 — 지원자에게 보이지 않고 기본값이 있는 조절값(예: bursts 반복 수).
     재료 나열은 지원자가 자료에서 찾을 **운영 값**을 고르는 것이고, 숨은 장치는 재료와 무관한 템플릿 것이라 코드가 기본값으로 채운다
     (fill_hidden_defaults). 2026-11-13 갱신 손실 재료가 concurrency 를 나열하자 bursts 까지 걸러져 버스트 행 수를 못 정했다."""
-    return {p.name for p in m.harness_params if not p.visible and p.default is not None}
+    return hidden_devices(m)
 
 
 def fit_evidence_fragments(
@@ -311,7 +331,7 @@ def fit_unevidenced(
     """근거를 '없음'으로 쓴 선택 조절값(보이는 값, 필수 아님)이 자료 어디에도 없으면 뺀다 — 검사는 '빼라'고 다시 묻지만
     LLM 이 끝까지 못 뺐다 [확정: 2026-11-11 사용자]. 2026-11-11 백엔드 중복 처리 알파: 재료가 조절값을 나열하지 않아(harness: [])
     템플릿 조절값이 다 보였고, concurrency 를 '자료에 없음'으로 적고도 넣어 계약이 세 번 다 막혔다.
-    필수 조절값은 빼지 않는다 (명세 수정 필요로 남는다). 동시 요청 조절값이 빠지면 버스트 표시도 끈다."""
+    필수 조절값은 빼지 않는다 (명세 수정 필요로 남는다). 버스트 표시는 조절값을 다 맞춘 뒤 fit_burst_marks 가 본다."""
     drop = sorted(
         p.name
         for p in m.harness_params
@@ -326,19 +346,39 @@ def fit_unevidenced(
     harness = {k: v for k, v in plan.harness.items() if k not in drop}
     evidence = {k: v for k, v in plan.evidence.items() if k not in drop}
     values = {k: v for k, v in plan.evidence_value.items() if k not in drop}
-    no_burst = any(n in drop for n in m.burst_rows)
+    fixed = plan.model_copy(
+        update={"harness": harness, "evidence": evidence, "evidence_value": values}
+    )
+    return fixed, [f"근거가 '없음'인 선택 조절값 뺌: {', '.join(drop)} (자료에 그 값이 없음)"]
+
+
+def fit_burst_marks(plan: HiddenPlan, m: TemplateManifest) -> tuple[HiddenPlan, list[str]]:
+    """조절값을 다 맞춘 뒤 한 번 — 버스트 행 수를 잴 조절값(burst_rows)이 최종 조절값에 없는데 버스트 표시가 붙은 케이스는, 의도한 사유가
+    동시 요청(운영 피크)으로만 재현되는 사유가 아니면 표시를 끈다 (같은 행에 같은 요청을 동시에 — Burst.fire, 요청마다 다른 행이 필요 없다).
+    피크 사유는 끄지 않는다 — 동시 요청 수가 있어야 하니 검사가 다시 묻는다 (seed_rows.case_rows_problems).
+    2026-11-25 재시도 중복 알파 2회: hc2(같은 X-Request-Id 를 동시에)에 burst 를 붙였는데 concurrency 가 처음부터 없어, '버스트 행 수를
+    잴 조절값 없음'과 'concurrency 는 자료에 없으니 뺀다'가 서로 막아 계약이 실패했다. 예전에는 코드가 조절값을 뺄 때만(재료 나열·근거 없음,
+    2026-11-11) 표시를 꺼서, LLM 이 처음부터 안 쓴 경로가 남았다 — 경로가 아니라 최종 상태를 본다."""
+    missing = [n for n in m.burst_rows if n not in plan.harness]
+    if not missing:
+        return plan, []
+    peak = peak_reasons(m)
+    off = [
+        c.case_id
+        for c in plan.cases
+        if c.intended_reason not in peak and any(d.burst for d in c.data)
+    ]
+    if not off:
+        return plan, []
     cases = [
         c.model_copy(update={"data": [d.model_copy(update={"burst": False}) for d in c.data]})
-        if no_burst and any(d.burst for d in c.data)
+        if c.case_id in off
         else c
         for c in plan.cases
     ]
-    fixed = plan.model_copy(
-        update={"harness": harness, "evidence": evidence, "evidence_value": values, "cases": cases}
-    )
-    return fixed, [
-        f"근거가 '없음'인 선택 조절값 뺌: {', '.join(drop)} (자료에 그 값이 없음)"
-        + (" — 버스트 표시도 끔" if no_burst and cases != list(plan.cases) else "")
+    return plan.model_copy(update={"cases": cases}), [
+        f"숨은 케이스 {', '.join(off)} 의 버스트 표시를 끔 — 버스트 행 수를 잴 조절값({', '.join(missing)})이 없고 의도한 사유가 운영 "
+        "피크가 아니다 (같은 요청을 같은 행에 동시에 보낸다)"
     ]
 
 
@@ -348,7 +388,7 @@ def fit_material_params(
     """재료가 고르지 않은 템플릿 조절값을 LLM 이 넣으면 뺀다 (입력에 보이지 않는 값 — 안전망). m 은 재료로 좁힌 매니페스트
     (for_material), known 은 좁히기 전 템플릿의 조절값 이름. 템플릿에 없는 키는 지우지 않는다 — 계약 검사가 '템플릿에 없는 조절값'으로
     다시 묻는다 (#179: 예전에는 그것까지 조용히 지워 그 검사가 운영에서 한 번도 걸리지 않았다).
-    동시 요청 조절값(burst_rows)이 빠지면 숨은 케이스 데이터의 버스트 표시도 끈다 (버스트 행 수를 잴 조절값이 없다)."""
+    버스트 표시는 조절값을 다 맞춘 뒤 fit_burst_marks 가 본다."""
     keep = {p.name for p in m.harness_params}
     template = set(known) if known is not None else keep
     extra = sorted(k for k in plan.harness if k not in keep and k in template)
@@ -357,20 +397,34 @@ def fit_material_params(
     harness = {k: v for k, v in plan.harness.items() if k not in extra}
     evidence = {k: v for k, v in plan.evidence.items() if k not in extra}
     values = {k: v for k, v in plan.evidence_value.items() if k not in extra}
-    no_burst = any(n not in keep for n in m.burst_rows)
-    cases = [
-        c.model_copy(update={"data": [d.model_copy(update={"burst": False}) for d in c.data]})
-        if no_burst and any(d.burst for d in c.data)
-        else c
-        for c in plan.cases
-    ]
     fixed = plan.model_copy(
-        update={"harness": harness, "evidence": evidence, "evidence_value": values, "cases": cases}
+        update={"harness": harness, "evidence": evidence, "evidence_value": values}
     )
-    return fixed, [
-        f"재료가 쓰지 않는 조절값 뺌: {', '.join(extra)} (FeatureSeed.harness 에 없음)"
-        + (" — 버스트 표시도 끔" if no_burst and cases != list(plan.cases) else "")
-    ]
+    return fixed, [f"재료가 쓰지 않는 조절값 뺌: {', '.join(extra)} (FeatureSeed.harness 에 없음)"]
+
+
+def fit_tuned_params(plan: HiddenPlan, m: TemplateManifest) -> tuple[HiddenPlan, list[str]]:
+    """빌드가 실험으로 맞출 숨긴 조절값(사유의 tunes)을 계약 LLM 이 넣으면 뺀다 — 수치는 LLM 이 아니라 실험이 정한다
+    (#301 [확정: 2026-11-25 사용자]). 계약 검사(contract._harness)는 숨긴 값의 범위만 보므로 넣은 값이 그대로 채점 조건이 된다.
+    m 은 재료로 좁힌 매니페스트(for_material) — 재료가 나열한 값은 거기서 보이는 값이라 빼지 않는다 (명세 근거로 확인한 운영 조건).
+    뺀 값은 템플릿 기본값이 맡는다 (성립 검사 feasibility.harness_env 와 하네스 대체값이 같다)."""
+    tuned = {name for r in m.failure_reasons for name in r.tunes}
+    drop = sorted(
+        p.name
+        for p in m.harness_params
+        if p.name in tuned and not p.visible and p.name in plan.harness
+    )
+    if not drop:
+        return plan, []
+    removed = ", ".join(f"{k}={plan.harness[k]}" for k in drop)
+    fixed = plan.model_copy(
+        update={
+            "harness": {k: v for k, v in plan.harness.items() if k not in drop},
+            "evidence": {k: v for k, v in plan.evidence.items() if k not in drop},
+            "evidence_value": {k: v for k, v in plan.evidence_value.items() if k not in drop},
+        }
+    )
+    return fixed, [f"빌드가 실험으로 정할 숨긴 조절값 뺌: {removed} (사유의 tunes)"]
 
 
 def settings_text(m: TemplateManifest) -> str:
@@ -388,8 +442,26 @@ def settings_text(m: TemplateManifest) -> str:
     )
 
 
+def storage_text(forbidden: Sequence[ForbiddenStorage]) -> str:
+    """함정 틀이 금지한 저장 방식 (#318 검사 4) — 공개 계약에 엔티티로 두지 않는다. 생성 뒤 검사(contract._forbidden_storage)가 같은 목록을
+    엔티티 단위로 본다 (낱말 목록 forbidden_text 와 따로 — 업무 요구에 나온 말은 낱말 목록에서 빠지고, 식별자 낱말 대조는 공개 칸까지 건다)."""
+    if not forbidden:
+        return ""
+    # 틀의 why 는 넣지 않는다 — LLM 이 쓴 글이라 허용 설계(해법)가 들어 있을 수 있고(알파 r2-1 '세션 상태를 DB 밖(서명 토큰·메모리)에'),
+    # 이 칸은 '계약에 쓰지 않음' 표시가 없는 입력이다. 계약은 지원자가 받는다 (설계 검사 B-F10)
+    return (
+        "\n- 공개 계약에 엔티티(테이블)로 두지 않는 것 — 흔한 구현의 저장 방식이라 숨은 요구를 드러낸다 (두면 다시 요청): "
+        + ", ".join(s.entity for s in forbidden)
+    )
+
+
 def plan_input(
-    task: TaskItem, template: Template, note: str | None = None, seed: FeatureSeed | None = None
+    task: TaskItem,
+    template: Template,
+    note: str | None = None,
+    seed: FeatureSeed | None = None,
+    interface: MaterialInterface | None = None,
+    forbidden_storage: Sequence[ForbiddenStorage] = (),
 ) -> PlanContractInputV3:
     m = template.manifest
     rx = m.naming
@@ -427,8 +499,16 @@ def plan_input(
         revision_note=note or NONE,
         seed_rules=seed_rules_text(m)
         + needs_text(seed, m.seed_rows)  # 프론트 종류는 행 시드가 없는 템플릿에도
-        + forbidden_text(seed, SpecView.from_task(task)),
-        row_rules=row_rules_text(m, seed),
+        # 재료가 정한 명령·입출력 파일·엔티티 (#256) — 없으면 빈 글. needs_text 처럼 seed_rules(V3 판)·row_rules(V4 판) 둘 다에
+        # 붙인다 — 판마다 둘 중 하나만 렌더된다 (for_prompt 가 판의 입력 모델로 거른다)
+        + interface_text(interface)
+        + contract_rules_text(template)  # 재료 안내의 공개 테스트 입력 범위 (#256) — 없으면 빈 글
+        + forbidden_text(seed, SpecView.from_task(task))
+        + storage_text(forbidden_storage),  # 함정 틀 금지 저장 방식 (#318) — 없으면 빈 글
+        row_rules=row_rules_text(m, seed)
+        + interface_text(interface)
+        + contract_rules_text(template)
+        + storage_text(forbidden_storage),
         interface_rules=interface_rules_text(m),
     )
 
@@ -474,17 +554,35 @@ def fit_output(
     spec: SpecView,
     seed: FeatureSeed | None = None,
     known: Collection[str] | None = None,
+    interface: MaterialInterface | None = None,
 ) -> tuple[PlanContractOutput, list[str]]:
-    """LLM 답 → 코드가 맞춘 계약 (조절값 기본값 · 시드 행 수 · 상태 칸 · 권한 칸 · 요청 번호 헤더 · covers). 결정적 — 저장한 LLM 답으로
+    """LLM 답 → 코드가 맞춘 계약 (설정 단위 · 조절값 기본값 · 시드 행 수 · 상태 칸 · 권한 칸 · 요청 번호 헤더 · covers). 결정적 — 저장한 LLM 답으로
     회귀 검사(eval/starter/replay_contracts.py)가 LLM 없이 같은 결과를 다시 만든다. manifest 는 재료로 좁힌 것(for_material),
-    known 은 좁히기 전 템플릿의 조절값 이름 (없으면 manifest 것)."""
-    trimmed, notes = fit_material_params(out.hidden_plan, manifest, known)
+    known 은 좁히기 전 템플릿의 조절값 이름 (없으면 manifest 것). interface 는 재료가 정한 명령·입출력 파일·엔티티 (#256) — 맨 먼저
+    계약에 채운다 (뒤 단계 맞춤이 그 위에서 돈다)."""
+    out, notes = fit_interface(out, interface, spec.req_ids, spec.public_ac_ids)
+    stored, stored_plan, store_notes = fit_issued_store(out.contract, out.hidden_plan)
+    out = out.model_copy(update={"contract": stored, "hidden_plan": stored_plan})
+    notes += store_notes
+    timed, timed_plan, unit_notes = fit_setting_units(
+        out.contract, out.hidden_plan
+    )  # 분·시간 단위 설정은 초로 — 뒤 맞춤이 바뀐 키를 보게 먼저
+    out = out.model_copy(update={"contract": timed, "hidden_plan": timed_plan})
+    notes += unit_notes
+    trimmed, param_notes = fit_material_params(out.hidden_plan, manifest, known)
+    notes += param_notes
+    trimmed, tuned_notes = fit_tuned_params(trimmed, manifest)
+    notes += tuned_notes
     trimmed, free_notes = fit_unevidenced(trimmed, manifest, spec)
     notes += free_notes
     trimmed, frag_notes = fit_evidence_fragments(trimmed, manifest, spec, seed)
     notes += frag_notes
     filled, fill_notes = fill_hidden_defaults(trimmed, manifest)
     notes += fill_notes
+    filled, burst_notes = fit_burst_marks(filled, manifest)
+    notes += burst_notes
+    filled, row_notes = fit_feasible_rows(filled, manifest)
+    notes += row_notes
     named, fk_notes = fit_fk_targets(out.contract)
     out = out.model_copy(update={"hidden_plan": filled, "contract": named})
     notes += fk_notes
@@ -554,14 +652,33 @@ async def plan_contract(
     ontology_version: str,
     seed: FeatureSeed | None = None,
     reviewer_note: str | None = None,
+    interface: MaterialInterface | None = None,
+    guide: MaterialGuide | None = None,
+    forbidden_storage: Sequence[ForbiddenStorage] = (),
+    check_terms: Sequence[str] = (),
+    avoid_terms: Sequence[str] = (),
 ) -> PlanResult:
-    """승인된 기능형 명세 → 공개 계약 + 숨은 테스트 계획."""
+    """승인된 기능형 명세 → 공개 계약 + 숨은 테스트 계획. guide: 재료 숨은 안내 (사유·공개 테스트 입력 범위 — for_material).
+    forbidden_storage: 함정 틀이 금지한 저장 방식 (#318 검사 4) — 입력에 미리 알리고, 생성 뒤 검사가 엔티티 단위로 본다.
+    check_terms: 누설 검사에만 더하는 말 — 재료의 원인 기술 용어 (LLM 입력에는 싣지 않는다, 설계 검사 #332 T-F7)."""
     res = PlanResult()
+    # 재료 거름 (#352 S-F14) — 이 템플릿의 채점 장치가 다룰 수 없는 재료 칸(숨은 장치 나열·항목별 실패 지정)을 계약 전에 뺀다. 맞춤·재사용
+    # 단계가 놓친 것 — 이 거름 전에 등록한 회사 재료와 승인된 명세 — 도 여기서 걸러진다. 승인된 명세 기록은 그대로 둔다 (계약 입력만)
+    if seed is not None:
+        seed, fitted = fit_capability(seed, template.manifest)
+        res.flags += [FLAG_MATERIAL_FIT + n for n in fitted]
+    res.seed = seed  # 빌드 단계(보정·생성)도 거른 재료를 쓴다 — 계약과 빌드가 같은 재료를 본다 (반박 검토 L5)
+    task, stripped = without_item_faults(task, template.manifest)
+    if stripped:
+        res.flags.append(
+            f"{FLAG_MATERIAL_FIT}명세 숨김 수용 기준 {', '.join(stripped)} 의 항목별 실패 지정을 계약에서 뺌 — 이 코딩 환경의 숨은 "
+            "테스트는 요청 항목별 실패를 걸 수 없어 그 실패는 채점하지 않음. 기준 글이 그 실패를 말하면 고쳐 다시 빌드"
+        )
     spec = SpecView.from_task(task)
     known = {
         p.name for p in template.manifest.harness_params
     }  # 좁히기 전 — 템플릿에 없는 키는 검사가 말한다
-    template = for_material(template, seed)
+    template = for_material(template, seed, guide)
     manifest = template.manifest
     # 2026-11-07: 템플릿 표기 패턴으로 못 찾으면 LLM 전에 실패시켰는데, 패턴이 한 예시 표현에만 맞아 값이 있는 명세도 막혔다
     # → LLM 이 값 + 근거 인용을 내고 코드가 확인한다 (check_contract). 근거가 "없음"이면 그때 명세 결함.
@@ -574,7 +691,10 @@ async def plan_contract(
     for attempt in range(ATTEMPTS):
         prompt = assemble(
             prompt_t,
-            for_prompt(plan_input(task, template, note, seed), prompt_t.input_model),
+            for_prompt(
+                plan_input(task, template, note, seed, interface, forbidden_storage),
+                prompt_t.input_model,
+            ),
             ontology_version=ontology_version,
         )
         try:
@@ -598,10 +718,21 @@ async def plan_contract(
         res.provenance.append(r.provenance)
         out: PlanContractOutput = r.parsed  # type: ignore[assignment]
         raw = out
-        out, notes = fit_output(out, manifest, spec, seed, known)
+        out, notes = fit_output(out, manifest, spec, seed, known, interface)
         check = check_contract(
-            out.contract, out.hidden_plan, spec, manifest, seed, first_answer=attempt == 0
+            out.contract,
+            out.hidden_plan,
+            spec,
+            manifest,
+            seed,
+            first_answer=attempt == 0,
+            interface=interface,
+            forbidden_storage=forbidden_storage,
+            check_terms=check_terms,
+            avoid_terms=avoid_terms,
         )
+        # 코드가 계약 이름을 재료 것으로 바꿨는데 테스트 글이 LLM 의 옛 이름을 쓰면 재요청 (#256) — 맞추기 전 답(raw)에서 본다
+        check.problems.extend(stale_name_problems(raw, interface))
         logger.info(
             "%s attempt=%d problems=%d gaps=%d latency_ms=%d",
             TASK,

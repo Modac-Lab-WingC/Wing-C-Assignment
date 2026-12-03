@@ -15,11 +15,8 @@ from dataclasses import dataclass, field
 
 from task_spec.llm import LLMClient
 from task_spec.llm.client import EmptyResponse, SchemaViolation, TransientLLMError
-from task_spec.nodes.pseudonymize import (
-    PseudonymizedNotAvailable,
-    derive_pseudonymized,
-    load_pseudonymized,
-)
+from task_spec.llm.hanja import call_korean
+from task_spec.nodes.pseudonymize import load_claim_texts
 from task_spec.ontology.relatedness import Relatedness
 from task_spec.prompting import PromptRegistry, assemble
 from task_spec.schemas import (
@@ -40,11 +37,11 @@ logger = logging.getLogger(__name__)
 
 TASK = "slot_questions"
 NO_SLOT = "(슬롯 없음 — 면접 질문만)"
-FLAG_Q_FAILED = "면접 질문 생성 실패 — 면접관이 주장을 직접 보고 질문해야 함"
+FLAG_Q_FAILED = "면접 질문 생성 실패 — 면접관이 주장을 직접 확인하고 질문해야 함"
 FLAG_Q_INVALID = "면접 질문 자동 검사 실패 (재요청 후에도): "
-FLAG_NO_SLOT = "맞는 확장 슬롯 없음 — 응시 과제 없이 면접 질문만"
+FLAG_NO_SLOT = "적합한 확장 슬롯 없음 — 응시 과제 없이 면접 질문만"
 FLAG_UNAPPROVED_SLOT = (
-    "승인 전 슬롯을 배정함 — 이 명세를 승인하면 공통 과제·슬롯도 공고 단위로 승인됨"
+    "승인 전 슬롯을 배정함 — 이 명세를 승인하면 공통 과제·슬롯도 공고 단위로 승인함"
 )
 _DIGIT = re.compile(r"\d")
 
@@ -97,7 +94,7 @@ async def make_questions(
         )
         prompt = assemble(template, payload, ontology_version=ontology_version)
         try:
-            r = await llm.call(prompt, SlotQuestionsOutput)
+            r = await call_korean(llm, prompt, SlotQuestionsOutput)
         except (SchemaViolation, EmptyResponse, TransientLLMError) as exc:
             res.errors.append(
                 NodeError(
@@ -132,37 +129,11 @@ async def make_questions(
 async def _claim_texts(
     state: RunState, claim_ids: list[str]
 ) -> tuple[dict[str, PseudonymizedText], list[NodeError]]:
+    # 가명화본 로딩·실패 처리는 세 곳이 같은 규칙 (load_claim_texts, #246)
     claims = {c.claim_id: c for c in state.claims}
-    sources: dict[str, PseudonymizedText | None] = {}
-    out: dict[str, PseudonymizedText] = {}
-    errors: list[NodeError] = []
-    for cid in claim_ids:
-        c = claims.get(cid)
-        if c is None:
-            continue
-        if c.doc_id not in sources:
-            ref = next((d for d in state.pseudo_docs if d.doc_id == c.doc_id), None)
-            try:
-                sources[c.doc_id] = (
-                    await asyncio.to_thread(load_pseudonymized, ref) if ref else None
-                )
-            except PseudonymizedNotAvailable:
-                sources[c.doc_id] = None
-        src = sources[c.doc_id]
-        try:
-            if src is None:
-                raise ValueError("가명화본 없음")
-            out[cid] = derive_pseudonymized(src, quote=c.quote, summary=c.action)
-        except ValueError:
-            errors.append(
-                NodeError(
-                    node=TASK,
-                    code="claim_not_pseudonymized",
-                    message="주장 텍스트 검사 실패",
-                    ref_id=cid,
-                )
-            )
-    return out, errors
+    return await load_claim_texts(
+        state, [claims[cid] for cid in claim_ids if cid in claims], node=TASK
+    )
 
 
 async def build_slot_verifications(
@@ -254,7 +225,7 @@ async def build_slot_verifications(
                     time_limit_min=slot.time_limit_min,
                     provenance_id=a.provenance_id,
                     review_flags=[
-                        "확장 문항 — 비교 점수에 넣지 않음 (확인됨/의심됨 + 면접 질문)",
+                        "확장 문항 — 비교 점수에 포함하지 않음 (확인/의심 + 면접 질문)",
                         f"배정 근거: {a.basis}",
                         *flags,
                     ],

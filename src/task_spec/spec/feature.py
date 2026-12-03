@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import random
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from typing import Any, cast
 
 from task_spec.llm import LLMClient
@@ -40,16 +40,18 @@ from task_spec.schemas import (
     FeatureSeed,
     HiddenAcceptance,
     LinkedAcceptance,
+    MaterialInterface,
     Observable,
     PublicIncident,
     TaskItem,
     Trap,
+    TrapFrame,
 )
 from task_spec.spec.common import (
     FEATURE_BUILD_MIN,
     FEATURE_DEBUG_MIN,
     FLAG_NO_INCIDENT,
-    FLAG_PUBLIC_INCIDENT,
+    incident_flag,
 )
 from task_spec.spec.draft import (
     _ART_ID,
@@ -64,6 +66,12 @@ from task_spec.spec.draft import (
     draft_task,
     incident_copied,
     repair,
+)
+from task_spec.spec.incidents import known_cases_block, match_terms, surface_line
+from task_spec.spec.interface_terms import (
+    interface_brief,
+    spec_interface_flags,
+    spec_interface_problems,
 )
 
 TASK = "draft_feature_task"
@@ -107,9 +115,11 @@ def stage2_kinds_in_stage1(
         w = _kind_words(t)
         if not any(_same_kind(w, k) for k in kinds):
             continue
-        # 1단계 단서(discoverable_by)에 더 가까우면 그 자료다 — 2026-11-09 알파 kakaobank_2026#005: 단서 '평시 DB 연결 사용량
-        # 대시보드' 그대로인 제목이 2단계 'DB 연결 상태 로그'(일반어를 빼면 {db, 연결})와 0.5 로 겹쳐 재요청에도 못 고침
-        if max((_jaccard(w, d) for d in disc), default=0.0) > max(_jaccard(w, k) for k in kinds):
+        # 1단계 단서(discoverable_by)에 더 가깝거나 똑같이 가까우면 그 자료다 — 2026-11-09 알파 kakaobank_2026#005: 단서 '평시 DB 연결
+        # 사용량 대시보드' 그대로인 제목이 2단계 'DB 연결 상태 로그'(일반어를 빼면 {db, 연결})와 0.5 로 겹쳐 재요청에도 못 고침.
+        # 동점도 단서 쪽 (설계 검사 #332 S-F10): 단서를 바꿔 쓴 '평시 DB 연결 사용 현황'이 두 쪽 모두 0.5 — 재료가 시킨 자료라 모델이
+        # 재요청으로 못 고치고 부분 수리 규칙도 없어 FLAG_DRAFT_INVALID 로 남았다 (11-26 v12·v13 관찰 4건 중 3건)
+        if max((_jaccard(w, d) for d in disc), default=0.0) >= max(_jaccard(w, k) for k in kinds):
             continue
         out.append(t)
     return out
@@ -117,12 +127,12 @@ def stage2_kinds_in_stage1(
 
 FLAG_SEED_UNREVIEWED = "기능형 재료(공개 사례 feature 블록)가 사람 검토 전 (reviewed=false) — 숨은 요구·허용 설계를 승인자가 확인"
 FLAG_HINT_ONLY = (
-    "추가 요구 단서 답에 구체 답 조건(match_terms)이 없음 — 매칭 낱말이 모두 공개 글에 이미 있는 말이거나 두 글자 이하 일반어라 지움, "
-    "진행자는 늘 모호한 답만 줌 (구체 답이 필요하면 승인자가 매칭 낱말을 적어 수정 요청): "
+    "추가 요구 단서 답에 구체 답 조건(match_terms)이 없음 — 매칭 낱말이 모두 공개 글에 이미 있는 말이거나 두 글자 이하 일반어라 삭제함, "
+    "진행자는 늘 모호한 답만 제공함 (구체 답이 필요하면 승인자가 매칭 낱말을 작성해 수정 요청): "
 )
-FLAG_NO_STARTER = "이 기능형 재료에 연결된 시작 코드 예제가 없음 — 명세만 (시작 코드·숨은 테스트는 빌드 단계에서 만들어야 함)"
+FLAG_NO_STARTER = "이 기능형 재료에 연결한 시작 코드 예제가 없음 — 명세만 (시작 코드·숨은 테스트는 빌드 단계에서 생성해야 함)"
 FLAG_NO_SEED = (
-    "기능형 v2 프롬프트인데 이 직군 공개 사례에 기능형 재료(feature)가 없음 — 서술 없이 골격만"
+    "기능형 v2 프롬프트 사용 — 이 직군 공개 사례에 기능형 재료(feature) 없음 — 서술 없이 골격만"
 )
 # 공개 요구·수용 기준에 나오면 "어떻게"를 알려 주는 말 (구현 수단). 1차 금지어 — 2차는 판정 LLM (평가 PR)
 HOWTO_TERMS = (
@@ -158,7 +168,9 @@ HOWTO_TERMS = (
 _HANGUL = re.compile(r"[가-힣]")
 
 
-def seed_block(inc: PublicIncident) -> str:
+def seed_block(
+    inc: PublicIncident, *, answers: bool = False, interface: MaterialInterface | None = None
+) -> str:
     """v2 프롬프트에 넣는 기능형 재료 — 원리와 사람이 적은 feature 블록만. 조직명·제목·URL·원문 증상·수치는 넣지 않는다."""
     f = inc.feature
     assert f is not None
@@ -175,7 +187,7 @@ def seed_block(inc: PublicIncident) -> str:
         "2단계 자료 종류: " + ", ".join(f.stage2_evidence),
         "2단계에서 먼저 말할 원인 개념 (지원자 화면 금지): " + ", ".join(f.stage2_cause_terms),
         "지원자 화면에 쓰면 안 되는 말: " + ", ".join([*f.leak_terms, *f.stage2_cause_terms]),
-        "바꿀 수 있는 표면: " + ", ".join(inc.surface),
+        "바꿀 수 있는 표면: " + surface_line(inc),
     ]
     if f.task_shape == "analysis":
         lines.append("과제 형태: analysis (구현 대신 재실행 가능한 분석 코드와 결과)")
@@ -187,7 +199,37 @@ def seed_block(inc: PublicIncident) -> str:
             "(실패 항목은 그중 하나, 실패하지 않는 항목도 남긴다 — 예: items=['메모A','메모B','메모C'], item='메모B'). 기준 글도 항목으로 쓰고 '처음 N건'·'두 번째 요청' 같은 "
             "순번은 쓰지 않는다. 정확한 실패 항목은 숨김 수용 기준에만 — 상황·요구·자료에는 운영 조건 그대로(간헐적 실패) 둔다"
         )
+    # 인터뷰 공고 자신의 생성만 (#266, DraftContext.with_known_answers)
+    if answers and inc.known_incident_cases:
+        lines.append(known_cases_block(inc))
+    lines += interface_brief(
+        interface
+    )  # 재료가 정한 공개 인터페이스 (#256) — 없으면 블록이 예전과 같다
     return "\n".join(lines)
+
+
+NO_FRAME = "없음"
+
+
+def frame_public_text(frame: TrapFrame | None) -> str:
+    """draft_feature_task v13 입력 — 함정 틀의 공개 쪽 (#318). 틀이 없으면 '없음'.
+
+    숨은 요구·금지 낱말은 넣지 않는다 — 틀 적용 재료로 feature_seed('지원자 화면에 쓰면 안 되는 말')에 이미 들어간다.
+    허용 설계 대조도 넣지 않는다 — 설계를 빼는 일은 사람이 정한다 (문서 §7)."""
+    if frame is None:
+        return NO_FRAME
+    lines = []
+    if frame.public_rules:
+        lines.append("공개할 것: " + " / ".join(frame.public_rules))
+    if frame.forbidden_storage:
+        lines.append(
+            "엔티티(테이블)로 두지 않을 것: "
+            + ", ".join(f"{s.entity} ({s.why})" for s in frame.forbidden_storage)
+        )
+    return "\n".join(lines) or NO_FRAME
+
+
+DESIGN_REST_MAX = 600  # 허용 설계 한 줄의 나머지(조건·함정) 길이 — 재료 v3 변환(interview.task.design_line)이 같은 값으로 조건을 줄인다
 
 
 def _design(i: int, text: str) -> AcceptedDesign:
@@ -197,9 +239,14 @@ def _design(i: int, text: str) -> AcceptedDesign:
     return AcceptedDesign(
         design_id=f"d{i}",
         summary=summary.strip()[:300],
-        conditions=(rest.strip() or "조건 없음")[:600],
+        conditions=(rest.strip() or "조건 없음")[:DESIGN_REST_MAX],
         trap_ids=[SEED_TRAP],
     )
+
+
+# 2단계 '먼저 말할 개념'(first_mention_of)으로 심는 재료 원인 개념 수 — 명세 검사는 이 개념을 띄어쓰기·대소문자를 뺀 부분 문자열로 1·2단계
+# 제목에서 찾는다. 재료 맞춤의 자료 이름 검사(interview.task.fit_kind_names)가 같은 수를 쓴다
+STAGE2_CONCEPT_TERMS = 2
 
 
 def fill_from_seed(out: DraftFeatureOutputV2, seed: FeatureSeed) -> DraftFeatureOutput:
@@ -210,7 +257,10 @@ def fill_from_seed(out: DraftFeatureOutputV2, seed: FeatureSeed) -> DraftFeature
         why_ai_fails=f"{seed.naive_impl} — {seed.why_naive_breaks}",
     )
     dbg = out.debug_stage
-    seeded = [Observable(kind="first_mention_of", value=t) for t in seed.stage2_cause_terms[:2]]
+    seeded = [
+        Observable(kind="first_mention_of", value=t)
+        for t in seed.stage2_cause_terms[:STAGE2_CONCEPT_TERMS]
+    ]
     have = {o.value for o in dbg.observables if o.kind == "first_mention_of"}
     obs2 = [*(o for o in seeded if o.value not in have), *dbg.observables]
     data = out.model_dump()
@@ -279,7 +329,10 @@ def fill_from_seed_v4(out: DraftFeatureOutputV4, seed: FeatureSeed) -> DraftFeat
         ),
     ]
     obs2 = [
-        *({"kind": "first_mention_of", "value": t} for t in seed.stage2_cause_terms[:2]),
+        *(
+            {"kind": "first_mention_of", "value": t}
+            for t in seed.stage2_cause_terms[:STAGE2_CONCEPT_TERMS]
+        ),
         *({"kind": "requests_artifact", "value": a.artifact_id} for a in s2 if a.role == "key"),
         {"kind": "catches_trap", "value": SEED_TRAP},
     ][:6]
@@ -457,6 +510,32 @@ def find_terms(terms: Iterable[str], text: str) -> list[str]:
     return [t for t in dict.fromkeys(terms) if len(_norm(t)) >= 2 and _in_text(t, text)]
 
 
+def without_public(terms: Iterable[str], business_need: str) -> list[str]:
+    """공개 쪽 금지 낱말에서 공개된 업무 요구(business_need)에 나온 말을 뺀다 — 지원자에게 이미 보이는 말이라 막으면 고칠 수 없는
+    재요청이 되고, 계약 검사(starter/contract.hidden_terms)는 이미 뺐다. 명세·요청 글·슬롯 검사와 재료 맞춤·틀 적용이 같은 함수를 쓴다
+    (설계 검사 #332 S-F6 — 단계마다 다른 예외로 쟀다)."""
+    terms = list(dict.fromkeys(terms))
+    public = set(find_terms(terms, business_need))
+    return [t for t in terms if t not in public]
+
+
+def kind_name(kind: str) -> str:
+    """재료 자료 종류의 이름 — 괄호 앞. 명세 생성기는 이름을 자료 제목으로, 괄호부터는 본문 값 안내로 쓴다 (draft_feature_task —
+    'title 은 재료의 자료 종류 이름만, 괄호 안 설명은 본문 값으로'). 제목 허용 글(title_allowed_text)과 재료 맞춤의 자료 이름 검사
+    (spec.material_rules.leak_free_kinds)가 같은 자름을 쓴다."""
+    return re.split(r"[(（]", kind, maxsplit=1)[0]
+
+
+def title_allowed_text(seed: FeatureSeed) -> str:
+    """자료 제목에 써도 되는 운영 조건 낱말(trigger_terms)이 있는 글 — 재료의 업무 요구와 자료 종류 이름(괄호 앞). 그 말은
+    자료의 이름이라 괜찮다 (예: DBA "DB 정리 작업 설정"). 괄호 안 설명의 말은 안 된다. 숨은 요구·원인 낱말은 여기 나와도
+    제목에 못 쓴다. 1단계 자료 제목(명세 검사)과 지원자 README 의 자료 목록
+    (README 검사 starter/static_check.readme_flags)이 같은 규칙을 쓴다 — 2026-11-18: README 검사만 이 허용을 몰라
+    명세가 통과시킨 자료 제목('운영 DB 왕복 지연 지표' 등)을 '명세 수정 필요'로 표시했다."""
+    names = "\n".join(kind_name(d) for d in seed.discoverable_by)
+    return "\n".join([seed.business_need, names])
+
+
 def public_text(out: DraftFeatureOutput) -> str:
     """지원자가 처음부터 보는 1단계 글 — 제목·상황·공개 요구·공개 수용 기준·제출물."""
     return "\n".join(
@@ -559,7 +638,7 @@ def check_hints(out: DraftFeatureOutput, ctx: DraftContext) -> list[str]:
     if seed is not None:
         terms += [*seed.leak_terms, *seed.stage2_cause_terms]
     if inc is not None:
-        terms += inc.hidden_terms
+        terms += match_terms(inc.hidden_terms)
     arts = {a.title: a for a in out.artifacts}
     for c in hints:
         hint = c.answer_hint or ""
@@ -696,6 +775,35 @@ def check_hidden_faults(out: DraftFeatureOutput, seed: FeatureSeed | None) -> li
     return out_
 
 
+def trap_link_problems(
+    trap_ids: Sequence[str],
+    hidden: Sequence[HiddenAcceptance],
+    designs: Sequence[AcceptedDesign],
+) -> list[str]:
+    """숨은 요구 ↔ 숨김 수용 기준 ↔ 허용 설계 연결 — 참조가 숨은 요구 안에 있고, 숨은 요구마다 숨김 수용 기준이 있고 허용 설계가
+    2개 이상(한 가지 정답으로 감점하지 않게). 명세 초안 검사(check_feature)와 ⑧ 과제 고치기(설계 검사 B-F5)가 같은 규칙을 쓴다."""
+    traps = set(trap_ids)
+    problems: list[str] = []
+    for h in hidden:
+        if h.trap_id not in traps:
+            problems.append(f"숨김 수용 기준 {h.ac_id} 의 trap_id {h.trap_id} 가 traps 에 없음")
+    for d in designs:
+        bad = [t for t in d.trap_ids if t not in traps]
+        if bad:
+            problems.append(
+                f"허용 설계 {d.design_id} 의 trap_ids 에 없는 trap_id: {', '.join(bad)}"
+            )
+    for t in trap_ids:
+        if not any(h.trap_id == t for h in hidden):
+            problems.append(f"숨은 요구 {t} 에 숨김 수용 기준이 없음")
+        n = sum(t in d.trap_ids for d in designs)
+        if n < 2:
+            problems.append(
+                f"숨은 요구 {t} 를 만족하는 허용 설계가 {n}개 — 2개 이상 (한 가지 정답으로 감점하지 않게)"
+            )
+    return problems
+
+
 def check_feature(out: DraftFeatureOutput, ctx: DraftContext) -> list[str]:
     """어긋난 점 목록 (비면 통과). 문장은 그대로 재요청 사유가 된다."""
     # 이슈형 공통 규칙 (제목·상황·산출물·1단계 자료 목록의 노출 검사, 1단계 관찰 행동 id 포함)
@@ -713,6 +821,12 @@ def check_feature(out: DraftFeatureOutput, ctx: DraftContext) -> list[str]:
     clar = [c.clarification_id for c in out.clarifications]
 
     problems += check_links(out)
+    # 공개 요구·수용 기준이 재료 인터페이스와 다른 형식·칸 이름·스케줄 등록 요구 (#256) — 인터페이스 없는 재료는 빈 목록
+    problems += spec_interface_problems(
+        [(r.req_id, r.text) for r in out.requirements],
+        [(a.ac_id, a.text) for a in out.acceptance_public],
+        ctx.interface,
+    )
     problems += _dup("requirements(req_id)", [r.req_id for r in out.requirements])
     problems += _dup("acceptance_public(ac_id)", [a.ac_id for a in out.acceptance_public])
     problems += _dup("acceptance_hidden(ac_id)", [a.ac_id for a in out.acceptance_hidden])
@@ -720,29 +834,13 @@ def check_feature(out: DraftFeatureOutput, ctx: DraftContext) -> list[str]:
     problems += _dup("accepted_designs", [d.design_id for d in out.accepted_designs])
 
     # id 참조 — 숨은 요구(traps) 안에서만
-    for h in out.acceptance_hidden:
-        if h.trap_id not in traps:
-            problems.append(f"숨김 수용 기준 {h.ac_id} 의 trap_id {h.trap_id} 가 traps 에 없음")
     for c in out.clarifications:
         bad = [t for t in c.reveals if t not in traps]
         if bad:
             problems.append(
                 f"추가 요구 {c.clarification_id} 의 reveals 에 없는 trap_id: {', '.join(bad)}"
             )
-    for d in out.accepted_designs:
-        bad = [t for t in d.trap_ids if t not in traps]
-        if bad:
-            problems.append(
-                f"허용 설계 {d.design_id} 의 trap_ids 에 없는 trap_id: {', '.join(bad)}"
-            )
-    for t in trap_ids:
-        if not any(h.trap_id == t for h in out.acceptance_hidden):
-            problems.append(f"숨은 요구 {t} 에 숨김 수용 기준이 없음")
-        n = sum(t in d.trap_ids for d in out.accepted_designs)
-        if n < 2:
-            problems.append(
-                f"숨은 요구 {t} 를 만족하는 허용 설계가 {n}개 — 2개 이상 (한 가지 정답으로 감점하지 않게)"
-            )
+    problems += trap_link_problems(trap_ids, out.acceptance_hidden, out.accepted_designs)
     for o in out.observables:
         if o.kind == "asks_clarification" and o.value not in clar:
             problems.append(f"asks_clarification 값 {o.value} 가 clarifications 의 id 가 아님")
@@ -821,7 +919,7 @@ def check_feature(out: DraftFeatureOutput, ctx: DraftContext) -> list[str]:
     if seed is not None:
         # 사람이 적어 둔 새는 말 — 바꿔 쓴 표현까지 잡으려고 재료마다 둔다
         stage1 = "\n".join([base_visible, extra_visible])
-        terms = [*seed.leak_terms, *seed.stage2_cause_terms]
+        terms = without_public([*seed.leak_terms, *seed.stage2_cause_terms], seed.business_need)
         s1 = [t for t in terms if _term_rx(t).search(stage1)]
         if s1:
             problems.append(
@@ -850,10 +948,9 @@ def check_feature(out: DraftFeatureOutput, ctx: DraftContext) -> list[str]:
                 + " — 상황은 만들 기능만, 운영 조건은 자료(원시 값)와 정확히 짚은 질문의 구체 답에서만"
                 + _quote(cond, story)
             )
-        # 1단계 자료 제목 (요청 전부터 보이고, v5 단서 자료 답이 제목을 그대로 쓴다) — 재료의 자료 종류 이름(괄호 앞)에
-        # 나온 말은 그 자료의 이름이라 괜찮다 (예: DBA "DB 정리 작업 설정"). 괄호 안 설명의 말은 안 된다
-        names = "\n".join(re.split(r"[(（]", d, maxsplit=1)[0] for d in seed.discoverable_by)
-        allowed = "\n".join([seed.business_need, names])
+        # 1단계 자료 제목 (요청 전부터 보이고, v5 단서 자료 답이 제목을 그대로 쓴다) — 재료의 업무 요구·자료 종류 이름에
+        # 나온 말은 괜찮다 (title_allowed_text — README 검사와 같은 규칙)
+        allowed = title_allowed_text(seed)
         art_titles = "\n".join(a.title for a in out.artifacts)
         tcond = [
             t for t in seed.trigger_terms if not _in_text(t, allowed) and _in_text(t, art_titles)
@@ -885,10 +982,24 @@ def check_feature(out: DraftFeatureOutput, ctx: DraftContext) -> list[str]:
     inc = ctx.incident
     if inc is not None:
         raw = "\n".join([extra_visible, dbg.scenario, *dbg.deliverables])
-        hidden = [w for w in inc.hidden_terms if _phrase(w).search(raw)]
+        hidden = [w for w in match_terms(inc.hidden_terms) if _phrase(w).search(raw)]
         if hidden:
             problems.append(
                 f"원 사례의 원인 용어가 공개 요구·추가 요구 답·2단계 상황에 나옴: {', '.join(hidden)}"
+            )
+        # 1·2단계 자료 제목 (#352 M7) — 위 대조와 check() 는 자료 제목을 보지 않았다 (재료 새는 말만 봤다). 생성 입력에는 넣지 않는다
+        # (회사 사례에서 LLM 에 보내지 않는 칸 — company_incidents.OTHER_FIELDS). 자료 제목에 써도 되는 말(업무 요구·재료의 자료 종류 이름 —
+        # title_allowed_text)에 나온 원인 용어는 뺀다 — 생성기는 그 이름을 제목으로 쓰라고 받아 고칠 수 없는 재요청이 된다 (반박 검토 A2-F6)
+        titles = "\n".join([*(a.title for a in out.artifacts), *(a.title for a in dbg.artifacts)])
+        named = match_terms(inc.hidden_terms)
+        if seed is not None:
+            named = without_public(named, title_allowed_text(seed))
+        if titled := [w for w in named if _phrase(w).search(titles)]:
+            problems.append(
+                "원 사례의 원인 용어가 1·2단계 자료 제목에 나옴: "
+                + ", ".join(titled)
+                + " — 제목은 '<구성 요소> <자료 종류>'만, 원인은 본문의 원시 값으로"
+                + _quote(titled, titles)
             )
         dbg_all = "\n".join([dbg.scenario, *(a.content for a in dbg.artifacts), extra_visible])
         copied = incident_copied(dbg_all, inc)
@@ -1098,7 +1209,9 @@ def apply_feature(task: TaskItem, res: DraftResult) -> TaskItem:
             "source_incident": res.incident_id,
             "review_flags": [
                 *(
-                    FLAG_PUBLIC_INCIDENT if f == FLAG_NO_INCIDENT and res.incident_id else f
+                    incident_flag(res.incident_id)
+                    if f == FLAG_NO_INCIDENT and res.incident_id
+                    else f
                     for f in task.review_flags
                 ),
                 *res.flags,
@@ -1130,8 +1243,10 @@ async def draft_feature_task(
     llm: LLMClient,
     prompts: PromptRegistry,
     reviewer_note: str | None = None,
+    repair_first: bool = True,
 ) -> DraftResult:
     """생성 → 검증 → 1회 재요청 → 고쳐 쓰기 (이슈형과 같은 루프, 기능형 검사).
+    repair_first: 코드로 고칠 수 있는 문제뿐이면 전체 재요청 없이 (#280 D — draft_task). 끄는 것은 평가 비교용.
 
     v2(입력에 feature_seed): 공개 사례의 기능형 재료가 있어야 한다. LLM 출력(겉모습)에 재료의 숨은 요구·허용 설계를
     채운 뒤 섞고 검사한다. v1: 공개 사례 원문(incident)을 넣고 LLM 이 숨은 요구까지 쓴다.
@@ -1148,6 +1263,7 @@ async def draft_feature_task(
             repairer=cast(Any, repair_feature),
             shuffler=cast(Any, shuffle_feature),
             patch=True,
+            repair_first=repair_first,
         )
     inc = ctx.incident
     if inc is None or inc.feature is None:
@@ -1169,20 +1285,33 @@ async def draft_feature_task(
             full = out
         return prune_match_terms(shuffle_feature(full, key))
 
+    extra = {
+        **extra_input(),
+        "feature_seed": seed_block(inc, answers=ctx.with_known_answers, interface=ctx.interface),
+    }
+    if "trap_frame" in prompts.get(TASK).input_model.model_fields:  # v13~ (#318)
+        extra["trap_frame"] = frame_public_text(ctx.trap_frame)
     res = await draft_task(
         ctx,
         llm=llm,
         prompts=prompts,
         reviewer_note=reviewer_note,
         task=TASK,
-        extra_input={**extra_input(), "feature_seed": seed_block(inc)},
+        extra_input=extra,
         checker=cast(Any, check_feature),
         repairer=cast(Any, repair_feature),
         shuffler=fill_then_shuffle,
         patch=True,
+        repair_first=repair_first,
     )
     res.incident_id = inc.incident_id
     res.seed = seed
+    if (
+        res.output is not None
+    ):  # 상황 글·1단계 자료가 재료 인터페이스와 다른 이름 — 재요청하지 않고 승인자에게 (#256)
+        res.flags += spec_interface_flags(
+            res.output.scenario, [a.content for a in res.output.artifacts], ctx.interface
+        )
     if cross := cross_family_targets(ctx):
         res.flags.append(
             FLAG_UNMEASURED + ", ".join(f"{t.label}({t.competency_id})" for t in cross)

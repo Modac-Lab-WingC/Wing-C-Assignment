@@ -7,6 +7,7 @@ from dataclasses import replace
 from typing import Any
 
 from task_spec.schemas import GeneratedFile, HiddenPlan
+from task_spec.schemas.template import TemplateManifest
 from task_spec.starter.contract import SpecView
 from task_spec.starter.render import render_params, render_readme
 from task_spec.starter.static_check import Overlay, identifier_words, static_check
@@ -217,15 +218,30 @@ def test_accepted_impl_relying_on_harness_overridden_config() -> None:
 def test_secrets_urls_and_real_names() -> None:
     code = (
         'class P { String url = "https://api.payments.example.io/v1"; String local = "http://localhost:8080";\n'
-        '  String password = "Abcdef123456789"; /* 우아한형제들 */ }'
+        '  String key = "AKIA' + "A" * 16 + '"; /* 우아한형제들 */ }'
     )
     res = _run(_overlays(ref_naive=[_f(f"{PKG}/order/OrderService.java", code)]))
     msgs = res.for_target("gen_naive")
-    assert _has(msgs, "비밀 값")
+    assert _has(msgs, "비밀 값")  # 실제 비밀 형식(AWS 키)은 다시 쓰게 한다
     assert _has(msgs, "외부 네트워크 주소", "api.payments.example.io") and not _has(
         msgs, "localhost"
     )
     assert _has(msgs, "실존 이름", "우아한형제들")
+
+
+def test_secret_like_name_value_is_a_review_flag_not_a_regeneration() -> None:
+    """2026-11-18 ct-10eb910705dd-b1: 계약 fixture 가 정한 시험용 토큰(access_token: 'test-token-001')을 공개 테스트가 그대로
+    써야 하는데 이름 = 값 추정 규칙이 재생성 사유로 막아, 재요청으로 못 고치고 빌드가 실패했다 — 추정은 승인자 표시로만."""
+    code = (
+        'class P { String password = "Abcdef123456789";\n'
+        "  // localStorage: { access_token: 'test-token-001' }\n}"
+    )
+    res = _run(_overlays(ref_naive=[_f(f"{PKG}/order/OrderService.java", code)]))
+    assert not _has(res.for_target("gen_naive"), "비밀 값")
+    assert _has(
+        res.review_flags, "OrderService.java", "비밀 값처럼 보이는 문자열", "시험용 값인지 확인"
+    )
+    assert not _has(_run().review_flags, "비밀 값")
 
 
 def test_hidden_case_rules() -> None:
@@ -313,6 +329,55 @@ def test_identifier_words() -> None:
         identifier_words("int connectionPoolSize; long max_pool; String id;")
         == "connection pool size\nmax pool"
     )
+    # 케밥 표기도 낱말로 — 파일 이름·CSS 클래스·설정 키·경로 (#241)
+    assert identifier_words("retry-queue /api/retry-queue") == "retry queue"
+    assert identifier_words("shop.order.batch-size: 50") == "batch size"
+
+
+def test_kebab_and_snake_names_reveal_multi_word_hidden_terms() -> None:
+    """#241: 식별자 → 낱말이 '-' 를 나누지 않고 공용 _phrase 가 낱말 사이에 공백만 받아, 케밥 표기('race-condition'·'out-of-order')로
+    쓴 여러 낱말 숨은 낱말을 못 찾았다 (camel·snake 면 잡힘). 거꾸로 붙임표가 든 재료 낱말('single-flight')은 camel·snake 표기를 못 찾았다."""
+    from task_spec.schemas import PublicIncident
+    from task_spec.spec.feature import find_terms
+    from tests.starter.test_contract import ROOT
+    from tests.starter.test_frontend_template import FE
+    from tests.starter.test_frontend_template import _plan as fe_plan
+
+    assert find_terms(
+        ["race condition", "batch size"], "shop.order.batch-size · race_condition"
+    ) == [
+        "race condition",
+        "batch size",
+    ]
+    assert find_terms(["single-flight"], "같은 갱신을 single flight 로") == ["single-flight"]
+    # 밑줄이 든 재료 낱말은 식별자 그대로 — 낱말로 풀지 않는다 ('requires new' 는 흔한 영어)
+    assert find_terms(["REQUIRES_NEW"], "this requires new rows") == []
+    assert find_terms(["REQUIRES_NEW"], "propagation = REQUIRES_NEW") == ["REQUIRES_NEW"]
+
+    def leaks(material: str, *files: GeneratedFile) -> list[str]:
+        raw = (ROOT / "incidents" / "public_v1" / f"{material}.json").read_text("utf-8")
+        res = static_check(
+            [Overlay(kind="starter", files=files)],
+            template=FE,
+            plan=fe_plan(),
+            spec=SpecView.from_task(_task()),
+            seed=PublicIncident.model_validate_json(raw).feature,
+        )
+        return [m for m in res.for_target("gen_starter") if "숨은 요구" in m]
+
+    found = leaks(
+        "sw.frontend.stale-response",
+        _f("src/hooks/race-condition-guard.ts", "export const ready = true;\n"),
+        _f("src/components/List.tsx", 'export const L = () => <li className="out-of-order" />;\n'),
+    )
+    assert _has(found, "race-condition-guard.ts", "race condition")
+    assert _has(found, "List.tsx", "out of order")
+    for name in ("singleFlight", "single_flight"):
+        found = leaks(
+            "sw.frontend.token-refresh",
+            _f("src/auth/refresh.ts", f"export const {name} = new Map();\n"),
+        )
+        assert _has(found, "refresh.ts", "single-flight"), name
 
 
 def test_duplicate_reason_labels_in_one_case_file() -> None:
@@ -840,6 +905,66 @@ def test_peak_on_a_case_without_burst_rows_is_rejected() -> None:
     assert not any("버스트 행이 없는" in p for p in good)
 
 
+def test_tuned_load_must_be_applied_by_the_case() -> None:
+    """#308 팩트체크: 사유 tunes 의 부하 값(query_delay_ms)은 숨은 케이스가 읽어 켜야 빌드 보정이 바꾼 값이 실제 부하가 된다 — 읽지
+    않으면 보정이 창을 못 찾고 흔한 구현을 다시 만든다. 대기 한도(운영 설정으로 자동)·요청 한도(채점이 재는 시간 한도)는 케이스가
+    읽지 않아도 된다. 보정 칸이 없는 판(CURRENT v2)은 예전 그대로."""
+    from task_spec.starter.static_check import _reason_rules, case_applied_tunes
+
+    v2 = load_template("backend/java-spring-boot3-jpa", 2).manifest
+    v5 = load_template("backend/java-spring-boot3-jpa", 5).manifest
+    assert case_applied_tunes(v5) == {"pool_acquire_timeout": ["query_delay_ms"]}
+    assert case_applied_tunes(v2) == {}
+    burst = {"entity_id": "m1", "rows": 96, "initial": {}, "burst": True}
+    case = {
+        **_plan()["cases"][0],
+        "case_id": "hc1",
+        "intended_reason": "pool_acquire_timeout",
+        "data": [burst],
+    }
+    plan = HiddenPlan.model_validate(_plan() | {"cases": [case]})
+    head = '@DisplayName("hc1 피크") class Hc1Test { void t() { '
+    peak = "var o = peak(i -> 200, i -> getOrders().statusCode()); } }"
+    delay = 'GraderJdbcHarness.queryDelayMs = GraderParams.longValue("query_delay_ms", 20); '
+    path = f"{CASES}/Hc1Test.java"
+
+    def problems(m: TemplateManifest, content: str) -> list[str]:
+        rx = [re.compile(p) for p in m.hidden_rules.reason_patterns]
+        files = [GeneratedFile(path=path, content=content)]
+        return _reason_rules(files, m, plan, re.compile(m.hidden_rules.case_id_pattern), rx)
+
+    assert any("조절값 query_delay_ms 을 읽지 않음" in p for p in problems(v5, head + peak))
+    assert not any("읽지 않음" in p for p in problems(v5, head + delay + peak))
+    assert not any("읽지 않음" in p for p in problems(v2, head + peak))
+
+
+def test_peak_guidance_follows_the_reason() -> None:
+    """#308 팩트체크 3차: 버스트 행 없는 케이스의 peak 안내가 사유를 보지 않고 Burst.fire(1, …) 를 권해, 동시 요청으로만 재현되는
+    pool_acquire_timeout 에도 요청 한 건을 권했다. 피크 사유면 계약 문제(버스트 행 없음)로 알리고, 요청 한도 사유는 예전 안내 그대로."""
+    from task_spec.starter.static_check import _reason_rules
+
+    m = JAVA.manifest
+    path = "src/test/java/com/example/service/grading/cases/Hc1Test.java"
+    peak = '@DisplayName("hc1 피크") class Hc1Test { void t() { var o = peak(i -> 200, i -> getOrders().statusCode()); } }'
+    rules = (
+        re.compile(m.hidden_rules.case_id_pattern),
+        [re.compile(p) for p in m.hidden_rules.reason_patterns],
+    )
+
+    def problems(reason: str) -> list[str]:
+        one = {"entity_id": "m1", "rows": 1, "initial": {}, "burst": False}
+        case = {**_plan()["cases"][0], "case_id": "hc1", "intended_reason": reason, "data": [one]}
+        plan = HiddenPlan.model_validate(_plan() | {"cases": [case]})
+        return _reason_rules([GeneratedFile(path=path, content=peak)], m, plan, *rules)
+
+    pool = problems("pool_acquire_timeout")
+    assert any("계약 문제" in p and "버스트 행이 없어" in p for p in pool)
+    assert not any("Burst.fire(1, …) 로 한 번 보내" in p for p in pool)
+    timeout = problems("request_timeout")
+    assert any("Burst.fire(1, …) 로 한 번 보내" in p for p in timeout)
+    assert not any("계약 문제" in p for p in timeout)
+
+
 def test_path_problem_names_the_allowed_slots_and_test_data_alternative() -> None:
     # 2026-11-10 retrydupx #030: 갈 곳을 알려 주지 않아 시작 코드가 같은 테스트 리소스 경로에 두 번 써 생성 실패
     from task_spec.starter.static_check import _paths
@@ -933,4 +1058,211 @@ def test_generated_tests_may_not_skip() -> None:
             )
         )
         == 3
+    )
+
+
+def _material_seed(incident_id: str) -> Any:
+    from pathlib import Path
+
+    from task_spec.spec.incidents import incident_by_id, load_incidents
+
+    root = Path(__file__).resolve().parents[2] / "incidents" / "public_v1"
+    inc = incident_by_id(load_incidents(root), incident_id)
+    assert inc is not None and inc.feature is not None
+    return inc.feature
+
+
+def _readme_leaks(text: str, seed: Any, titles: tuple[str, ...]) -> list[str]:
+    from task_spec.starter.static_check import readme_flags
+
+    spec = SpecView(
+        req_ids=(),
+        public_ac_ids=(),
+        hidden_acs={},
+        trap_ids=(),
+        visible_texts=(),
+        artifact_titles=titles,
+    )
+    flags = readme_flags(GeneratedFile(path="README.md", content=text), spec=spec, seed=seed)
+    return [f for f in flags if "숨은 요구" in f]
+
+
+def test_readme_artifact_list_allows_material_artifact_names_like_the_spec_check() -> None:
+    """2026-11-18 #251 배포 뒤: README 누설 검사가 명세 검사의 자료 제목 허용(재료의 업무 요구·자료 종류 이름에 나온 말)을 몰라,
+    명세가 통과시킨 '진행 방식' 자료 목록 줄을 '명세 수정 필요'로 표시했다 — 알파 README 49개 중 33개, 걸린 44줄이 모두 자료 목록.
+    실제 재료 셋의 걸렸던 줄로 고정한다. 같은 말이 자료 목록 밖에 나오거나, 승인된 자료 제목이 아니면 그대로 잡는다."""
+    cases = [
+        ("pub:sw.backend:list-query-per-row", "운영 DB 왕복 지연 지표", "왕복"),  # Java
+        (
+            "pub:sw.frontend:offline-replay-partial-failure",
+            "저장 API 오류 지표",
+            "오류 지표",
+        ),  # React
+        ("pub:sw.backend:retry-double-processing", "게이트웨이 전달 설정", "게이트웨이"),
+    ]
+    for incident_id, title, term in cases:
+        seed = _material_seed(incident_id)
+        listed = f"## 진행 방식\n\n- 저장소에 없는 다음 자료는 진행자에게 요청하면 받을 수 있다.\n  - {title}\n"
+        assert _readme_leaks(listed, seed, (title,)) == [], title
+        # 승인된 자료 제목이 아닌 줄, 자료 목록 밖(상황 글)에 나온 같은 말은 그대로 숨은 말
+        assert _has(_readme_leaks(listed, seed, ()), term), title
+        assert _has(
+            _readme_leaks(f"# 과제\n\n{title} 를 보고 원인을 찾는다.\n" + listed, seed, (title,)),
+            term,
+        )
+
+
+def test_readme_artifact_list_still_flags_words_only_in_the_material_description() -> None:
+    """허용은 자료 종류 이름(괄호 앞)까지 — 괄호 안 설명의 말('저장 API 오류 지표 (재연결 직후 실패율)' 의 실패율)은 명세 검사처럼 잡는다."""
+    seed = _material_seed("pub:sw.frontend:offline-replay-partial-failure")
+    title = "저장 API 실패율 지표"
+    leaks = _readme_leaks(f"## 진행 방식\n\n  - {title}\n", seed, (title,))
+    assert _has(leaks, "실패율")
+
+
+def test_readme_artifact_list_allows_only_operating_condition_words_like_the_spec_check() -> None:
+    """허용은 운영 조건 낱말(trigger_terms)만 — 명세 검사는 숨은 요구·원인 낱말을 자료 제목에서 늘 잡는다
+    (spec/feature.py). 자료 종류 이름에 그 말이 들어 있어도 README 자료 목록 줄에서 그대로 표시한다."""
+    seed = _material_seed("pub:sw.backend:list-query-per-row")
+    for term, title in [
+        ("쿼리 수", "운영 DB 쿼리 수 지표"),
+        ("항목마다 추가 조회", "항목마다 추가 조회 기록"),
+    ]:
+        named = seed.model_copy(update={"discoverable_by": [*seed.discoverable_by, title]})
+        assert _has(_readme_leaks(f"## 진행 방식\n\n  - {title}\n", named, (title,)), term), title
+
+
+def test_rendered_readme_artifact_list_line_is_allowed_like_the_spec_check() -> None:
+    """실제 render_readme 출력의 자료 목록 줄로 확인 — 렌더 모양(들여쓰기·'- ')과 검사의 줄 고르기가 어긋나면 잡는다."""
+    from task_spec.starter.static_check import readme_flags
+
+    seed = _material_seed("pub:sw.backend:list-query-per-row")
+    title = "운영 DB 왕복 지연 지표"
+    t = _approved()
+    task = t.model_copy(
+        update={"artifacts": [t.artifacts[0].model_copy(update={"title": title}), *t.artifacts[1:]]}
+    )
+    readme = render_readme(task, _contract_with_list(), JAVA)
+    spec = SpecView.from_task(task)
+    assert f"  - {title}" in readme.content
+    assert not _has(readme_flags(readme, spec=spec, seed=seed), "숨은 요구")
+    # 승인된 자료 제목이 아니면 같은 줄도 표시한다
+    assert _has(
+        readme_flags(readme, spec=replace(spec, artifact_titles=()), seed=seed), "숨은 요구", "왕복"
+    )
+
+
+def test_the_code_written_public_helper_is_not_leak_checked() -> None:
+    """코드가 쓰는 공개 도우미(PublicCase)는 낱말 대조에서 뺀다 — 고정 주석을 생성기가 고칠 수 없다. 생성기가 쓴 공개 테스트는 그대로 본다.
+    2026-11-26 #318 알파 3회: 로그인 세션 도우미 주석 '동시 요청(peak)' 이 재료 운영 조건 낱말 '동시 요청'에 걸려 gen_public 이 모두 실패."""
+    assert JAVA.manifest.public_helper is not None
+    helper = _f(
+        JAVA.manifest.public_helper.path,
+        "abstract class PublicCase {\n    /** 동시 요청(peak) 안에서 부르지 않는다 */\n}\n",
+    )
+    written = _f(
+        "src/test/java/com/example/service/publictests/Pt1Test.java",
+        "class Pt1Test extends PublicCase {\n    // 동시 요청 백 건\n}\n",
+    )
+    assert "동시 요청" in BACKEND_SEED.trigger_terms  # 재료의 운영 조건 낱말
+    only_helper = [p.message for p in _run(_overlays(public_test=[helper])).problems]
+    assert not [m for m in only_helper if "드러내는 말" in m]
+    both = [p.message for p in _run(_overlays(public_test=[helper, written])).problems]
+    leaks = [m for m in both if "드러내는 말" in m]
+    assert len(leaks) == 1 and "Pt1Test.java" in leaks[0] and "동시 요청" in leaks[0]
+
+
+def test_trap_frame_forbidden_storage_in_the_starter_is_a_problem() -> None:
+    """설계 검사 #332 T-F2: 함정 틀이 금지한 저장 엔티티는 시작 코드(지원자가 받는 기존 시스템)에도 두지 않는다 — 테이블·저장소 어느
+    꼴이든, 템플릿 테이블 규칙·발급 값 예외와 상관없이. 틀이 없으면 같은 코드가 이 문제로 걸리지 않는다."""
+    from task_spec.schemas import ForbiddenStorage
+
+    session = ForbiddenStorage(entity="Session", why="가상 이유")
+    starter = [
+        _f(f"{PKG}/order/Order.java", ORDER),
+        _f(
+            "src/main/resources/schema.sql",
+            "CREATE TABLE orders (id BIGINT PRIMARY KEY, status VARCHAR(20));\n"
+            "CREATE TABLE user_session (token VARCHAR(64) PRIMARY KEY, user_id BIGINT);\n",
+        ),
+        _f(
+            f"{PKG}/auth/UserSessionRepository.java",
+            "package com.example.service.auth;\npublic interface UserSessionRepository {}\n",
+        ),
+    ]
+
+    def run(forbidden: tuple[ForbiddenStorage, ...]) -> list[str]:
+        res = static_check(
+            _overlays(starter=starter),
+            template=JAVA,
+            plan=PLAN,
+            spec=SpecView.from_task(_task()),
+            seed=BACKEND_SEED,
+            forbidden_storage=forbidden,
+        )
+        return res.for_target("gen_starter")
+
+    got = run((session,))
+    assert _has(got, "함정 틀이 금지한 저장 방식 Session", "schema.sql", "user_session")
+    assert _has(got, "함정 틀이 금지한 저장 방식 Session", "UserSessionRepository")
+    assert not _has(run(()), "함정 틀")
+
+
+def test_material_cause_terms_are_checked_in_public_overlays_and_readme() -> None:
+    """설계 검사 #332 T-F7: 재료의 원인 기술 용어(check_terms)도 시작 코드·README 누설 대조에 — 빌드 단계는 seed 낱말 목록만 봤다."""
+    starter = [
+        _f(f"{PKG}/order/Order.java", ORDER),
+        _f(
+            "src/main/resources/schema.sql",
+            "CREATE TABLE orders (id BIGINT PRIMARY KEY, status VARCHAR(20));\n",
+        ),
+        _f(
+            f"{PKG}/order/OrderController.java",
+            "package com.example.service.order;\n// idempotency 키는 아직 없다\nclass OrderController {}\n",
+        ),
+    ]
+
+    def run(terms: tuple[str, ...]) -> list[str]:
+        res = static_check(
+            _overlays(starter=starter),
+            template=JAVA,
+            plan=PLAN,
+            spec=SpecView.from_task(_task()),
+            seed=BACKEND_SEED,
+            check_terms=terms,
+        )
+        return res.for_target("gen_starter")
+
+    assert _has(run(("idempotency",)), "idempotency")
+    assert not _has(run(()), "idempotency")
+
+
+def test_code_written_files_are_not_the_generators_fault() -> None:
+    """설계 검사 #332 T-F6: 코드가 계약에서 쓰는 파일(시드 SQL 등)의 고유어·외부 주소는 생성기 탓이 아니다 — 생성기가 다시 써도 코드가 같은
+    파일을 넣는다. 그 글은 계약 검사가 본다. 생성기가 쓴 파일의 같은 글은 그대로 문제다."""
+    seed_sql = JAVA.manifest.seed_sql
+    assert seed_sql is not None
+    rendered = _f(
+        seed_sql.path,
+        "INSERT INTO orders VALUES (1, '우아한형제들 https://api.real-shop.co.kr');\n",
+    )
+    written = _f(
+        f"{PKG}/order/Note.java", "// 우아한형제들 https://api.real-shop.co.kr\nclass Note {}\n"
+    )
+
+    def run(*extra: Any) -> list[str]:
+        starter = [*_overlays()[0].files, *extra]
+        res = static_check(
+            _overlays(starter=starter),
+            template=JAVA,
+            plan=PLAN,
+            spec=SpecView.from_task(_task()),
+            seed=BACKEND_SEED,
+            avoid_terms=("우아한형제들",),
+        )
+        return res.for_target("gen_starter")
+
+    assert not _has(run(rendered), seed_sql.path)
+    assert _has(run(written), "Note.java", "외부 네트워크 주소") and _has(
+        run(written), "Note.java", "우아한형제들"
     )

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 from pathlib import Path
 
 import pytest
@@ -55,10 +56,12 @@ def test_task_without_current_is_skipped_but_its_files_are_checked(tmp_path: Pat
         PromptRegistry(tmp_path).validate_all()  # 형식이 깨진 판은 CURRENT 가 없어도 기동 실패
 
 
-def test_analysis_request_has_no_current_until_evaluated() -> None:
-    """draft_analysis_request v1 은 평가 전 — CURRENT 가 없어 명세 그래프가 건너뛴다 (불변식 7)."""
+def test_analysis_request_current_is_v3_by_user_decision() -> None:
+    """draft_analysis_request — v3 는 흘림 기준 미달이지만 사용자 결정 (나)로 CURRENT (2026-11-17, PROMOTIONS.md — 불변식 7 의 사용자 예외).
+    흘림은 명세 승인 화면 표시로 사람이 거른다. 예전 판은 그대로 남는다."""
     reg = PromptRegistry(REPO_PROMPTS)
-    assert not reg.has_current("draft_analysis_request")
+    assert reg.current_version("draft_analysis_request") == 3
+    assert (REPO_PROMPTS / "draft_analysis_request" / "PROMOTIONS.md").is_file()
     assert reg.get("draft_analysis_request", 1).ref == "draft_analysis_request@1"
     assert reg.get("draft_analysis_request", 2).ref == "draft_analysis_request@2"
 
@@ -67,6 +70,32 @@ def test_good_template_loads(tmp_path: Path) -> None:
     tpl = _write(tmp_path, GOOD).get("demo")
     assert tpl.ref == "demo@1"
     assert len(tpl.sha256) == 64
+
+
+def test_prompt_sha256_covers_rendered_output_schema(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#240: provenance 해시(prompt_sha256) = 파일 바이트 + 렌더된 출력 스키마. 같은 vN 파일이어도 출력 모델이
+    바뀌면 모델이 받는 프롬프트가 바뀌므로 달라진다. 파일만의 해시(sha256 — 레지스트리·PROMOTIONS.md)는 그대로."""
+    from pydantic import Field
+
+    from task_spec import schemas
+    from task_spec.schemas import ClaimExtractionOutput
+
+    before = _write(tmp_path, GOOD).get("demo")
+    assert (
+        before.prompt_sha256
+        == hashlib.sha256(f"{before.sha256}\n{before.output_schema_text}".encode()).hexdigest()
+    )
+
+    class ClaimExtractionOutputChanged(ClaimExtractionOutput):
+        note: str | None = Field(default=None, description="가상 설명")
+
+    monkeypatch.setattr(schemas, "ClaimExtractionOutput", ClaimExtractionOutputChanged)
+    after = PromptRegistry(tmp_path).get("demo")
+    assert after.sha256 == before.sha256 == hashlib.sha256(GOOD.encode()).hexdigest()
+    assert after.output_schema_text != before.output_schema_text
+    assert after.prompt_sha256 != before.prompt_sha256
 
 
 @pytest.mark.parametrize(

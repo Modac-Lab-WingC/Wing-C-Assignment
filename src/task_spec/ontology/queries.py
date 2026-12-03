@@ -14,7 +14,7 @@ from __future__ import annotations
 from collections import defaultdict
 
 from task_spec.ontology.repository import OntologyRepository
-from task_spec.postings.search import SearchTerm
+from task_spec.postings.search import CompanyFilter, SearchTerm
 from task_spec.schemas import (
     CompetencyEvidence,
     EscoRef,
@@ -39,12 +39,57 @@ async def posting_exists(repo: OntologyRepository, posting_id: str) -> bool:
     return bool(rows)
 
 
+async def position_companies(repo: OntologyRepository, posting_ids: list[str]) -> dict[str, str]:
+    """공고 id → 공고에 적힌 회사 표기 (없는 id 는 빠진다)."""
+    if not posting_ids:
+        return {}
+    rows = await repo.fetch("SELECT id, company FROM position WHERE id = ANY(%s)", (posting_ids,))
+    return {str(r["id"]): str(r["company"]) for r in rows if r["company"]}
+
+
+async def position_career_texts(
+    repo: OntologyRepository, posting_ids: list[str]
+) -> dict[str, list[str]]:
+    """공고 id → 신입·경력 추정에 쓰는 글 — 원 표기 직무명과 자격요건 문장 (postings/career.py). 없는 id 는 빠진다."""
+    if not posting_ids:
+        return {}
+    rows = await repo.fetch(
+        """
+        SELECT p.id, p.position_name,
+               array_agg(l.text) FILTER (WHERE l.section = 'required') AS required
+          FROM position p
+          LEFT JOIN posting_line l ON l.position_id = p.id
+         WHERE p.id = ANY(%s)
+         GROUP BY p.id, p.position_name
+        """,
+        (posting_ids,),
+    )
+    return {
+        str(r["id"]): [str(r["position_name"] or ""), *(str(t) for t in r["required"] or [])]  # type: ignore[attr-defined]
+        for r in rows
+    }
+
+
+async def company_names(repo: OntologyRepository) -> list[str]:
+    """온톨로지 company 표의 회사 이름 (기본 키)."""
+    return [str(r["name"]) for r in await repo.fetch("SELECT name FROM company ORDER BY name")]
+
+
 async def search_positions(
-    repo: OntologyRepository, terms: list[SearchTerm], *, pilot_only: bool, limit: int
+    repo: OntologyRepository,
+    terms: list[SearchTerm],
+    *,
+    pilot_only: bool,
+    limit: int | None,
+    company: CompanyFilter | None = None,
 ) -> list[dict[str, object]]:
-    """회사·직무·원 표기·id·직군에 검색어가 모두 들어 있는 공고 (postings/search.search_terms)."""
+    """회사·직무·원 표기·id·직군에 검색어가 모두 들어 있는 공고 (postings/search.search_terms). limit None = 전부."""
     where = ["(NOT %s OR in_pilot)"]
     params: list[object] = [pilot_only]
+    if company is not None:
+        clause, extra = company.sql()
+        where.append(clause)
+        params += extra
     for t in terms:
         where.append(
             "(company ILIKE %s ESCAPE '\\' OR job ILIKE %s ESCAPE '\\' OR position_name ILIKE %s ESCAPE '\\'"

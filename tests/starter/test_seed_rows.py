@@ -8,21 +8,29 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
-from task_spec.schemas import HiddenPlan, TaskContract
+from task_spec.nodes.starter.plan_contract import fit_output
+from task_spec.schemas import HiddenPlan, PlanContractOutput, TaskContract
 from task_spec.schemas.template import TemplateManifest
+from task_spec.starter.auth_rule import fit_auth, login_fields
 from task_spec.starter.hidden_helpers import row_use_consts
 from task_spec.starter.seed_rows import (
+    PUBLIC_PER_GROUP,
     RESERVED_ROWS,
     allocate_rows,
     case_rows_problems,
     fit_seed,
+    peak_reasons,
     public_free,
+    row_keys,
     row_use_problems,
     seed_markdown,
     seed_problems,
+    strip_keys,
+    unique_fields,
 )
 from task_spec.starter.templates import load_template
-from tests.starter.test_contract import _check, _contract, _manifest, _plan
+from tests.starter.test_auth_issued import _session
+from tests.starter.test_contract import _check, _contract, _manifest, _plan, _spec
 from tests.starter.test_templates import JAVA
 
 
@@ -43,12 +51,22 @@ def _with_seed(*seeds: dict[str, Any]) -> TaskContract:
 
 
 def _cases(*cases: tuple[str, list[dict[str, Any]]]) -> HiddenPlan:
+    """버스트 행이 없는 케이스는 동시 요청이 필요 없는 사유로 — 기본 케이스의 pool_acquire_timeout 을 그대로 두면 '동시 요청 사유인데
+    버스트 행 없음'(case_rows_problems)에 걸린다."""
     base = _plan()["cases"][0]
     return HiddenPlan.model_validate(
         _plan(
             harness={"pool_size": 8, "concurrency": 32, "bursts": 3, "query_delay_ms": 20},
             cases=[
-                base | {"case_id": cid, "ac_id": f"h{n}", "data": data}
+                base
+                | {
+                    "case_id": cid,
+                    "ac_id": f"h{n}",
+                    "data": data,
+                    "intended_reason": base["intended_reason"]
+                    if any(d.get("burst") for d in data)
+                    else "record_mismatch",
+                }
                 for n, (cid, data) in enumerate(cases, 1)
             ],
         )
@@ -456,10 +474,10 @@ def test_helpers_give_path_key_values_and_hand_built_keys_are_flagged() -> None:
     java = load_template(JAVA).manifest
     contract = _scoped([(1, 200, {"shopId": 7, "status": "READY"})], 200)
     plan = _cases(("hc1", [_rows(20, status="READY")]))
-    assert key_fields(contract) == [("orderNo", "orderNo-", False)]
+    assert key_fields(contract) == [("orderNo", "orderNo", False)]
     helper = render_contract_case(contract, plan, java)
     assert helper is not None and "protected static String orderNoOf(long row)" in helper.content
-    assert '"orderNo-" + row' in helper.content  # seed_sql.default_value 와 같은 형식
+    assert 'n = "orderNo"' in helper.content  # seed_sql.text_default 와 같은 규칙
     from task_spec.starter.hidden_helpers import api_functions
 
     fn = api_functions(contract)[0][1]
@@ -480,6 +498,24 @@ def test_helpers_give_path_key_values_and_hand_built_keys_are_flagged() -> None:
     # 숫자 경로 변수(shopId) 자리의 글자는 키 값 짐작이 아니다 · 호출에 넘기지 않은 글자는 보지 않는다
     assert not flagged(f'{fn}("7", orderNoOf(HC1_FIRST));')
     assert not flagged('String label = "order-" + HC1_FIRST;')
+
+
+def test_helpers_give_unique_field_values_per_row() -> None:
+    """#308: 코드가 고유 칸을 고정하지 않으므로(fit_seed) 테스트는 그 행의 값을 도우미로 받는다 — 경로 변수가 아니어도.
+    LLM 이 어느 범위에 값을 정했으면 도우미를 내지 않는다 (그 값은 계약에 있고, 기본값 규칙과 다르다)."""
+    from task_spec.starter.hidden_helpers import key_fields, render_contract_case
+
+    java = load_template(JAVA).manifest
+    c = _contract()
+    c["entities"][0]["fields"].append(
+        {"name": "orderCode", "type": "string", "constraints": "주문 코드 — 고유", "refs": ["r1"]}
+    )
+    contract = TaskContract.model_validate(c)
+    assert ("orderCode", "orderCode", False) in key_fields(contract)
+    helper = render_contract_case(contract, _cases(("hc1", [_rows(2, status="READY")])), java)
+    assert helper is not None and "protected static String orderCodeOf(long row)" in helper.content
+    c["seed"][0]["groups"][0]["values"]["orderCode"] = "A-1"
+    assert ("orderCode", "orderCode", False) not in key_fields(TaskContract.model_validate(c))
 
 
 def test_list_endpoint_with_a_shared_path_key_is_fine() -> None:
@@ -559,3 +595,363 @@ def test_one_answer_to_what_a_response_lists() -> None:
     e["responses"][0] |= {"body": [{"name": "id", "type": "integer", "refs": ["r1"]}]}
     contract = TaskContract.model_validate(c)
     assert response_list_target(contract.endpoints[1], contract) is None
+
+
+# ── 고유 칸 (#308 버그 A) · 동시 요청 사유의 버스트 행 (#308 버그 B) ─────────────
+
+
+def _login_contract(**login_row: Any) -> TaskContract:
+    """로그인(issued) 엔티티 Member(m3 — username·password·nickname)에 공개 테스트 pt1 이 로그인할 행을 쓰는 계약 (가상).
+    운영 세션 과제(#308)의 모양 — 공개 테스트가 쓰는 로그인 행을 코드가 시드 끝에 덧붙인다."""
+    c = fit_auth(TaskContract.model_validate(_session()))[0].model_dump()
+    c["public_tests"][0]["rows"] = [{"entity_id": "m3", "values": login_row}]
+    return TaskContract.model_validate(c)
+
+
+def test_unique_fields_are_marked_ones_and_login_identifiers() -> None:
+    """고유 칸 = 제약 글이 고유를 말하는 칸 + 로그인 엔티티의 식별 칸. 비밀번호는 여러 행이 같아도 된다."""
+    c = _login_contract(username="user-1", password="pass-1")
+    assert unique_fields(c, "m3") == {"username"}
+    assert unique_fields(c, "m1") == frozenset()
+    d = c.model_dump()
+    fields = d["entities"][0]["fields"]
+    fields.append(
+        {"name": "orderNo", "type": "string", "constraints": "주문 번호 — 고유", "refs": ["r1"]}
+    )
+    fields.append({"name": "memo", "type": "string", "constraints": "중복 허용", "refs": ["r1"]})
+    fields.append({"name": "code", "type": "string", "constraints": "UNIQUE", "refs": ["r1"]})
+    assert unique_fields(TaskContract.model_validate(d), "m1") == {"orderNo", "code"}
+
+
+def test_row_keys_are_unique_fields_and_lookup_paths() -> None:
+    """행 키 = 고유 칸 하나 + 경로 변수로 한 행을 가리키는 API 의 변수 묶음. 처음 값에서는 키의 칸을 모두 정했을 때 마지막 칸을 뺀다."""
+    c = _contract()
+    c["entities"][0]["fields"] += [
+        {"name": "shopId", "type": "integer", "refs": ["r1"]},
+        {"name": "orderNo", "type": "integer", "refs": ["r1"]},
+    ]
+    c["endpoints"][0]["path"] = "/shops/{shopId}/orders/{orderNo}/status"
+    keys = row_keys(TaskContract.model_validate(c), "m1")
+    assert [k.fields for k in keys] == [("shopId", "orderNo")]
+    full = {"status": "READY", "shopId": 7, "orderNo": 1}
+    assert strip_keys(full, keys) == {"status": "READY", "shopId": 7}
+    assert strip_keys({"status": "READY", "shopId": 7}, keys) == {"status": "READY", "shopId": 7}
+    login = _login_contract(username="user-1", password="pass-1")
+    assert strip_keys({"username": "u", "password": "p"}, row_keys(login, "m3")) == {
+        "password": "p"
+    }
+
+
+def test_public_rows_never_fix_a_login() -> None:
+    """#308 알파 1·3: 공개 테스트 pt1 이 로그인할 행(username user-1·password pass-1)을 코드가 공개 몫 3행으로 늘려 username 이
+    겹쳤다 ('username 으로 찾기' 구현 500, USERS(USERNAME) 고유 인덱스 위반으로 기동 실패). 코드는 행 키를 고정하지 않는다 — 공개
+    테스트 rows 에서 username 을 빼고(행마다 다른 기본값, 로그인은 loginBody(row)), 덧붙인 행도 username 을 정하지 않는다."""
+    java = load_template(JAVA).manifest
+    contract = _login_contract(username="user-1", password="pass-1")
+    fitted, fplan, notes = fit_seed(contract, _cases(("hc1", [_rows(2, status="READY")])), java)
+    assert fitted.public_tests[0].rows[0].values == {"password": "pass-1"}
+    assert _has(notes, "공개 테스트 pt1 rows", "행 키 username 를 뺌")
+    member = next(s for s in fitted.seed if s.entity_id == "m3")
+    assert not any(
+        "username" in g.values and g.values["username"] == "user-1" for g in member.groups
+    )
+    assert not seed_problems(fitted)
+    free = [
+        ids for e, v, ids in public_free(fitted, fplan) if e == "m3" and v == {"password": "pass-1"}
+    ]
+    assert free and len(free[0]) == PUBLIC_PER_GROUP  # 1행 예외 없이 보통 몫
+    # 행 키만 정한 항목은 지운다 — 아무 행이나 쓰고 값은 도우미로 받는다
+    only, _, said = fit_seed(
+        _login_contract(username="user-1"), _cases(("hc1", [_rows(2, status="READY")])), java
+    )
+    assert only.public_tests[0].rows == [] and _has(
+        said, "공개 테스트 pt1 rows", "항목은 행 키 username 만 정해 지움"
+    )
+
+
+def test_llm_groups_repeating_a_unique_value_are_reasked_and_hidden_data_is_freed() -> None:
+    """LLM 이 시드 범위에 고유 칸을 같은 값으로 여러 행 두면 계약 단계에서 재요청한다 (LLM 이 정한 값). 숨은 케이스 처음 값의 고유 칸은
+    코드가 뺀다 — #308 팩트체크: 시드에 없는 username 'kim' 을 숨은 케이스가 1행만 써도, 작은 id 위로 미는 사이 행까지 복사돼 6행이 됐다."""
+    d = _login_contract(username="user-1", password="pass-1").model_dump()
+    member = next(s for s in d["seed"] if s["entity_id"] == "m3")
+    member["groups"][0]["values"]["username"] = "same"  # m3 범위 1~5 가 모두 username=same
+    assert _has(
+        seed_problems(TaskContract.model_validate(d)), "시드 m3 범위 1~5", "고유 칸 username", "5행"
+    )
+    java = load_template(JAVA).manifest
+    plan = _cases(("hc1", [_rows(1, entity="m3", username="kim")]))
+    fitted, fplan, notes = fit_seed(_login_contract(password="pass-1"), plan, java)
+    assert fplan.cases[0].data[0].initial == {}
+    assert _has(notes, "숨은 케이스 hc1", "행 키 username 를 뺌")
+    member_after = next(s for s in fitted.seed if s.entity_id == "m3")
+    assert not any(g.values.get("username") == "kim" for g in member_after.groups)
+    assert not [p for p in seed_problems(fitted) if "고유 칸" in p]
+
+
+def test_peak_reasons_need_burst_rows() -> None:
+    """#308 알파 1: pool_acquire_timeout 케이스 data 가 모두 burst=false 라 hc1 이 Burst.fire(1, …) 한 건이 됐고, 풀이 고갈될 수 없으니
+    흔한 구현이 매 회차 통과했다. 성립 조건이 동시 요청 수(burst_rows)를 쓰는 사유는 버스트 행이 있어야 한다 — 계약 단계에서 재요청."""
+    java = load_template(JAVA).manifest
+    assert peak_reasons(java) == {"pool_acquire_timeout": ["concurrency"]}
+    assert peak_reasons(load_template("data/python-duckdb").manifest) == {}
+    contract = _with_seed(TWO_GROUPS)
+    base = _plan()["cases"][0]
+
+    def plan(reason: str, *data: dict[str, Any]) -> HiddenPlan:
+        case = base | {
+            "case_id": "hc1",
+            "ac_id": "h1",
+            "intended_reason": reason,
+            "data": list(data),
+        }
+        harness = {"pool_size": 8, "concurrency": 32, "bursts": 3, "query_delay_ms": 20}
+        return HiddenPlan.model_validate(_plan(harness=harness, cases=[case]))
+
+    single = plan("pool_acquire_timeout", _rows(2, status="READY"))
+    assert _has(
+        case_rows_problems(contract, single, java),
+        "hc1",
+        "pool_acquire_timeout 는 동시 요청으로만 재현",
+        "버스트 행이 없음",
+        "concurrency",
+    )
+    burst = plan("pool_acquire_timeout", _rows(96, burst=True, status="READY"))
+    assert not case_rows_problems(contract, burst, java)
+    assert not case_rows_problems(contract, plan("request_timeout", _rows(2, status="READY")), java)
+
+
+def _raw_login_contract(**login_row: Any) -> TaskContract:
+    """_login_contract 와 같은 계약을 fit_auth 전 상태로 — 계약 단계는 fit_seed 를 fit_auth 보다 먼저 부른다."""
+    c = _session()
+    c["public_tests"][0]["rows"] = [{"entity_id": "m3", "values": login_row}]
+    return TaskContract.model_validate(c)
+
+
+def test_login_fields_are_found_before_fit_auth() -> None:
+    """#308 4차: unique_fields 가 rows 를 요구하는 issued_rule 로 로그인 엔티티를 찾아, fit_auth 전(계약 단계의 실제 순서)에는 로그인
+    칸을 고유 칸으로 알아보지 못했다. 로그인 엔티티는 fit_auth 와 같은 규칙으로 rows 없이 정한다."""
+    raw = _raw_login_contract(username="user-1", password="pass-1")
+    assert login_fields(raw) == {"m3": ["username", "password"]}
+    assert unique_fields(raw, "m3") == {"username"}
+
+
+def test_the_real_contract_order_never_repeats_a_login() -> None:
+    """실제 계약 단계(fit_output — fit_seed 다음 fit_auth)로 돌린다. 예전에는 username 에 '고유'가 없으면 공개 테스트의 로그인 행
+    user-1 이 8행 덧붙고, 뒤의 seed_problems 가 코드가 만든 중복으로 LLM 에 재요청했다 (LLM 이 고칠 수 없다)."""
+    java = load_template(JAVA).manifest
+    raw = _raw_login_contract(username="user-1", password="pass-1")
+    plan = _cases(("hc1", [_rows(2, status="READY")]))
+    out, _ = fit_output(PlanContractOutput(contract=raw, hidden_plan=plan), java, _spec())
+    member = next(s for s in out.contract.seed if s.entity_id == "m3")
+    assert not any(g.values.get("username") == "user-1" for g in member.groups)
+    assert not [p for p in seed_problems(out.contract) if "고유 칸" in p]
+
+
+def test_a_unique_value_split_across_groups_is_flagged() -> None:
+    """#308 4차: 범위 안의 여러 행만 보던 검사가 한 행 범위 둘(1~1·3~3)에 같은 username 을 두는 중복을 놓쳤다 — 행 단위로 펼쳐 본다."""
+    d = _login_contract(username="user-1", password="pass-1").model_dump()
+    member = next(s for s in d["seed"] if s["entity_id"] == "m3")
+    rest = [g for g in member["groups"] if g["first"] > 5]
+    member["groups"] = [
+        {"first": 1, "last": 1, "values": {"username": "dup"}},
+        {"first": 2, "last": 2, "values": {"nickname": "가상회원"}},
+        {"first": 3, "last": 3, "values": {"username": "dup"}},
+        {"first": 4, "last": 5, "values": {"nickname": "가상회원"}},
+        *rest,
+    ]
+    problems = seed_problems(TaskContract.model_validate(d))
+    assert _has(problems, "시드 m3 범위 1~1·3~3", "고유 칸 username", "같은 값(dup)", "2행")
+
+
+def test_a_fixed_value_equal_to_another_rows_default_is_a_repeat() -> None:
+    """최종 시드를 행 단위로 펼쳐 본다 — LLM 이 1행에 정한 'username-3' 은 3행의 기본값과 같다 (범위만 세면 놓친다)."""
+    d = _login_contract(password="pass-1").model_dump()
+    member = next(s for s in d["seed"] if s["entity_id"] == "m3")
+    member["groups"] = [
+        {"first": 1, "last": 1, "values": {"username": "username-3"}},
+        {"first": 2, "last": 5, "values": {"nickname": "가상회원"}},
+        *[g for g in member["groups"] if g["first"] > 5],
+    ]
+    problems = seed_problems(TaskContract.model_validate(d))
+    assert _has(problems, "시드 m3 범위 1~1·3~3", "고유 칸 username", "같은 값(username-3)", "2행")
+
+
+def test_a_one_row_llm_group_with_a_unique_value_gets_public_rows_without_it() -> None:
+    """LLM 이 한 행 그룹에 고유 값을 정한 경우(관리자 한 명 등) — 그 그룹의 공개 몫은 행 키를 뺀 처음 값으로 덧붙인다. 같은 username 을
+    복사하지 않고(#313 은 1행 예외로 막았다), 공개 몫 상수도 행 키를 뺀 이름이다."""
+    java = load_template(JAVA).manifest
+    d = _login_contract(password="pass-1").model_dump()
+    member = next(s for s in d["seed"] if s["entity_id"] == "m3")
+    member["groups"] = [
+        {"first": 1, "last": 1, "values": {"username": "boss", "nickname": "BOSS"}},
+        {"first": 2, "last": 5, "values": {"nickname": "가상회원"}},
+        *[g for g in member["groups"] if g["first"] > 5],
+    ]
+    fitted, fplan, _ = fit_seed(
+        TaskContract.model_validate(d), _cases(("hc1", [_rows(2, status="READY")])), java
+    )
+    boss = [
+        ids for e, v, ids in public_free(fitted, fplan) if e == "m3" and v == {"nickname": "BOSS"}
+    ]
+    assert boss and len(boss[0]) == PUBLIC_PER_GROUP
+    member_after = next(s for s in fitted.seed if s.entity_id == "m3")
+    assert (
+        sum(g.last - g.first + 1 for g in member_after.groups if g.values.get("username") == "boss")
+        == 1
+    )
+    assert not seed_problems(fitted)
+
+
+def test_lookup_keys_repeat_across_groups_too() -> None:
+    """경로 키 검사도 행 단위 검사로 합쳤다 — 한 행 범위 둘에 같은 shopId·orderNo 를 두면 여러 건 조회다 (범위 안만 보던 예전 검사는 놓쳤다)."""
+    c = _contract()
+    c["entities"][0]["fields"] += [
+        {"name": "shopId", "type": "integer", "refs": ["r1"]},
+        {"name": "orderNo", "type": "integer", "refs": ["r1"]},
+    ]
+    c["endpoints"][0]["path"] = "/shops/{shopId}/orders/{orderNo}/status"
+    c["seed"] = [
+        _seed(
+            200,
+            (1, 1, {"status": "READY", "shopId": 7, "orderNo": 1}),
+            (2, 99, {"status": "READY", "shopId": 7}),
+            (100, 100, {"status": "READY", "shopId": 7, "orderNo": 1}),
+            (101, 200, {"status": "READY", "shopId": 7}),
+        )
+    ]
+    got = seed_problems(TaskContract.model_validate(c))
+    assert _has(
+        got, "범위 1~1·100~100", "shopId, orderNo", "2행에서 같음", "orderNo 는 values 에서 뺀다"
+    ), got
+    # 일부 범위에만 정한 행 키 — 범위 검사도 '모두 적어라'가 아니라 '빼라' (두 안내가 엇갈리면 LLM 이 오간다)
+    assert _has(
+        got,
+        "orderNo 는 한 행을 찾는 경로 키",
+        "2~99, 101~200 는 비움",
+        "orderNo 는 values 에서 뺀다",
+    ), got
+    assert len(got) == 2 and not _has(got, "모든 범위의 values 에 orderNo"), got
+
+
+def test_rule_text_that_contradicts_code_filled_values_is_dropped() -> None:
+    """코드가 채우는 칸의 형식을 실제와 다르게 말하는 시드 규칙 글은 코드가 빼고 기록한다 — 재요청하지 않는다 (계약 프롬프트가 '정하지 않는
+    필드의 형식은 rules 에'라고 쓰게 해 다시 물어도 또 쓴다). 실제 형식·범위에 적은 값을 말하거나 형식을 말하지 않는 문장은 둔다."""
+    java = load_template(JAVA).manifest
+    c = _contract()
+    c["entities"][0]["fields"] += [
+        {"name": "title", "type": "string", "refs": ["r1"]},
+        {"name": "orderNo", "type": "integer", "refs": ["r1"]},
+    ]
+    seed = _seed(
+        200, (1, 5, {"status": "READY", "title": "special"}), (6, 200, {"status": "READY"})
+    )
+    seed["rules"] = [
+        "title 은 item-{id} 형식",  # 실제는 title-<id> → 뺌
+        "orderNo 는 1000부터 1씩 증가",  # 실제는 그 행의 id → 뺌
+        "title 은 1~5행이 'special'",  # 범위에 적은 값을 말함 → 둠
+        "orderNo 는 id 와 같다",  # 실제 형식 → 둠
+        "title 로 검색한다",  # 형식을 말하지 않음 → 둠
+    ]
+    c["seed"] = [seed]
+    plan = _cases(("hc1", [_rows(2, status="READY")]))
+    fitted, _, notes = fit_seed(TaskContract.model_validate(c), plan, java)
+    assert fitted.seed[0].rules == [
+        "title 은 1~5행이 'special'",
+        "orderNo 는 id 와 같다",
+        "title 로 검색한다",
+    ]
+    assert _has(notes, "시드 규칙 글을 뺌: 'title 은 item-{id} 형식'", "'title-<id>'")
+    assert _has(notes, "'orderNo 는 1000부터 1씩 증가'", "그 행의 id")
+
+
+def test_a_login_rule_text_naming_another_username_format_is_dropped_and_the_real_one_shown() -> (
+    None
+):
+    """2026-11-25 prod-b4 (운영): 계약 규칙 글 'username은 user1~user20 형식' ↔ 실제 'username-<id>'. 시드 줄은 로그인 행에만 username 이
+    있어 다른 행의 username 을 말하지 않았고, 시작 코드 생성기가 규칙 글을 믿어 findByUsername("user1") 테스트를 써 두 회차 모두 실패했다.
+    틀린 글은 빼고, 시드 줄은 범위에 적지 않은 행의 실제 값까지 적는다 (지원자 README 도 같은 줄)."""
+    java = load_template(JAVA).manifest
+    raw = _raw_login_contract(username="user1", password="user1").model_dump()
+    member = next(s for s in raw["seed"] if s["entity_id"] == "m3")
+    member["rules"] = ["username은 user1~user20 형식", "username 은 username-<id>"]
+    plan = _cases(("hc1", [_rows(2, status="READY")]))
+    out, notes = fit_output(
+        PlanContractOutput(contract=TaskContract.model_validate(raw), hidden_plan=plan),
+        java,
+        _spec(),
+    )
+    seed = next(s for s in out.contract.seed if s.entity_id == "m3")
+    assert seed.rules == ["username 은 username-<id>"]
+    assert _has([str(n) for n in notes], "username은 user1~user20 형식", "'username-<id>'")
+    entity = next(m for m in out.contract.entities if m.entity_id == "m3")
+    line = seed_markdown(seed, entity.name, entity)
+    assert "user1~user20" not in line
+    assert "위 범위에 적지 않은 행은: " in line and "`username`='username-<id>'" in line
+
+
+def _b4_contract() -> TaskContract:
+    """prod-b4 모양 — 공개 테스트 pt1 이 user1/user1 로그인 행을 쓰는 계약을 코드 단계까지 (username 은 행마다 'username-<id>')."""
+    java = load_template(JAVA).manifest
+    raw = _raw_login_contract(username="user1", password="user1")
+    plan = _cases(("hc1", [_rows(2, status="READY")]))
+    return fit_output(PlanContractOutput(contract=raw, hidden_plan=plan), java, _spec())[0].contract
+
+
+def test_seed_literal_misses_name_lookups_missing_from_the_seed() -> None:
+    """prod-b4: 시작 코드의 기존 기능 테스트가 findByUsername("user1") 을 썼지만 시드의 username 은 'username-<id>' 였다 — 다시 만들어도
+    같은 테스트를 써 재생성 예산을 다 썼다. 저장소 조회에 넘긴 글자 값이 렌더된 시드에 없으면 실제 값 예와 함께 짚는다 (② 수리 안내용)."""
+    from task_spec.schemas import GeneratedFile
+    from task_spec.starter.static_check import seed_literal_misses
+
+    contract = _b4_contract()
+
+    def misses(code: str, path: str = "src/test/java/com/example/service/SeedRepositoryTest.java"):  # type: ignore[no-untyped-def]
+        return seed_literal_misses([GeneratedFile(path=path, content=code)], contract)
+
+    got = misses('Optional<Member> user = memberRepository.findByUsername("user1");')
+    assert [(m.call, m.field, m.literal) for m in got] == [
+        ('findByUsername("user1")', "username", "user1")
+    ]
+    assert got[0].sample == "'username-1', 'username-2', 'username-3'"
+    assert not misses('memberRepository.findByUsername("username-3")')
+    assert not misses('memberRepository.findByUsernameIgnoreCase("USERNAME-3")')
+    assert not misses('memberRepository.findAllByPassword("user1")')  # 범위에 적은 값
+    assert not misses('memberRepository.findByUsername("user1")', path="src/main/java/X.java")
+
+
+def test_a_starter_test_looking_up_a_missing_value_is_not_a_static_problem() -> None:
+    """운영 b5 (2026-11-25): 시작 코드의 기존 기능 테스트 findBySessionId("nonexistent-session-xyz") — 없는 값을 찾으면 비어 있다는
+    정상 테스트를 정적 검사가 '시드에 없는 값'으로 막아 시작 코드 생성이 실패했다 (회차 0, 수리 기록 없음). 의도를 알 수 없으니
+    정적 검사로 막지 않고, 실제로 떨어졌을 때만 ② 수리 안내에 실제 값을 붙인다 (repair._seed_hint)."""
+    from task_spec.schemas import GeneratedFile
+    from task_spec.starter.static_check import Overlay, static_check
+
+    code = 'assertThat(memberRepository.findByUsername("nonexistent-user")).isEmpty();'
+    starter = Overlay(
+        kind="starter",
+        files=(
+            GeneratedFile(
+                path="src/test/java/com/example/service/ExistingApiTest.java", content=code
+            ),
+        ),
+    )
+    res = static_check(
+        [starter],
+        template=load_template(JAVA),
+        plan=_cases(("hc1", [_rows(2, status="READY")])),
+        spec=_spec(),
+        contract=_b4_contract(),
+    )
+    assert not [p.message for p in res.problems if "인 행이 없다" in p.message]
+
+
+def test_public_row_constants_name_secret_values_with_the_field() -> None:
+    """prod-b4: 행 키(username)를 뺀 {password: user1} 그룹이 PUBLIC_USER_USER1 이 되어 username 이 user1 인 행처럼 읽혔다 —
+    비밀 칸 값은 칸 이름을 붙인다. 다른 칸은 예전 이름 그대로."""
+    from task_spec.starter.hidden_helpers import public_const
+
+    assert public_const("User", {"password": "user1"}) == "PUBLIC_USER_PASSWORD_USER1"
+    assert public_const("Order", {"status": "READY"}) == "PUBLIC_ORDER_READY"
+    assert (
+        public_const("Member", {"nickname": "Kim", "pin": "1234"}) == "PUBLIC_MEMBER_KIM_PIN_1234"
+    )

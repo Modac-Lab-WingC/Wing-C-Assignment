@@ -199,6 +199,9 @@ def _check(contract: dict[str, Any] | None = None, plan: dict[str, Any] | None =
         kw.pop("spec", _spec()),
         kw.pop("manifest", _manifest()),
         kw.pop("seed", BACKEND_SEED),
+        forbidden_storage=kw.pop("forbidden_storage", ()),
+        check_terms=kw.pop("check_terms", ()),
+        avoid_terms=kw.pop("avoid_terms", ()),
     )
 
 
@@ -397,6 +400,24 @@ def test_extract_values_uses_patterns_not_any_number() -> None:
     p["harness"]["concurrency"] = 1200
     spec = _spec(visible_texts=("pool: 8", "마감 직전 동시 요청은 최대 1,200건"))
     assert _check(plan=p, spec=spec).ok  # 천 단위 쉼표는 같은 수
+
+
+def test_extract_values_skips_a_time_after_the_value() -> None:
+    """표기 패턴이 줄을 넘어 다음 줄 시각을 값으로 잡았다 — 2026-11-27 알파 sql339-2: `http_requests_in_flight` 다음 줄 `09:00` 의 09 를
+    동시 요청 수로 읽어 계약 검사가 '명세 자료의 값(09)'으로 안내했다. 운영 판(v6)에도 같은 패턴이라 읽는 쪽에서 거른다. 줄을 넘는 다른 꼴
+    (YAML `threads:` 다음 줄 `max: 200`)은 그대로 읽는다. 보정의 수치 읽기(spec_values)도 같은 도우미를 쓴다."""
+    from task_spec.starter.calibrate import spec_values
+    from task_spec.starter.templates import load_template
+
+    m = load_template("backend/java-spring-boot3-jpa", 6).manifest
+    conc, threads = m.param("concurrency"), m.param("server_threads")
+    assert conc is not None and threads is not None
+    metric = "metric: http_requests_in_flight\n  09:00  avg 12  max 18\n  09:15  avg 31  max 44"
+    assert extract_values(conc, [metric]) == [] and spec_values([metric], "concurrency", m) == []
+    assert extract_values(conc, ["in_flight: 52"]) == ["52"]
+    assert extract_values(threads, ["server:\n  tomcat:\n    threads:\n      max: 200\n"]) == [
+        "200"
+    ]
 
 
 def test_harness_keys_types_ranges_and_reasons() -> None:
@@ -663,7 +684,7 @@ def test_case_data_must_be_on_existing_entities_once_marked() -> None:
     }
     res = _check(c, p)
     assert _has(res.problems, "숨은 케이스 hc1 의 data 가 새로 만드는 엔티티(OrderHistory)")
-    assert any("새로 만드는 엔티티 OrderHistory 에 시드 120행" in f for f in res.review_flags)
+    assert any("새로 생성하는 엔티티 OrderHistory 에 시드 120행" in f for f in res.review_flags)
     # 표시가 하나도 없으면(옛 계약) 판단하지 않는다
     assert not _has(_check(_contract(), p).problems, "새로 만드는 엔티티")
 
@@ -686,7 +707,8 @@ def test_fit_covers_connects_loose_elements_by_their_own_refs() -> None:
         TaskContract.model_validate(_contract()),
         [],
     )
-    # refs 가 공개 수용 기준뿐이면 잇지 않는다 — 어느 요구와 관련인지 계약에서 알 수 없다 (#180: 예전엔 covers[p2] 를 만들어 통과)
+    # refs 가 공개 수용 기준뿐이고 명세에 그 기준이 확인하는 요구가 없으면(예전 판 명세) 잇지 않는다 — 어느 요구와 관련인지 알 수 없다
+    # (#180: 예전엔 covers[p2] 를 만들어 통과)
     only_ac = _spec(req_ids=("r1",))
     fitted, _ = fit_covers(contract, only_ac)
     assert "p2" not in fitted.covers
@@ -697,6 +719,40 @@ def test_fit_covers_connects_loose_elements_by_their_own_refs() -> None:
         "연결되지 않은 계약 요소",
         "e2",
     )
+
+
+def test_fit_covers_links_acceptance_only_refs_to_the_requirements_they_verify() -> None:
+    """2026-12-01 알파 (Java, 인터뷰 재료): 공개 테스트로 재고를 확인하는 조회 API 가 refs 에 수용 기준 p1 만 적어 '연결되지 않은 요소'
+    재요청 3회가 모두 실패했다 (같은 과제를 다시 돌리면 통과 — 모델 답에 따라 갈림). 명세는 그 기준이 확인하는 요구를 안다
+    (acceptance_public[].req_ids) — 코드가 그 요구에 잇는다. 공개 요구가 아닌 id 는 잇지 않는다."""
+    c = _contract()
+    c["covers"] = {"r1": ["e1", "m1", "m2"]}
+    contract = TaskContract.model_validate(c)
+    spec = _spec(
+        req_ids=("r1",), ac_reqs={"p2": ("r1", "r9")}
+    )  # e2 refs r2·p2 — r2 는 공개 요구가 아님
+    fitted, notes = fit_covers(contract, spec)
+    assert fitted.covers["r1"] == ["e1", "m1", "m2", "e2"] and "r9" not in fitted.covers
+    assert _has(notes, "e2", "covers r1", "공개 수용 기준이 확인하는 요구로")
+    assert not _has(
+        check_contract(
+            fitted, HiddenPlan.model_validate(_plan()), spec, _manifest(), BACKEND_SEED
+        ).problems,
+        "연결되지 않은 계약 요소",
+    )
+
+
+def test_spec_view_reads_which_requirements_each_acceptance_verifies() -> None:
+    """SpecView.ac_reqs — 명세의 공개 수용 기준 → 확인하는 공개 요구. 예전 판 명세(req_ids 비어 있음)는 싣지 않는다."""
+    from tests.starter.test_plan_contract import _task
+
+    task = _task(
+        acceptance_public=[
+            {"ac_id": "p1", "text": "성공한 변경 1건이면 이력 1건", "req_ids": ["r1"]},
+            {"ac_id": "p2", "text": "조회 결과는 최신순"},
+        ]
+    )
+    assert SpecView.from_task(task).ac_reqs == {"p1": ("r1",)}
 
 
 def test_acceptance_criterion_keys_are_dropped_from_covers() -> None:
@@ -810,6 +866,81 @@ def test_no_evidence_timed_value_matching_material_is_flagged_not_a_gap() -> Non
     texts = ["목록 응답 한도\n- p99 응답 시간 ≤ 800 ms"]
     [line] = timed_hints("request_timeout_s", texts)
     assert 1.0 in _converted(line, "s") and 3.0 not in _converted(line, "s")
+
+
+def test_count_value_takes_particles_but_not_other_kind_units() -> None:
+    """2026-11-19 운영 ct-d367bb7b2d4c-b1: 개수 조절값이 '개수 단위나 단위 없음'만 받아 원문 '…24로 측정된…'의 조사 '로'를
+    단위로 보고(wrong_unit) 맞는 근거를 세 번 다 거절했다. 조사·어미는 단위가 아니고, 개수가 아닌 양의 단위만 다른 종류다."""
+    quote = "길드 전쟁 시작 5초 동안 동시 활성 요청 수가 24로 측정된 기록이 있습니다."
+    assert value_check(24, quote, "24", [quote], None).verdict == "ok"
+    for ok in (
+        "요청 처리 스레드 최대값은 24입니다",
+        "동시 요청 24까지",
+        "동시 요청 24에 달했다",
+        "24만큼 늘었다",
+        "동시 요청 24건으로",
+    ):
+        assert value_check(24, ok, "24", [ok], None).verdict == "ok", ok
+    # 배수·기간·크기·시간이 붙은 수는 개수가 아니다 ('24만' 은 24만 건)
+    for other in (
+        "하루 24만 건",
+        "하루 24만건",
+        "피크 24시간",
+        "보관 24일",
+        "기간 24개월",
+        "메모리 24GB",
+        "응답 24ms",
+        "대기 24초",
+    ):
+        assert value_check(24, other, "24", [other], None).verdict == "wrong_unit", other
+
+
+def test_words_that_only_start_like_a_time_unit_are_not_time() -> None:
+    """#238: _TIMED 뒤 막기가 한글을 막지 않고 _time_word 가 앞부분만 보아 '50 초과'를 50초, '3분기'를 3분, '초기'를 초로 읽었다
+    ('msgs'→ms, 'minimum'→min 도). 개수 조절값은 헛 재요청(wrong_unit — 같은 근거뿐이면 계약 실패), 시간 조절값은 개수 문장으로
+    통과했고 근거가 '없음'이면 그 줄을 근거 후보(힌트)로 줬다."""
+    from task_spec.starter.contract import _converted, _time_word, timed_hints, timed_matches
+
+    assert [_time_word(w) for w in ("초과", "초기", "분기", "분야", "msgs", "minimum")] == [
+        None
+    ] * 6
+    assert [_time_word(w) for w in ("초를", "ms입니다", "분이상", "초", "s")] == [
+        "초",
+        "ms",
+        "분",
+        "초",
+        "s",
+    ]
+    burst, glued, orders = (
+        "피크 때 동시 요청 50 초과",
+        "동시 요청은 50초과",
+        "주문 수는 대부분 2 초과",
+    )
+    texts = [burst, glued, orders, "3분기 매출 집계", "큐에 5 msgs 쌓임"]
+    # 개수 조절값 — 비교 말(초과·이상·이하·미만)과 영문 낱말은 단위가 아니다 (붙여 쓴 꼴 포함)
+    assert value_check(50, burst, "50", texts, None).verdict == "ok"
+    assert value_check(50, glued, "50초과", texts, None).verdict == "ok"
+    assert value_check(50, "동시 요청 50이상", "50이상", ["동시 요청 50이상"], None).verdict == "ok"
+    assert value_check(5, "큐에 5 msgs 쌓임", "5", texts, None).verdict == "ok"
+    # 시간 조절값 — 개수 문장으로 통과하지 않고, 그런 줄은 근거 후보가 아니다
+    assert value_check(2, orders, "2", texts, "s").verdict == "wrong_unit"
+    assert value_check(2, orders, "2 초과", texts, "s").verdict == "wrong_unit"
+    assert timed_hints("request_timeout_s", texts) == []
+    assert timed_matches("request_timeout_s", 50, texts) == []
+    assert _converted("3분기 매출 · 초기 로딩 2초", "s") == {2.0}
+    # 조사·어미·비교 말이 붙은 시간 단위는 그대로 시간 ('1초를'·'500ms의'·'30분마다'·'2초초과'·'1분30초')
+    timed = ["응답이 1초를 넘으면 이탈", "왕복 500ms의 지연", "30분마다 동기화", "2초초과 시 실패"]
+    assert timed_hints("request_timeout_s", timed) == timed
+    assert value_check(1800, "30분마다 동기화", "30분", timed, "s").verdict == "ok"
+    assert value_check(2, "2초초과 시 실패", "2초초과", timed, "s").verdict == "ok"
+    assert value_check(2, "2초초과 시 실패", "2초초과", timed, None).verdict == "wrong_unit"
+    assert _converted("1분30초 안에", "s") == {60.0, 30.0}
+    # 계약 검사 — 개수 문장을 근거로 낸 개수 조절값은 재요청하지 않는다 (같은 근거뿐이면 세 번 뒤 계약 실패였다)
+    plan = _plan(harness={"pool_size": 8, "concurrency": 50, "query_delay_ms": 20})
+    plan["evidence"] = {"concurrency": burst}
+    plan["evidence_value"] = {"concurrency": "50"}
+    res = _check(plan=plan, spec=_spec(visible_texts=("pool: 8", burst)))
+    assert not _has(res.problems, "concurrency"), res.problems
 
 
 def test_api_field_names_fixed_by_the_spec_are_accepted() -> None:
@@ -1134,6 +1265,22 @@ def test_value_check_bare_number_takes_header_unit() -> None:
     )  # 단위 없음 → 조절값 단위, 승인자 확인
 
 
+def test_value_check_bare_number_may_be_read_in_the_other_time_unit() -> None:
+    """2026-11-25 목록 조회 알파: 'db_query_roundtrip_latency_seconds … p50=0.038' — 단위가 메트릭 이름에만 있어 ms 로만 읽고 0 을
+    강요해 38 을 거절, 계약 실패. 근거 값에 단위가 없으면 어느 쪽인지 정할 수 없다 — 초↔밀리초로 바꿔 읽은 값도 받고 승인자 표시.
+    표기 패턴(메트릭 이름의 _seconds)을 더하지 않는다."""
+    q = "metric: db_query_roundtrip_latency_seconds environment=production, p50=0.038, p95=0.072"
+    got = value_check(38, q, "0.038", [q], "ms", _P50)
+    assert got.verdict == "ok" and "초로 읽은 값" in got.notes[-1]
+    assert not any("조절값 단위" in n for n in got.notes)
+    assert value_check(0, q, "0.038", [q], "ms", _P50).verdict == "ok"  # 밀리초로 읽은 값도 그대로
+    assert value_check(5, q, "0.038", [q], "ms", _P50).verdict == "mismatch"
+    assert value_check(38, q, "0.038", [q], "ms").verdict == "ok"  # 재료 규칙 없는 조절값도
+    # 단위가 붙어 있으면 바꿔 읽지 않는다
+    q2 = "p50: 0.038ms"
+    assert value_check(38, q2, "0.038ms", [q2], "ms", _P50).verdict == "mismatch"
+
+
 def test_value_check_quote_and_value_text_must_be_in_material() -> None:
     texts = ["p50: 19.8\np95: 28.4"]
     assert (
@@ -1267,6 +1414,29 @@ def test_timed_hints_show_the_lines_the_check_accepts() -> None:
     assert len(timed_hints("request_timeout_s", texts)) == 7 <= TIMED_CANDIDATES
 
 
+def test_a_new_api_described_in_the_spec_is_not_counted_as_existing() -> None:
+    """#337 팩트체크 (알파 46회 중 6회, fix337-1 실패): 명세 공개 글에 경로가 나오기만 하면 '이미 있는 API' 로 셌다 — 공개 수용 기준
+    'POST /api/auth/login에 정상 자격 증명을 보내면 … 세션 토큰' 이 새 API 의 동작을 말하는데도 기존으로 잡혀, 시작 코드가 로그인과
+    그 기존 테스트를 만들고 정적 검사도 막지 못했다. 계약이 새 API 로 적었으면 새 API 다 — 명세가 '기존·이미 있는' 이라고 밝힌 언급만
+    기존 근거로 쓴다 (반대 방향 — 명세가 새로 만든다는 API 를 계약이 기존으로 적음 — 은 _added_marked_existing 이 막는다)."""
+    from task_spec.starter.contract import existing_endpoints
+
+    c = TaskContract.model_validate(_contract())
+    e = c.endpoints[0]
+    assert not e.existing
+    api = f"{e.method} {e.path}"
+    described = _spec(public_texts=(f"{api}에 정상 값을 보내면 응답 본문에 결과가 포함된다",))
+    assert e.path not in [x.path for x in existing_endpoints(c, described)]
+    stated = _spec(public_texts=(f"이미 있는 {api} 는 그대로 두고 화면만 바꾼다",))
+    assert e.path in [x.path for x in existing_endpoints(c, stated)]
+    # '기존 … 에 … 을 추가한다' 의 '추가' 는 그 API 에 더하는 동작이다 — 새 API 가 아니다 (알파 frame-r2-2 문장)
+    modified = f"기존 {api} 엔드포인트에 세션 토큰 검증을 추가한다"
+    from task_spec.starter.contract import added_apis
+
+    assert not added_apis([modified])
+    assert e.path in [x.path for x in existing_endpoints(c, _spec(public_texts=(modified,)))]
+
+
 def test_an_api_the_spec_adds_must_not_be_marked_existing() -> None:
     """2026-11-15 손 시범: coupons 는 r1 '…API를 추가한다' 인데 계약이 그 API 를 existing 으로 적어 시작 코드가 차감을 다 구현했고,
     retry 는 r1 'POST /api/v1/charges 엔드포인트를 구현한다' 의 언급 때문에 두 API 가 '이미 있는 API' 로 셈해졌다."""
@@ -1299,3 +1469,54 @@ def test_an_api_the_spec_adds_must_not_be_marked_existing() -> None:
     both = marked.model_copy(update={"endpoints": [*marked.endpoints, other]})
     add2 = "목록을 돌려주는 GET 엔드포인트를 추가한다"
     assert not _added_marked_existing(both, _spec(req_texts={"r1": add2}, public_texts=(add2,)))
+
+
+def test_a_comma_list_of_counts_is_not_read_as_one_thousands_number() -> None:
+    """설계 검사 #332 T-F5: '85,91,88건' 같은 쉼표 나열을 한 토큰으로 묶어 859188 로 읽고 '값(8591)과 다름 — 그 값을 쓴다'로
+    재요청했다 (#318 알파 frame-2·r2-3 첫 답). 쉼표는 세 자리 묶음일 때만 천 단위 구분이다."""
+    q = "시간대별 동시 요청은 85,91,88건이었다"
+    assert value_check(85, q, "85", [q], None).verdict == "ok"
+    assert value_check(91, q, "91", [q], None).verdict == "ok"
+    q2 = "피크 동시 요청 38,95,240건"
+    assert value_check(38, q2, "38", [q2], None).verdict == "ok"
+    # 천 단위 구분은 그대로 — 1,200건은 1200
+    q3 = "하루 주문 1,200건"
+    assert value_check(1200, q3, "1,200건", [q3], None).verdict == "ok"
+
+
+def test_material_cause_terms_are_checked_in_the_public_contract() -> None:
+    """설계 검사 #332 T-F7: 재료의 원인 기술 용어(PublicIncident.hidden_terms)도 공개 계약 누설 검사에 — 명세 단계는 보는데 빌드
+    단계는 안 봐 'idempotency' 같은 말이 계약·시작 코드·README 로 나갈 수 있었다. 검사에만 쓰고 계약 생성 입력에는 싣지 않는다."""
+    c = _contract()
+    c["endpoints"][1]["summary"] = "주문별 변경 이력 최신순 — idempotency 키로 중복을 막는다"
+    assert not _has(_check(c).problems, "idempotency")
+    assert _has(_check(c, check_terms=["idempotency"]).problems, "공개 계약", "idempotency")
+
+
+def test_contract_text_is_checked_for_real_names_and_external_addresses() -> None:
+    """설계 검사 #332 T-F6: 시드 SQL·공개 테스트 도우미처럼 코드가 계약에서 쓰는 파일은 생성기 몫 정적 검사에서 빠진다 — 그 글의 출처인
+    계약을 같은 규칙(원 사례 고유어·외부 주소)으로 보고 계약 재요청으로 고친다."""
+    c = _contract()
+    c["endpoints"][1]["summary"] = (
+        "우아한형제들 주문 이력 — https://api.real-shop.co.kr 에서 가져온 형식"
+    )
+    got = _check(c, avoid_terms=["우아한형제들"]).problems
+    assert _has(got, "원 사례의 실존 이름·고유어", "우아한형제들")
+    assert _has(got, "외부 네트워크 주소", "api.real-shop.co.kr")
+    assert not _has(_check().problems, "외부 네트워크 주소")
+
+
+def test_hidden_plan_cases_are_checked_for_external_addresses_but_not_evidence_quotes() -> None:
+    """#337 5절: 숨은 계획 케이스 글(준비·시나리오·통과 조건·실패 주입)은 숨은 테스트 코드가 된다 — 거기 든 외부 주소는 숨은 테스트
+    위생 검사에 막혀 생성기가 고칠 수 없는 재생성이 됐다 (운영 b1: 외부 주소 5곳 중 4곳이 setup). 계약 재요청으로 고친다.
+    근거 인용(evidence·evidence_value)은 명세 문장 그대로여야 해서 보지 않는다."""
+    plan = _plan()
+    plan["cases"][0]["setup"] = ["상품 이미지를 https://cdn.real-shop.co.kr/a.png 에서 받아 둔다"]
+    plan["cases"][0]["scenario"] = "우아한형제들 주문 32건을 같은 시각에 상태 변경"
+    got = _check(plan=plan, avoid_terms=["우아한형제들"]).problems
+    assert _has(got, "숨은 계획 hc1 준비 1", "외부 네트워크 주소", "cdn.real-shop.co.kr")
+    assert _has(got, "숨은 계획 hc1 시나리오", "원 사례의 실존 이름·고유어", "우아한형제들")
+    quoted = _plan(
+        evidence={"pool_size": "https://wiki.real-shop.co.kr 운영 문서 db.maxConnections=8"}
+    )
+    assert not _has(_check(plan=quoted).problems, "외부 네트워크 주소")

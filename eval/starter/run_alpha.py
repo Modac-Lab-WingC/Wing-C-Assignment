@@ -16,6 +16,12 @@
   uv run python -m eval.starter.run_alpha --posting 'kakaobank_2026#005' \\
       --model openai:gpt-4.1 --openai-key-env OPENAI_PREMIUM_API_KEY --budget-usd 0.5
   # 명세는 그대로 두고 ② 계약부터 다시: --task-json data/eval/build/<이전 알파>/task.json
+  # 함정 틀 (#318 5단계): 재료 분석 → 틀(CURRENT) → 틀 적용 재료로 명세·계약·빌드. 가상 세션 유지 재료(허용 설계 셋)에서 JWT 설계를
+  # 사람이 '뺀다'고 한 것처럼 빼고 템플릿 v5 로 — 리포트 frame 칸에 틀·검사 1~4 결과
+  uv run python -m eval.starter.run_alpha --posting 'autoever_1_both#001' --virtual-incident session --trap-frame \\
+      --remove-design '[설계] 서명된 토큰(JWT)' --template-version 5 --budget-usd 0.6 --tag frame-1
+  # 인터뷰가 만든 회사 재료(co:…)로 — 재료 평가 리포트(eval/interview_task/run_eval.py --save)의 표본 하나 또는 PublicIncident JSON 하나
+  uv run python -m eval.starter.run_alpha --posting 'autoever_1_both#001' --incident-file eval/interview_task/reports/<리포트>.json#seed-dev-01 --tag co-1
 """
 
 from __future__ import annotations
@@ -29,9 +35,13 @@ from pathlib import Path
 from typing import Any
 
 from eval.spec.run_feature import ModelOverride, make_client, run_one, sample_md
+from eval.spec.run_feature_frame import SIGNED_WITH_MEMORY, frame_run, session_material
+from eval.starter.materials import load_frame, load_interface, load_material, resolve_material
 from eval.starter.run_generate import PinnedVersions, _run_row, usage_by_prompt, write_rejected
 from eval.starter.run_plan_contract import JAVA
 from task_spec.config import Settings
+from task_spec.interview.frame_leaks import frame_leak_flags
+from task_spec.interview.trap_frame import design_questions, evidence_gaps, match_design
 from task_spec.nodes.starter.build import build_and_repair
 from task_spec.nodes.starter.generate import BuildInputs, plan_text
 from task_spec.nodes.starter.plan_contract import plan_contract
@@ -40,15 +50,23 @@ from task_spec.ontology.queries import posting_profile
 from task_spec.ontology.relatedness import load_relatedness
 from task_spec.ontology.repository import OntologyRepository
 from task_spec.prompting import PromptRegistry
-from task_spec.schemas import TaskItem
+from task_spec.schemas import PublicIncident, TaskItem, TrapFrame
 from task_spec.spec.build import build_common
 from task_spec.spec.incidents import (
     feature_incident,
-    incident_by_id,
     load_incidents,
+    load_interfaces,
+    match_terms,
     pin_feature_incident,
+    with_incident,
 )
-from task_spec.starter.render import render_readme
+from task_spec.starter.contract import SpecView
+from task_spec.starter.forbidden_storage import storage_hits
+from task_spec.starter.hand_refs import load_references
+from task_spec.starter.interface import interface_ref
+from task_spec.starter.material_guide import guide_problems, guide_ref, load_guides
+from task_spec.starter.render import render_readme, thin_readme
+from task_spec.starter.static_check import readme_flags
 from task_spec.starter.templates import load_template, select_template
 from task_spec.starter.verify import verifier_for
 from task_spec.starter.verify.workspace import assemble
@@ -109,8 +127,44 @@ async def main() -> None:
         default=None,
         help="템플릿 판 고정 (CURRENT 는 그대로) — 예: --template-version 10",
     )
+    ap.add_argument(
+        "--virtual-incident",
+        choices=["session"],
+        default=None,
+        help="가상 재료 (평가 코드 안 — 공개 재료 목록 밖): session = 세션 유지 (#318, 허용 설계 셋)",
+    )
+    ap.add_argument(
+        "--incident-file",
+        default=None,
+        metavar="PATH[#ID]",
+        help="인터뷰가 만든 회사 재료(co:…) — 재료 평가 리포트(eval/interview_task/run_eval.py --save)#표본 id, 또는 "
+        "--allow-incident-file 과 함께 PublicIncident JSON 하나. 공고 직군의 기능형 재료로 고정한다 "
+        "(--incident·--virtual-incident 와 함께 쓰지 않는다)",
+    )
+    ap.add_argument(
+        "--allow-incident-file",
+        action="store_true",
+        help="--incident-file 로 평가 리포트 밖 재료 파일 하나를 받는다 (경고) — 글이 외부 LLM 으로 가므로 가명화된 재료만",
+    )
+    ap.add_argument(
+        "--trap-frame",
+        action="store_true",
+        help="함정 틀 (#318): 재료 분석 → 틀(CURRENT) → 틀 적용 재료로 명세·계약·빌드 (인터뷰 서비스·빌더와 같은 길)",
+    )
+    ap.add_argument(
+        "--remove-design",
+        action="append",
+        default=[],
+        help="⑧ 설계 질문에 '뺀다'라고 답한 설계 (재료 허용 설계의 앞부분) — --trap-frame 과 함께",
+    )
     ap.add_argument("--tag", default="")
     a = ap.parse_args()
+    if a.incident_file and (a.incident or a.virtual_incident):
+        ap.error(
+            "--incident-file 은 --incident·--virtual-incident 와 함께 쓰지 않는다 (재료는 하나)"
+        )
+    if a.allow_incident_file and not a.incident_file:
+        ap.error("--allow-incident-file 은 --incident-file 과 함께 쓴다")
     pins = {k: int(v) for k, _, v in (x.partition("=") for x in a.pin)}
     reuse = Path(a.task_json).resolve() if a.task_json else None
 
@@ -137,9 +191,79 @@ async def main() -> None:
     p = await posting_profile(repo, a.posting)
     if p is None or not (p.sub and p.industry_id):
         raise SystemExit(f"공고 프로필이 없음: {a.posting}")
+    # 직군 → 템플릿 (없는 직군은 Java 로 — 종이 단계 밖). 틀은 템플릿을 보고 만든다 — 명세보다 먼저 정한다
+    template = select_template(p.sub) or load_template(JAVA)
+    if (
+        a.template_version is not None
+    ):  # 템플릿 판 고정 (CURRENT 는 그대로) — 예: 코드 뼈대 v10 을 v9 와 비교
+        template = load_template(template.manifest.template_id, a.template_version)
+        report["template_pinned"] = template.manifest.ref
+    # 어느 판의 검사·수리 칸으로 돌렸는지 (같은 vN 에서 고칠 수 있는 칸 — #176)
+    report["template"] = {"ref": template.manifest.ref, "manifest_sha256": template.manifest_sha256}
+    llm = make_client(a.openai_key_env)
+    per_task = dict(x.split("=", 1) for x in a.model_for)
+    prompts = ModelOverride(
+        PinnedVersions(PromptRegistry(ROOT / "prompts"), pins), a.model, per_task=per_task
+    )  # type: ignore[arg-type]
     if a.incident:
         incidents = pin_feature_incident(incidents, p.sub, a.incident)
         report["incident_pinned"] = a.incident
+    base: PublicIncident | None = None
+    if a.incident_file:
+        # 인터뷰가 만든 회사 재료(co:…) — 공개 재료 목록 밖. 이 공고의 기능형 재료로 고정해 명세를 그것으로 만든다 (함정 틀이면 틀의 재료).
+        # 재료 인터페이스·숨은 안내·손 구현은 공개 재료 id 에만 있어 이 재료에는 없다 — 운영 빌더와 같다
+        base, report["incident_file"] = load_material(
+            a.incident_file, p.sub, allow_file=a.allow_incident_file
+        )
+        incidents = pin_feature_incident(with_incident(incidents, base), p.sub, base.incident_id)
+    if a.virtual_incident == "session":
+        # 템플릿이 요청당 DB 사용 세기 사유를 가지면(v7, #339) 그 사유로 — 아니면 예전 대기 시간 사유
+        count = "db_per_request" in template.manifest.reason_codes
+        base = session_material(s.incidents_dir, extra_designs=[SIGNED_WITH_MEMORY], count=count)
+        if base.sub != p.sub:
+            raise SystemExit(f"가상 재료 직군({base.sub})과 공고 직군({p.sub})이 다름")
+        incidents = with_incident(incidents, base)
+        report["incident_virtual"] = base.incident_id
+    frame: TrapFrame | None = None
+    frame_cost = 0.0
+    if a.incident_file and not a.trap_frame and (frame := load_frame(a.incident_file)) is not None:
+        # 인터뷰 과제 만들기 평가가 남긴 틀 — 재료는 이미 틀 적용본이다. 운영 빌더처럼 틀의 금지 저장 엔티티를 계약·정적 검사에 넣는다
+        report["frame_from_file"] = {
+            "kind": frame.kind,
+            "reason": frame.reason,
+            "forbidden_storage": [f"{x.entity} ({x.why})" for x in frame.forbidden_storage],
+        }
+    if a.trap_frame:
+        base = base or feature_incident(incidents, p.sub, a.posting)
+        if base is None or base.feature is None:
+            raise SystemExit(f"기능형 재료가 없는 직군: {p.sub}")
+        run = await frame_run(llm, base, template, a.remove_design)
+        frame, frame_cost = run.frame, run.cost_usd
+        # 틀 적용 재료로 명세·계약·빌드 — 인터뷰 서비스의 _framed·빌더 Job.framed 와 같은 자리
+        incidents = with_incident(incidents, base.model_copy(update={"feature": run.framed}))
+        report["frame"] = {
+            "kind": frame.kind,
+            "reason": frame.reason,
+            "hidden_requirement": frame.hidden_requirement,
+            "forbidden_storage": [f"{x.entity} ({x.why})" for x in frame.forbidden_storage],
+            "forbidden_terms": frame.forbidden_terms,
+            "stateful_target_forbidden": frame.stateful_target_forbidden,
+            "public_rules": frame.public_rules,
+            "design_matrix": [f"{d.holds}: {d.design[:70]} — {d.why}" for d in frame.design_matrix],
+            "notes": run.notes,
+            # 검사 1·2 — 인터뷰라면 ⑧ 에서 물었을 것
+            "evidence_gaps": [
+                e.flag for e in evidence_gaps(frame.reason, template, base.feature, run.analysis)
+            ],
+            "design_questions": [q for q, _ in design_questions(frame, base.feature)],
+            "removed": [match_design(r, base.feature.accepted_designs) for r in a.remove_design],
+            "accepted_designs": run.framed.accepted_designs,
+            "cost_usd": round(frame_cost, 4),
+        }
+        print(
+            f"⓪ 틀 금지 {[x.entity for x in frame.forbidden_storage]} · 설계 질문 "
+            f"{len(report['frame']['design_questions'])} · 허용 설계 {len(run.framed.accepted_designs)} (${frame_cost:.4f})"
+        )
     ev = await query_evidence(
         repo,
         p.competency_ids,
@@ -165,11 +289,8 @@ async def main() -> None:
         save()
         raise SystemExit(report["stopped"])
 
-    llm = make_client(a.openai_key_env)
-    per_task = dict(x.split("=", 1) for x in a.model_for)
-    prompts = ModelOverride(
-        PinnedVersions(PromptRegistry(ROOT / "prompts"), pins), a.model, per_task=per_task
-    )  # type: ignore[arg-type]
+    if frame is not None and built.ctx is not None:
+        built.ctx.trap_frame = frame  # 명세 초안 입력 (v13~ — 지금 CURRENT v12 는 받지 않는다)
     task: TaskItem | None
     if reuse is not None:
         task = TaskItem.model_validate_json(reuse.read_text("utf-8"))
@@ -197,23 +318,40 @@ async def main() -> None:
     (out / "task.json").write_text(
         task.model_dump_json(indent=1), "utf-8"
     )  # ② 부터 다시 돌릴 때 쓴다
+    spent += frame_cost
+    if frame is not None and base is not None:  # 검사 3 공개 중립성 — 명세 1단계 글에 틀이 막은 것
+        # 틀은 --trap-frame(report frame) 이나 리포트 표본의 틀(report frame_from_file)에서 온다
+        report["frame" if "frame" in report else "frame_from_file"]["public_leaks"] = (
+            frame_leak_flags(task, frame, base.feature)
+        )
 
     # ② 명세 → 공개 계약 + 숨은 테스트 계획
-    # 명세가 쓴 재료 그대로 (없으면 직군 템플릿이 시험할 수 있는 사례 — 공고 id 로 고정 배정)
-    inc = incident_by_id(incidents, task.source_incident) or feature_incident(
-        incidents, p.sub, a.posting
-    )
+    # 명세가 쓴 재료 그대로 — 카탈로그에 없으면 멈춘다 (운영 builder/steps.incident_for 와 같게 — 예전에는 직군의 다른 공개 재료로
+    # 말없이 바꿔 다른 과제를 빌드했다). 재료 id 가 없는 명세만 직군 템플릿이 시험할 수 있는 사례 (공고 id 로 고정 배정)
+    inc = resolve_material(incidents, task.source_incident, p.sub, a.posting)
     if inc is None or inc.feature is None:
         raise SystemExit(f"기능형 재료가 없는 직군: {p.sub}")
-    # 직군 → 템플릿 (없는 직군은 Java 로 — 종이 단계 밖)
-    template = select_template(p.sub) or load_template(JAVA)
-    if (
-        a.template_version is not None
-    ):  # 템플릿 판 고정 (CURRENT 는 그대로) — 예: 코드 뼈대 v10 을 v9 와 비교
-        template = load_template(template.manifest.template_id, a.template_version)
-        report["template_pinned"] = template.manifest.ref
-    # 어느 판의 검사·수리 칸으로 돌렸는지 (같은 vN 에서 고칠 수 있는 칸 — #176)
-    report["template"] = {"ref": template.manifest.ref, "manifest_sha256": template.manifest_sha256}
+    interface = load_interfaces(s.incidents_dir).get(inc.incident_id)  # #256 재료 인터페이스
+    if a.incident_file and interface is None:
+        # 인터뷰 과제 만들기 평가가 남긴 재료 인터페이스 (결정 6) — 운영 빌더는 common_task.interface 를 쓴다
+        file_iface = load_interface(a.incident_file)
+        if file_iface is not None and file_iface.incident_id == inc.incident_id:
+            interface = file_iface
+            report["interface_from_file"] = True
+    # 같은 프롬프트 판이라도 재료 인터페이스 파일이 바뀌면 계약 입력이 달라진다 — 어느 판으로 돌렸는지 남긴다
+    report["interface"] = (
+        {"incident_id": interface.incident_id, "sha256": interface_ref(interface)}
+        if interface
+        else None
+    )
+    guide = load_guides(s.incidents_dir).get(inc.incident_id)  # #256 재료 숨은 안내
+    if guide is not None and (bad := guide_problems(guide, inc)):
+        # 운영(builder/steps.contract)과 같게 — 재료 안내가 템플릿과 맞지 않으면 계약 전에 멈춘다 (설계 검사 #332 T-F9: 알파만 이 검사를
+        # 타지 않아, 운영에서 멈출 재료로 알파가 계약·빌드를 돌았다)
+        raise SystemExit(f"재료 숨은 안내가 템플릿과 맞지 않음 — {'; '.join(bad)}"[:400])
+    report["guide"] = (
+        {"incident_id": guide.incident_id, "sha256": guide_ref(guide)} if guide else None
+    )
     res = await plan_contract(
         task,
         template,
@@ -221,6 +359,14 @@ async def main() -> None:
         prompts=prompts,  # type: ignore[arg-type]
         ontology_version=version,
         seed=inc.feature,
+        interface=interface,
+        guide=guide,
+        # 함정 틀 검사 4 (#318) — 금지 저장 엔티티를 계약 입력에 알리고 생성 뒤 대조 (빌더 steps.contract 와 같게)
+        forbidden_storage=frame.forbidden_storage if frame is not None else (),
+        check_terms=tuple(
+            match_terms(inc.hidden_terms)
+        ),  # 운영과 같게 — 재료 원인 용어는 검사에만 (#332 T-F7, #352 M2)
+        avoid_terms=tuple(inc.avoid_terms),  # 운영과 같게 (#332 T-F6)
     )
     spent += _cost(res.provenance)
     report["contract"] = {
@@ -232,6 +378,10 @@ async def main() -> None:
         "spec_gaps": res.spec_gaps,
         "fail_reasons": res.fail_reasons,
         "adjustments": res.adjustments,
+        "flags": res.flags,  # 계약 단계 승인자 표시 (재료 거름·운영 값 확인 등) — 운영 빌더는 빌드 승인 표시에 합친다
+        "forbidden_storage_asks": [
+            x for x in res.first_problems if "공개 계약에 두지 않는다" in x
+        ],  # 검사 4 가 재요청한 것
     }
     print(f"② 계약 ok={res.ok} ${_cost(res.provenance)} (누적 ${spent:.4f})")
     if res.contract is not None and res.hidden_plan is not None:
@@ -262,13 +412,21 @@ async def main() -> None:
 
     # ③ 생성기 4종 + 수리 루프 (개발 서버 Gradle)
     designs = list(task.accepted_designs)[: a.designs]
+    hand = load_references(s.incidents_dir).get(inc.incident_id)  # #256 3단계 손 구현 관문
     b = BuildInputs(
         task=task,
         contract=res.contract,
         plan=res.hidden_plan,
         template=template,
-        seed=inc.feature,
+        seed=res.seed
+        if res.seed is not None
+        else inc.feature,  # 운영 빌더처럼 재료 거름을 거친 재료
         avoid_terms=tuple(inc.avoid_terms),
+        references=hand.checked_against(interface) if hand is not None else None,
+        guide=guide,
+        # 운영 빌드(builder/steps)와 같게 — 금지 저장 엔티티를 정적 검사에도 (설계 검사 #332 T-F2·T-F9)
+        forbidden_storage=tuple(frame.forbidden_storage) if frame is not None else (),
+        check_terms=tuple(match_terms(inc.hidden_terms)),
     )
     built_out = await build_and_repair(
         b,
@@ -282,7 +440,7 @@ async def main() -> None:
     spent += built_out.cost_usd
     if (
         built_out.hidden_plan is not None
-    ):  # 채점에서 뺀 케이스 — 이미지·저장이 읽는 계획도 같게 (원래 계획은 contract.orig.json)
+    ):  # 채점에서 뺀 케이스·보정한 조절값 — 이미지·저장이 읽는 계획도 같게 (원래 계획은 contract.orig.json)
         (out / "contract.json").rename(out / "contract.orig.json")
         (out / "contract.json").write_text(
             json.dumps(
@@ -306,6 +464,25 @@ async def main() -> None:
         # 시작 코드가 정해진 뒤 다시 — '시작 코드' 절(이미 있는 파일·함수 이름)을 그 시작 코드에서 뽑아 넣는다 (starter/code_map.py)
         readme = render_readme(task, res.contract, template, starter=starter.files)
         (out / "candidate" / readme.path).write_text(readme.content, "utf-8")
+        # 운영(builder/steps)과 같은 README 검사 — 예전 알파는 README 를 렌더만 했다 (설계 검사 #332 T-F9)
+        report["readme_flags"] = readme_flags(
+            readme,
+            spec=SpecView.from_task(task),
+            seed=b.seed,
+            avoid_terms=tuple(inc.avoid_terms),
+            forbidden_storage=b.forbidden_storage,
+            check_terms=b.check_terms,
+        )
+        if frame is not None:
+            # 함정 틀 지표 — 시작 코드·README 에 남은 금지 저장 (계약 단계 지표만으로는 시작 코드 쪽 재발이 안 보였다, #332 T-F2)
+            report["frame_storage_left"] = [
+                f"{f.path}: {e} '{s}'"
+                for f in (*starter.files, readme)
+                for e, s in storage_hits(f.content, b.forbidden_storage)
+            ]
+        if thin_readme(task):  # 문제 분석 판 — 원래 판은 응시자 폴더 밖에 (diff 로 두 판을 견준다)
+            full = render_readme(task, res.contract, template, starter=starter.files, full=True)
+            (out / full.path).write_text(full.content, "utf-8")
     report["build"] = {
         "status": built_out.status,
         "rounds": built_out.rounds,
@@ -333,6 +510,17 @@ async def main() -> None:
         "trap_verify": [
             [r.model_dump(mode="json") for r in rep.runs] for rep in built_out.trap_reports
         ],
+        # 손 구현 관문 (#256 3단계) — 손 구현마다 마지막 결과 한 줄, 채점에 남긴 케이스, 실행 결과
+        "hand": built_out.hand,
+        "hand_kept": built_out.hand_kept,
+        "hand_verify": [
+            [r.model_dump(mode="json") for r in rep.runs] for rep in built_out.hand_reports
+        ],
+        # 조절값 보정 (#301 PR 2) — 결과·고른 값·창·조합마다 결과, 조합마다 실행 결과
+        "calibration": built_out.calibration.row() if built_out.calibration is not None else None,
+        "calibration_verify": [
+            [r.model_dump(mode="json") for r in rep.runs] for rep in built_out.calibration_reports
+        ],
     }
     report["cost_usd"] = round(spent, 4)
     report["candidate_files"] = tree(out / "candidate") if starter is not None else []
@@ -345,6 +533,10 @@ async def main() -> None:
     for r in built_out.repairs:
         print(f"  수리 {r.gate} {r.target} {r.result}: {r.reason}")
     print(f"③ 빌드 {built_out.status} · 회차 {built_out.rounds} · 누적 ${spent:.4f} · {out}")
+    for line in built_out.hand:
+        print(f"  손 구현: {line}")
+    if (cal := built_out.calibration) is not None:
+        print(f"  조절값 보정: {cal.status} {dict(cal.values) or ''} (시험 {len(cal.trials)}회)")
     for f in built_out.review_flags:
         print(f"  검토: {f}")
     for f in built_out.adjustments:

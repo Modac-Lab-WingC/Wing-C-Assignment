@@ -5,14 +5,18 @@ from __future__ import annotations
 import asyncio
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import httpx
+from langgraph.checkpoint.base import empty_checkpoint
 
 from tests.api.conftest import (
     FAKE_FILE,
     FAKE_OPENAI_KEY,
     FAKE_OPENCODE_KEY,
     AppFactory,
+    FakeOntology,
+    FakeProvisional,
     reviewer_decision,
     wait_status,
 )
@@ -161,6 +165,29 @@ async def test_invalid_decision_is_422_and_does_not_resume(client: httpx.AsyncCl
     assert (await client.get(f"/runs/{run_id}")).json()["status"] == "awaiting_approval"
 
 
+async def test_reassign_with_common_only_revise_is_recorded_not_dropped(
+    client: httpx.AsyncClient,
+) -> None:
+    """공통 과제만 다시 만드는 수정 요청에 슬롯 배정 바꾸기를 함께 보내면 202 그대로 — 배정은 바꾸지 않고
+    reassign_ignored 로 남긴다 (#249, 예전에는 기록 없이 버림). 결정 검증기로 막지 않는 이유는 tests/schemas/test_approval."""
+    run_id = await _create(client)
+    await wait_status(client, run_id, "awaiting_approval")
+    body = {
+        **reviewer_decision("revise", "가상 사유"),
+        "revise_target": "common",
+        "reassign": {"d1-c1": "s1"},
+    }
+    assert (await client.post(f"/runs/{run_id}/approve", json=body)).status_code == 202
+    async with asyncio.timeout(5):
+        while True:
+            view = await wait_status(client, run_id, "awaiting_approval")
+            if view["spec"]["revision"] == 2:
+                break
+            await asyncio.sleep(0.02)
+    ignored = [e for e in view["errors"] if e["code"] == "reassign_ignored"]
+    assert [(e["node"], e["ref_id"]) for e in ignored] == [("draft_spec", None)]  # 모르는 주장 id
+
+
 async def test_disallowed_extension_rejected(client: httpx.AsyncClient, tmp_path: Path) -> None:
     resp = await client.post(
         "/runs",
@@ -275,3 +302,188 @@ async def test_promote_overlap_via_approve(client: httpx.AsyncClient) -> None:
             if body["spec"]["revision"] == 2:
                 break
             await asyncio.sleep(0.02)
+
+
+async def test_list_runs_newest_first_with_status_filter(client: httpx.AsyncClient) -> None:
+    """실행 목록 (2026-11-18 — 관리 화면을 Wing admin-fe 로 옮기며 '최근 실행'을 브라우저 저장소 대신 서버에서).
+    상태·공고·시각만 — 명세 초안·승인 요약은 GET /runs/{id}. 같은 체크포인터의 빌드 승인 thread 는 빠진다."""
+    first = await _create(client)
+    await wait_status(client, first, "awaiting_approval")
+    await client.post(f"/runs/{first}/approve", json=reviewer_decision("rejected"))
+    await wait_status(client, first, "rejected")
+    second = await _create(client)
+    await wait_status(client, second, "awaiting_approval")
+    saver = client._transport.app.state.graph.checkpointer  # type: ignore[attr-defined]
+    await saver.aput(
+        {"configurable": {"thread_id": "build-ct-0123456789ab-b1-가상", "checkpoint_ns": ""}},
+        empty_checkpoint(),
+        {"source": "input", "step": -1, "parents": {}},
+        {},
+    )
+
+    rows = (await client.get("/runs")).json()
+    assert [(r["run_id"], r["status"]) for r in rows] == [
+        (second, "awaiting_approval"),
+        (first, "rejected"),
+    ]
+    assert set(rows[0]) == {
+        "run_id",
+        "status",
+        "current_node",
+        "revision",
+        "posting_id",
+        "company_id",
+        "company",
+        "company_known",
+        "career_level",
+        "career_level_source",
+        "started_at",
+        "updated_at",
+    }
+    assert rows[0]["posting_id"] == "posting-fake-001" and rows[0]["revision"] == 1
+    assert rows[0]["current_node"] == "approval"
+    assert rows[0]["company_id"] is None  # 온톨로지·공고 저장소가 없으면 회사를 모른다
+    assert rows[0]["career_level"] is None  # 신입·경력도 모른다
+    assert rows[1]["started_at"] < rows[0]["started_at"] <= rows[0]["updated_at"]
+
+    pending = (await client.get("/runs", params={"status": "awaiting_approval"})).json()
+    assert [r["run_id"] for r in pending] == [second]
+    both = await client.get("/runs", params=[("status", "rejected"), ("status", "running")])
+    assert [r["run_id"] for r in both.json()] == [first]
+    assert [r["run_id"] for r in (await client.get("/runs?limit=1")).json()] == [second]
+    assert (await client.get("/runs", params={"status": "가상"})).status_code == 422
+    assert (await client.get("/runs", params={"limit": 0})).status_code == 422
+
+
+async def test_list_runs_by_company_including_companies_not_in_ontology(
+    client: httpx.AsyncClient,
+) -> None:
+    """회사로 묶고 거르기 — 회사 id 는 표기에서 공백·법인 표기를 뺀 값. 임시 공고의 표기가 온톨로지 회사와 같으면 같은 회사,
+    온톨로지에 없는 새 회사도 id 가 생긴다 (company_known=false). limit 이 없으면 회사의 실행을 전부."""
+    app = client._transport.app  # type: ignore[attr-defined]
+    app.state.postings = SimpleNamespace(
+        store=FakeProvisional({"prov-fake0001": "(주) 가상 회사", "prov-fake0002": "New  Corp"})
+    )
+    ids = {}
+    for pid in ("posting-fake-001", "prov-fake0001", "prov-fake0002", "posting-fake-003"):
+        resp = await client.post(
+            "/runs",
+            data={
+                "posting_id": pid,
+                "career_level": "경력",
+            },  # 공고 저장소가 있으면 신입·경력이 필요
+            files=[("resumes", FAKE_FILE)],
+        )
+        assert resp.status_code == 202, resp.text
+        ids[pid] = resp.json()["run_id"]
+        await wait_status(client, ids[pid], "awaiting_approval")
+    app.state.ontology = FakeOntology({"posting-fake-001": "가상회사"}, ["가상회사", "다른회사"])
+
+    rows = {r["posting_id"]: r for r in (await client.get("/runs")).json()}
+    assert len(rows) == 4
+    pick = ("company_id", "company", "company_known")
+    assert [rows[p][k] for p in ("posting-fake-001", "prov-fake0001") for k in pick] == [
+        "가상회사",
+        "가상회사",
+        True,
+    ] * 2  # 임시 공고도 온톨로지 표기로
+    assert [rows["prov-fake0002"][k] for k in pick] == ["newcorp", "New  Corp", False]
+    assert [rows["posting-fake-003"][k] for k in pick] == [None, None, None]  # 회사를 모르는 공고
+
+    async def by(company: str) -> list[str]:
+        return [
+            r["run_id"] for r in (await client.get("/runs", params={"company": company})).json()
+        ]
+
+    same = [ids["prov-fake0001"], ids["posting-fake-001"]]  # 최근 것부터
+    assert await by("가상회사") == same
+    assert await by("㈜가상 회사") == same  # 표기로 줘도 같은 규칙으로 맞춘다
+    assert await by("newcorp") == [ids["prov-fake0002"]]
+    assert await by("다른회사") == []
+
+
+async def test_list_runs_shows_posting_career_level(client: httpx.AsyncClient) -> None:
+    """신입·경력 (postings/career.py) — 사람이 정한 값(confirmed)이 먼저, 없으면 공고 문구(직무명·자격요건) 추정(posting_text),
+    둘 다 없으면 null. 회사로 걸러도 같은 값."""
+    app = client._transport.app  # type: ignore[attr-defined]
+    store = FakeProvisional(
+        {"prov-fake0001": "가상회사", "prov-fake0002": "가상회사"},
+        rows={"prov-fake0001": {"title": "가상 백엔드 (경력)", "lines": []}},
+    )
+    app.state.postings = SimpleNamespace(store=store)
+    ids = {}
+    for pid in ("posting-fake-001", "prov-fake0001", "prov-fake0002", "posting-fake-003"):
+        resp = await client.post(
+            "/runs",
+            data={"posting_id": pid, "career_level": "신입"},
+            files=[("resumes", FAKE_FILE)],
+        )
+        assert resp.status_code == 202, resp.text
+        ids[pid] = resp.json()["run_id"]
+        await wait_status(client, ids[pid], "awaiting_approval")
+    store.levels = {"prov-fake0002": "신입"}  # 나머지는 정한 값을 지운 공고 — 문구 추정을 본다
+    app.state.ontology = FakeOntology(
+        {"posting-fake-001": "가상회사"},
+        ["가상회사"],
+        careers={"posting-fake-001": ["가상회사 / 가상 직무", "신입 지원 가능"]},
+    )
+    rows = {r["posting_id"]: r for r in (await client.get("/runs")).json()}
+    pick = ("career_level", "career_level_source")
+    assert [rows["posting-fake-001"][k] for k in pick] == ["신입", "posting_text"]
+    assert [rows["prov-fake0001"][k] for k in pick] == ["경력", "posting_text"]
+    assert [rows["prov-fake0002"][k] for k in pick] == ["신입", "confirmed"]
+    assert [rows["posting-fake-003"][k] for k in pick] == [None, None]
+    picked = (await client.get("/runs", params={"company": "가상회사"})).json()
+    assert {r["posting_id"]: r["career_level"] for r in picked} == {
+        "posting-fake-001": "신입",
+        "prov-fake0001": "경력",
+        "prov-fake0002": "신입",
+    }
+
+
+async def test_create_run_needs_posting_career_level(client: httpx.AsyncClient) -> None:
+    """명세 전에 신입·경력 [확정: 2026-11-19 사용자 (가)] — 공고에 정한 값이 없으면 career_level 이 필요하고 받은 값은 공고에
+    저장된다 (set_by = 그 실행). 정한 값이 있으면 비우거나 같은 값만. 거절은 지원서를 저장하기 전에."""
+    app = client._transport.app  # type: ignore[attr-defined]
+    store = FakeProvisional({"prov-fake0001": "가상회사"})
+    app.state.postings = SimpleNamespace(store=store)
+    runs_dir = app.state.settings.data_dir
+
+    def files() -> list[tuple[str, tuple[str, bytes, str]]]:
+        return [("resumes", FAKE_FILE)]
+
+    before = sorted(p.name for p in runs_dir.rglob("*")) if runs_dir.exists() else []
+    r = await client.post("/runs", data={"posting_id": "posting-fake-001"}, files=files())
+    assert r.status_code == 422 and r.json()["error"]["code"] == "career_level_required"
+    bad = await client.post(
+        "/runs", data={"posting_id": "posting-fake-001", "career_level": "무관"}, files=files()
+    )
+    assert bad.status_code == 422 and bad.json()["error"]["code"] == "validation_error"
+    after = sorted(p.name for p in runs_dir.rglob("*")) if runs_dir.exists() else []
+    assert after == before  # 거절된 요청은 지원서를 남기지 않는다
+
+    r = await client.post(
+        "/runs", data={"posting_id": "posting-fake-001", "career_level": "신입"}, files=files()
+    )
+    assert r.status_code == 202, r.text
+    run_id = r.json()["run_id"]
+    await wait_status(client, run_id, "awaiting_approval")
+    assert store.levels["posting-fake-001"] == "신입"
+    assert store.set_by["posting-fake-001"] == f"run:{run_id}"
+
+    # 정한 값이 있으면 비워도 되고, 같은 값도 되고, 다른 값은 409
+    for data in ({}, {"career_level": "신입"}):
+        ok = await client.post(
+            "/runs", data={"posting_id": "posting-fake-001", **data}, files=files()
+        )
+        assert ok.status_code == 202, ok.text
+        await wait_status(client, ok.json()["run_id"], "awaiting_approval")
+    clash = await client.post(
+        "/runs", data={"posting_id": "posting-fake-001", "career_level": "경력"}, files=files()
+    )
+    assert clash.status_code == 409 and clash.json()["error"]["code"] == "career_level_conflict"
+    assert store.levels["posting-fake-001"] == "신입"
+
+    # 없는 공고는 신입·경력보다 먼저 404
+    gone = await client.post("/runs", data={"posting_id": "prov-fake9999"}, files=files())
+    assert gone.status_code == 404

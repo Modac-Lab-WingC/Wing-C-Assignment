@@ -11,7 +11,10 @@
   `backfill_readme()` 만 verifying·review 에서 한 번 (이미 있으면 같은 본문만) — 관리 스크립트(eval/starter/backfill_readme.py·
   import_mock_builds.py)만 부른다 (#175: 일회성 이행이 put_readme 상태 규칙의 영구 예외로 남아 있었다).
   응시용 묶음에 README.md 가 있으면 저장한 README 와 해시가 같아야 하고, 승인에는 저장한 README 가 있어야 한다 (승인자가 볼 문장).
-- 묶음: 응시용·채점용은 review 에서, 평가 키트는 approved 에서(승인자 판단이 들어가므로) 등록한다.
+- 묶음: 응시용·채점용은 verifying·review 에서, 평가 키트는 approved 에서(승인자 판단이 들어가므로) 등록한다.
+  builder 는 verifying 에서 묶음을 다 등록한 뒤 review 로 바꾼다 — review 면 묶음이 있다. 묶음을 쓰는 동안(1~2분)에도
+  heartbeat 가 lease 를 늘린다 (2026-11-17 ct-1eaccb671a03-b1: review 로 먼저 바꿔 그사이 heartbeat 가 실패해 묶음 없이 멈췄다).
+  review 에서의 등록은 적재 경로(eval import_mock_builds)용.
   묶음의 tree_sha256·grader_sha256 은 빌드의 현재 outcome 과 같아야 하고, 한 번 등록하면 바꾸지 않는다.
 - 승인은 review 에서만, 응시용·채점용 묶음이 현재 outcome 과 맞고 검토 표시마다 승인자 판단(flag_id)이 있어야 한다.
   승인 자체는 그래프 interrupt 로 받은 결과를 적는 것 (불변식 9).
@@ -25,7 +28,9 @@
 - builder 는 `claim()` 으로 요청된 pending 빌드를 하나씩 가져간다 (Postgres: FOR UPDATE SKIP LOCKED). 가져갈 때 공통 과제가 더는
   approved 가 아니면(새 판이 승인됨) 빌드하지 않고 failed + `superseded`. lease 는 `heartbeat()` 로 늘린다.
 - `recover_expired()`: lease 가 지난 generating·verifying 빌드는 시도가 남았으면 파일·결과를 지우고 pending 으로(인프라 오류
-  1회 자동 재시도), 아니면 failed + `lease_expired`. 생성 실패는 사람이 다시 요청한다.
+  1회 자동 재시도), 아니면 failed + `lease_expired`. 묶음 행이 있으면(묶음 등록 중에 멈춤) 시도가 남아도 failed + `lease_expired` —
+  묶음은 한 번 등록하면 바꾸지 않고 builder 역할은 묶음 행을 지우지 못해서(docker/builder/db-role.sql), 다시 하면 생성·검증을 다 하고
+  묶음 단계에서 '이미 등록'으로 실패했다 (#244). 생성 실패는 사람이 다시 요청한다.
 - eval 적재(`new_build`)로 만든 빌드는 요청 시각이 없어 builder 가 가져가지 않는다.
 """
 
@@ -33,12 +38,13 @@ from __future__ import annotations
 
 import re
 import uuid
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Protocol
 
+from psycopg import errors
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 from psycopg_pool import AsyncConnectionPool
@@ -47,10 +53,12 @@ from task_spec.schemas.build import BuildStatus, HiddenPlan, RepairRecord, TaskC
 from task_spec.schemas.build_record import (
     ACTIVE_STATUSES,
     ERROR_MAX,
+    README_FULL_PATH,
     README_PATH,
     BuildArtifact,
     BuildFailure,
     BuildOutcome,
+    BuildProvenance,
     BuildRecord,
     Delivery,
     DeliveryTarget,
@@ -60,14 +68,17 @@ from task_spec.schemas.build_record import (
     next_stage_log,
 )
 from task_spec.schemas.domain import TaskItem
+from task_spec.schemas.incident import MaterialInterface
 from task_spec.schemas.package import (
     BUILD_ID,
+    NOT_A_TRAP,
     ArtifactFile,
     ArtifactRole,
     ReviewDecision,
     VerifySummary,
     flag_id,
 )
+from task_spec.schemas.trap_frame import FramedMaterial
 from task_spec.spec.store import DDL as COMMON_TASK_DDL
 
 # set_status 로 바꿀 수 있는 다음 상태. 수리(→ generating)는 reopen(), approved 는 approve(), published 는 finish_delivery().
@@ -88,8 +99,11 @@ _README_BACKFILL = (
 _OUTCOME_OPEN = ("generating", "verifying")
 _REOPENABLE = ("verifying", "review")
 _ARTIFACT_OPEN: dict[str, tuple[str, ...]] = {
-    "candidate": ("review",),
-    "grader": ("review",),
+    "candidate": (
+        "verifying",
+        "review",
+    ),  # builder 는 verifying 에서 등록한 뒤 review 로 (위 '묶음' 규칙)
+    "grader": ("verifying", "review"),
     "eval_kit": ("approved",),
 }
 _APPROVAL_NEEDS: tuple[ArtifactRole, ...] = ("candidate", "grader")
@@ -130,13 +144,14 @@ CREATE TABLE IF NOT EXISTS public.starter_file (
     size integer NOT NULL CHECK (size >= 0),
     PRIMARY KEY (build_id, kind, variant, path)
 );
--- kind 에 readme 추가 (지원자 README 저장) — 이미 만든 테이블의 이름 붙은 CHECK 를 바꾼다
+-- kind 에 readme(지원자 README)·readme_full(문제 분석 판 원래 판 README) 추가 — 이미 만든 테이블의 이름 붙은 CHECK 를 바꾼다
 ALTER TABLE public.starter_file DROP CONSTRAINT IF EXISTS starter_file_kind_check;
 ALTER TABLE public.starter_file ADD CONSTRAINT starter_file_kind_check CHECK (kind IN
-    ('starter', 'hidden', 'public_test', 'ref_naive', 'ref_accepted', 'readme'));
+    ('starter', 'hidden', 'public_test', 'ref_naive', 'ref_accepted', 'readme', 'readme_full'));
 ALTER TABLE public.starter_file DROP CONSTRAINT IF EXISTS starter_file_readme_path;
 ALTER TABLE public.starter_file ADD CONSTRAINT starter_file_readme_path CHECK
-    (kind <> 'readme' OR (path = 'README.md' AND variant = ''));
+    ((kind <> 'readme' OR (path = 'README.md' AND variant = ''))
+     AND (kind <> 'readme_full' OR (path = 'README.full.md' AND variant = '')));
 CREATE TABLE IF NOT EXISTS public.build_artifact (
     build_id text NOT NULL REFERENCES public.common_task_build (id) ON DELETE RESTRICT,
     role text NOT NULL CHECK (role IN ('candidate', 'grader', 'eval_kit')),
@@ -182,6 +197,8 @@ ALTER TABLE public.common_task_build
     ADD COLUMN IF NOT EXISTS packages_final_at timestamptz,
     ADD COLUMN IF NOT EXISTS stage_log jsonb NOT NULL DEFAULT '[]',  -- 단계 진행 기록 (StageMark)
     ADD COLUMN IF NOT EXISTS manifest_sha256 text;  -- 검사·수리 칸 판 (#176 — 같은 vN 에서 고칠 수 있는 칸)
+-- 빌드가 쓴 재료 숨은 안내 지문 (#256 재료 옮기기 — incidents/public_v1/hidden/ 은 판 번호가 없다). 안내 없는 재료는 NULL
+ALTER TABLE public.common_task_build ADD COLUMN IF NOT EXISTS guide_sha256 text;
 -- 빌드 출처 (#175) — '생성 요청 빌드' 표지를 requested_at 대신 칸 하나로. 있던 행은 requested_at 으로 채운다 (몇 번 돌려도 같다)
 ALTER TABLE public.common_task_build ADD COLUMN IF NOT EXISTS origin text;
 UPDATE public.common_task_build SET origin = CASE WHEN requested_at IS NULL THEN 'eval' ELSE 'request' END
@@ -197,6 +214,16 @@ CREATE UNIQUE INDEX IF NOT EXISTS common_task_build_active_origin ON public.comm
     WHERE status IN ('pending', 'generating', 'verifying') AND origin = 'request';
 CREATE INDEX IF NOT EXISTS common_task_build_queue_origin ON public.common_task_build (requested_at)
     WHERE status = 'pending' AND origin = 'request';
+-- 생성기 provenance (#233, 불변식 8) — 계약·빌드 단계 LLM 호출마다 단계·시도·provenance (BuildProvenance). 있던 빌드는 빈 목록.
+-- builder 역할 권한은 표 단위(db-role.sql)라 새 칸도 따로 GRANT 하지 않는다
+ALTER TABLE public.common_task_build ADD COLUMN IF NOT EXISTS provenance jsonb NOT NULL DEFAULT '[]'::jsonb;
+-- 목록에서 지운 빌드 (실패한 것만, 2026-11-21 사용자 — 목록에서 지우기). 빌드 행은 그대로 둬 번호(MAX(seq)+1)를 다시 쓰지 않고
+-- 비용·실패 기록은 남긴다. 빌드 표에 칸을 더하면 돌던 builder 가 예전 준비문으로 실패해(2026-11-15) 따로 표를 둔다.
+-- API 만 읽고 쓴다 — builder 역할에는 GRANT 하지 않으므로 공용 조회(get·builds·recent)에 끼우지 않는다
+CREATE TABLE IF NOT EXISTS public.build_deleted (
+    build_id text PRIMARY KEY REFERENCES public.common_task_build (id) ON DELETE CASCADE,
+    deleted_at timestamptz NOT NULL DEFAULT now()
+);
 """
 
 # `_build` 가 읽는 칸 — builder(DDL 을 돌리지 않는 역할)의 기동 확인이 이 칸 전체를 본다 (#175: #128 칸 셋만 봐서, API 가 옛 판이면
@@ -210,6 +237,7 @@ BUILD_COLUMNS = (
     "template_ref",
     "template_sha256",
     "manifest_sha256",
+    "guide_sha256",
     "tree_sha256",
     "grader_sha256",
     "contract",
@@ -235,6 +263,7 @@ BUILD_COLUMNS = (
     "finished_at",
     "packages_final_at",
     "stage_log",
+    "provenance",  # #233 — builder 가 record_stage 로 쓰고 _build 가 읽는다
 )
 
 
@@ -253,7 +282,7 @@ class BuildRuleError(ValueError):
 
 # 큐 실패 사유 (error 칸) — 원문 없이 짧은 코드
 SUPERSEDED = "superseded"  # 대기 중에 공고의 새 판이 승인됨
-LEASE_EXPIRED = "lease_expired"  # builder 가 heartbeat 없이 사라짐 (시도를 다 씀)
+LEASE_EXPIRED = "lease_expired"  # builder 가 heartbeat 없이 사라짐 (시도를 다 썼거나 묶음 등록 중)
 _RUNNING = ("generating", "verifying")  # builder 가 lease 를 쥐고 있는 상태
 _FINISHED = ("review", "failed")  # finished_at 을 적는 상태
 
@@ -381,6 +410,19 @@ def check_approval(
         raise BuildRuleError(
             f"{build.build_id}: 없는 검토 표시에 대한 판단 {len(decided - flags)}건"
         )
+    # '함정 아님' 표시는 '알고 받아들임' 으로만 (#341, 2026-11-27 사용자) — 확인(문제 없음)·고침은 이 표시에 맞지 않는다: 과제가 AI 첫 답과
+    # 구별되지 않는 것은 승인자가 고칠 수 없고 문제가 없는 것도 아니다. 같은 표시에 판단이 여럿이면 모두 — 순서로 갈리지 않게
+    wrong = [
+        f
+        for f in build.outcome.review_flags
+        if f.startswith(NOT_A_TRAP)
+        and any(d.verdict != "accepted_risk" for d in decisions if d.flag_id == flag_id(f))
+    ]
+    if wrong:
+        raise BuildRuleError(
+            f"{build.build_id}: '함정 아님' 표시 {len(wrong)}건은 '알고 받아들임'(accepted_risk)으로만 승인 — "
+            "AI 첫 답과 구별되지 않는 과제"
+        )
 
 
 def check_target(target: DeliveryTarget | None, name: str, role: ArtifactRole) -> None:
@@ -487,12 +529,35 @@ class BuildRepo(Protocol):
 
     async def builds(self, common_id: str) -> list[BuildRecord]: ...
 
-    async def recent(self, limit: int) -> list[BuildRecord]: ...
+    async def recent(self, limit: int | None) -> list[BuildRecord]:
+        """최근 빌드부터. limit=None 이면 전부."""
+        ...
+
+    async def delete_failed(self, build_id: str, at: datetime | None = None) -> bool:
+        """실패한 빌드를 목록에서 지운다 (build_deleted 에 기록, 빌드 행은 그대로). 실패가 아니거나 이미 지웠으면 False. API 만 쓴다."""
+        ...
+
+    async def deleted(self, build_ids: Iterable[str]) -> set[str]:
+        """그중 목록에서 지운 빌드 id. API 만 쓴다 — builder 역할은 build_deleted 를 읽을 권한이 없다."""
+        ...
+
+    async def deliverable(self) -> list[BuildRecord]:
+        """전달할 수 있는 빌드 — approved·published 이고 묶음을 확정한 것 전부, 최근 빌드부터 (받는 쪽 /pull 목록).
+        최근 N개에서 거르지 않는다 (#235: 더 새 빌드가 200개를 넘으면 승인·확정 빌드가 목록에서 빠졌다)."""
+        ...
 
     async def task_labels(self, common_ids: Iterable[str]) -> dict[str, TaskLabel]: ...
 
     async def task(self, common_id: str) -> TaskItem | None:
         """공통 과제 명세 (진행자 보기용 — 숨은 칸이 함께 있으니 그대로 내보내지 않는다)."""
+        ...
+
+    async def framed(self, common_id: str) -> FramedMaterial | None:
+        """그 공통 과제의 틀 적용 재료와 틀 (#318 D1 — common_task.framed). 없으면 None — 빌드 계약 단계는 원 재료를 쓴다."""
+        ...
+
+    async def interface(self, common_id: str) -> MaterialInterface | None:
+        """그 공통 과제의 재료 인터페이스 (결정 6 — common_task.interface). 없으면 None — 공개 재료 파일이나 LLM 이 정한다."""
         ...
 
     async def set_status(self, build_id: str, status: BuildStatus) -> BuildRecord: ...
@@ -514,6 +579,10 @@ class BuildRepo(Protocol):
     ) -> list[StarterFile]: ...
 
     async def readme(self, build_id: str) -> StarterFile | None: ...
+
+    async def full_readme(self, build_id: str) -> StarterFile | None:
+        """문제 분석 판의 원래 판 README(README.full.md) — 예전 판 빌드는 None. 오버레이와 같이 put_files 로 저장된다."""
+        ...
 
     async def approve(
         self, build_id: str, reviewer: str, at: datetime, decisions: list[ReviewDecision]
@@ -572,8 +641,14 @@ class BuildRepo(Protocol):
         ...
 
     async def record_stage(
-        self, build_id: str, stage: str, cost_usd: float = 0.0
-    ) -> BuildRecord: ...
+        self,
+        build_id: str,
+        stage: str,
+        cost_usd: float = 0.0,
+        provenance: Sequence[BuildProvenance] = (),
+    ) -> BuildRecord:
+        """단계 기록 — 비용은 방금 끝난 단계에 더하고, 그 단계의 LLM 호출 provenance 는 빌드 기록 끝에 붙인다 (#233, 한 번에)."""
+        ...
 
     async def fail(
         self,
@@ -582,12 +657,16 @@ class BuildRepo(Protocol):
         at: datetime | None = None,
         detail: BuildFailure | None = None,
     ) -> BuildRecord:
-        """failed 로 — detail 이 있으면 끝까지 가지 못한 데까지의 계약·숨은 계획·표시·수리 기록도 남긴다."""
+        """failed 로 — detail 이 있으면 끝까지 가지 못한 데까지의 계약·숨은 계획·표시·수리 기록도 남긴다 (failure).
+        failure 는 결과(outcome) 저장 전 실패만 — 결과를 저장한 뒤의 실패는 결과를 그대로 두고 detail 은 쓰지 않는다 (Postgres 에서
+        같은 칸이고, 그때 실행기가 넘기는 detail 은 결과와 같은 것). #250: PG 는 결과 칸을 detail 로 덮고 메모리는 둘 다 남겼다."""
         ...
 
     async def recover_expired(
         self, at: datetime | None = None, max_attempts: int = 2
-    ) -> list[BuildRecord]: ...
+    ) -> list[BuildRecord]:
+        """lease 가 지난 진행 중 빌드 — 시도가 남았고 묶음 행이 없으면 pending, 아니면 failed + lease_expired (#244)."""
+        ...
 
     # ── 묶음 확정 (#130 ③ A) ──
     async def pending_finalize(self, limit: int = 20) -> list[BuildRecord]:
@@ -616,12 +695,17 @@ class InMemoryBuildStore:
     def __init__(self) -> None:
         self.labels: dict[str, TaskLabel] = {}  # 공통 과제 행 대신 (테스트가 채움)
         self.tasks: dict[str, TaskItem] = {}  # 공통 과제 명세 (테스트가 채움)
+        self.framed_materials: dict[str, FramedMaterial] = {}  # 함정 틀 (테스트가 채움, #318)
+        self.material_interfaces: dict[
+            str, MaterialInterface
+        ] = {}  # 재료 인터페이스 (테스트가 채움, 결정 6)
         self.commons: dict[str, CommonRef] = {}  # 공통 과제 상태·유형 (테스트가 채움)
         self._builds: dict[str, BuildRecord] = {}
         self._files: dict[tuple[str, str, str, str], StarterFile] = {}
         self._artifacts: dict[tuple[str, str], BuildArtifact] = {}
         self._targets: dict[str, DeliveryTarget] = {}
         self._deliveries: dict[str, Delivery] = {}
+        self._deleted: dict[str, datetime] = {}
 
     def _put(self, build: BuildRecord, **update: Any) -> BuildRecord:
         new = BuildRecord.model_validate({**build.model_dump(), **update})
@@ -651,15 +735,39 @@ class InMemoryBuildStore:
             (b for b in self._builds.values() if b.common_id == common_id), key=lambda b: b.seq
         )
 
-    async def recent(self, limit: int) -> list[BuildRecord]:
+    async def recent(self, limit: int | None) -> list[BuildRecord]:
         rows = sorted(self._builds.values(), key=lambda b: (b.created_at, b.build_id), reverse=True)
         return rows[:limit]
+
+    async def delete_failed(self, build_id: str, at: datetime | None = None) -> bool:
+        build = self._builds.get(build_id)
+        if build is None or build.status != "failed" or build_id in self._deleted:
+            return False
+        self._deleted[build_id] = at or datetime.now(UTC)
+        return True
+
+    async def deleted(self, build_ids: Iterable[str]) -> set[str]:
+        return {b for b in build_ids if b in self._deleted}
+
+    async def deliverable(self) -> list[BuildRecord]:
+        rows = [
+            b
+            for b in self._builds.values()
+            if b.status in _DELIVERABLE and b.packages_final_at is not None
+        ]
+        return sorted(rows, key=lambda b: (b.created_at, b.build_id), reverse=True)
 
     async def task_labels(self, common_ids: Iterable[str]) -> dict[str, TaskLabel]:
         return {c: self.labels[c] for c in common_ids if c in self.labels}
 
     async def task(self, common_id: str) -> TaskItem | None:
         return self.tasks.get(common_id)
+
+    async def framed(self, common_id: str) -> FramedMaterial | None:
+        return self.framed_materials.get(common_id)
+
+    async def interface(self, common_id: str) -> MaterialInterface | None:
+        return self.material_interfaces.get(common_id)
 
     async def set_status(self, build_id: str, status: BuildStatus) -> BuildRecord:
         build = _require(self._builds.get(build_id), build_id)
@@ -714,6 +822,9 @@ class InMemoryBuildStore:
 
     async def readme(self, build_id: str) -> StarterFile | None:
         return self._files.get((build_id, "readme", "", README_PATH))
+
+    async def full_readme(self, build_id: str) -> StarterFile | None:
+        return self._files.get((build_id, "readme_full", "", README_FULL_PATH))
 
     async def approve(
         self, build_id: str, reviewer: str, at: datetime, decisions: list[ReviewDecision]
@@ -889,12 +1000,24 @@ class InMemoryBuildStore:
         self._put(b, lease_until=(at or datetime.now(UTC)) + timedelta(seconds=lease_s))
         return True
 
-    async def record_stage(self, build_id: str, stage: str, cost_usd: float = 0.0) -> BuildRecord:
+    async def record_stage(
+        self,
+        build_id: str,
+        stage: str,
+        cost_usd: float = 0.0,
+        provenance: Sequence[BuildProvenance] = (),
+    ) -> BuildRecord:
         build = _require(self._builds.get(build_id), build_id)
         _require_status(build, _RUNNING, "단계 기록")
         cost = max(cost_usd, 0.0)
         log = next_stage_log(build.stage_log, stage, cost, datetime.now(UTC), build.attempt)
-        return self._put(build, stage=stage, cost_usd=build.cost_usd + cost, stage_log=log)
+        return self._put(
+            build,
+            stage=stage,
+            cost_usd=build.cost_usd + cost,
+            stage_log=log,
+            provenance=[*build.provenance, *provenance],
+        )
 
     async def fail(
         self,
@@ -905,13 +1028,16 @@ class InMemoryBuildStore:
     ) -> BuildRecord:
         build = _require(self._builds.get(build_id), build_id)
         check_transition(build, "failed")
+        failure = detail if detail is not None else build.failure
+        if build.outcome is not None:  # 결과 저장 뒤 실패 — 결과는 그대로, failure 는 비운다 (#250)
+            failure = None
         return self._put(
             build,
             status="failed",
             error=_reason(reason),
             finished_at=at or datetime.now(UTC),
             lease_until=None,
-            failure=detail if detail is not None else build.failure,
+            failure=failure,
         )
 
     async def recover_expired(
@@ -922,7 +1048,9 @@ class InMemoryBuildStore:
         for b in list(self._builds.values()):
             if b.status not in _RUNNING or b.lease_until is None or b.lease_until >= now:
                 continue
-            if b.attempt < max_attempts:  # 처음부터 다시 — 반쯤 쓴 파일·결과를 지운다
+            packaged = any(k[0] == b.build_id for k in self._artifacts)  # 묶음 등록 중에 멈춤
+            # 처음부터 다시 — 반쯤 쓴 파일·결과를 지운다. 묶음 행이 있으면 다시 하지 않는다 (모듈 설명 recover_expired, #244)
+            if b.attempt < max_attempts and not packaged:
                 for key in [k for k in self._files if k[0] == b.build_id]:
                     del self._files[key]
                 out.append(
@@ -1027,6 +1155,7 @@ class PgBuildStore:
                 template_ref=r["template_ref"],
                 template_sha256=r["template_sha256"],
                 manifest_sha256=r["manifest_sha256"],
+                guide_sha256=r["guide_sha256"],
                 tree_sha256=r["tree_sha256"],
                 grader_sha256=r["grader_sha256"],
                 contract=TaskContract.model_validate(r["contract"]),
@@ -1077,6 +1206,7 @@ class PgBuildStore:
             finished_at=r["finished_at"],
             packages_final_at=r["packages_final_at"],
             stage_log=[StageMark.model_validate(x) for x in r["stage_log"]],
+            provenance=[BuildProvenance.model_validate(x) for x in r["provenance"]],
         )
 
     @staticmethod
@@ -1160,11 +1290,41 @@ class PgBuildStore:
             rows = await cur.fetchall()
         return [self._build(r) for r in rows]
 
-    async def recent(self, limit: int) -> list[BuildRecord]:
+    async def recent(self, limit: int | None) -> list[BuildRecord]:
         async with self._pool.connection() as conn, conn.cursor(row_factory=dict_row) as cur:
-            await cur.execute(
+            await cur.execute(  # LIMIT NULL = 전부
                 "SELECT * FROM public.common_task_build ORDER BY created_at DESC, id DESC LIMIT %s",
                 (limit,),
+            )
+            rows = await cur.fetchall()
+        return [self._build(r) for r in rows]
+
+    async def delete_failed(self, build_id: str, at: datetime | None = None) -> bool:
+        async with self._pool.connection() as conn:
+            cur = await conn.execute(
+                "INSERT INTO public.build_deleted (build_id, deleted_at) "
+                "SELECT id, %s FROM public.common_task_build WHERE id = %s AND status = 'failed' "
+                "ON CONFLICT (build_id) DO NOTHING",
+                (at or datetime.now(UTC), build_id),
+            )
+            return cur.rowcount == 1
+
+    async def deleted(self, build_ids: Iterable[str]) -> set[str]:
+        ids = list(build_ids)
+        if not ids:
+            return set()
+        async with self._pool.connection() as conn:
+            cur = await conn.execute(
+                "SELECT build_id FROM public.build_deleted WHERE build_id = ANY(%s)", (ids,)
+            )
+            return {r[0] for r in await cur.fetchall()}
+
+    async def deliverable(self) -> list[BuildRecord]:
+        async with self._pool.connection() as conn, conn.cursor(row_factory=dict_row) as cur:
+            await cur.execute(
+                "SELECT * FROM public.common_task_build WHERE status = ANY(%s) "
+                "AND packages_final_at IS NOT NULL ORDER BY created_at DESC, id DESC",
+                (list(_DELIVERABLE),),
             )
             rows = await cur.fetchall()
         return [self._build(r) for r in rows]
@@ -1190,6 +1350,34 @@ class PgBuildStore:
             await cur.execute("SELECT task FROM public.common_task WHERE id = %s", (common_id,))
             row = await cur.fetchone()
         return None if row is None else TaskItem.model_validate(row["task"])
+
+    async def framed(self, common_id: str) -> FramedMaterial | None:
+        """칸이 아직 없으면(task-api 가 DDL 을 돌리기 전 builder 만 먼저 올린 배포) None — 원 재료로 빌드한다."""
+        try:
+            async with self._pool.connection() as conn, conn.cursor(row_factory=dict_row) as cur:
+                await cur.execute(
+                    "SELECT framed FROM public.common_task WHERE id = %s", (common_id,)
+                )
+                row = await cur.fetchone()
+        except errors.UndefinedColumn:
+            return None
+        if row is None or row["framed"] is None:
+            return None
+        return FramedMaterial.model_validate(row["framed"])
+
+    async def interface(self, common_id: str) -> MaterialInterface | None:
+        """칸이 아직 없으면(task-api 가 DDL 을 돌리기 전 builder 만 먼저 올린 배포) None — framed 와 같다."""
+        try:
+            async with self._pool.connection() as conn, conn.cursor(row_factory=dict_row) as cur:
+                await cur.execute(
+                    "SELECT interface FROM public.common_task WHERE id = %s", (common_id,)
+                )
+                row = await cur.fetchone()
+        except errors.UndefinedColumn:
+            return None
+        if row is None or row["interface"] is None:
+            return None
+        return MaterialInterface.model_validate(row["interface"])
 
     async def set_status(self, build_id: str, status: BuildStatus) -> BuildRecord:
         async with (
@@ -1234,12 +1422,13 @@ class PgBuildStore:
             o = outcome.model_dump(mode="json")
             await cur.execute(
                 "UPDATE public.common_task_build SET template_ref = %s, template_sha256 = %s, "
-                "manifest_sha256 = %s, tree_sha256 = %s, grader_sha256 = %s, contract = %s, hidden_plan = %s, "
-                "verification = %s, review_flags = %s, repairs = %s WHERE id = %s RETURNING *",
+                "manifest_sha256 = %s, guide_sha256 = %s, tree_sha256 = %s, grader_sha256 = %s, contract = %s, "
+                "hidden_plan = %s, verification = %s, review_flags = %s, repairs = %s WHERE id = %s RETURNING *",
                 (
                     o["template_ref"],
                     o["template_sha256"],
                     o["manifest_sha256"],
+                    o["guide_sha256"],
                     o["tree_sha256"],
                     o["grader_sha256"],
                     Jsonb(o["contract"]),
@@ -1306,6 +1495,15 @@ class PgBuildStore:
     async def readme(self, build_id: str) -> StarterFile | None:
         async with self._pool.connection() as conn, conn.cursor(row_factory=dict_row) as cur:
             return await self._readme_of(cur, build_id)
+
+    async def full_readme(self, build_id: str) -> StarterFile | None:
+        async with self._pool.connection() as conn, conn.cursor(row_factory=dict_row) as cur:
+            await cur.execute(
+                "SELECT * FROM public.starter_file WHERE build_id = %s AND kind = 'readme_full'",
+                (build_id,),
+            )
+            r = await cur.fetchone()
+        return None if r is None else StarterFile.model_validate(r)
 
     async def files(
         self, build_id: str, kinds: Iterable[StoredFileKind] | None = None
@@ -1592,7 +1790,13 @@ class PgBuildStore:
             )
             return await cur.fetchone() is not None
 
-    async def record_stage(self, build_id: str, stage: str, cost_usd: float = 0.0) -> BuildRecord:
+    async def record_stage(
+        self,
+        build_id: str,
+        stage: str,
+        cost_usd: float = 0.0,
+        provenance: Sequence[BuildProvenance] = (),
+    ) -> BuildRecord:
         async with (
             self._pool.connection() as conn,
             conn.transaction(),
@@ -1604,8 +1808,15 @@ class PgBuildStore:
             log = next_stage_log(build.stage_log, stage, cost, datetime.now(UTC), build.attempt)
             await cur.execute(
                 "UPDATE public.common_task_build SET stage = %s, cost_usd = cost_usd + %s, "
-                "stage_log = %s WHERE id = %s RETURNING *",
-                (stage, cost, Jsonb([m.model_dump(mode="json") for m in log]), build_id),
+                "stage_log = %s, provenance = provenance || %s WHERE id = %s RETURNING *",
+                (
+                    stage,
+                    cost,
+                    Jsonb([m.model_dump(mode="json") for m in log]),
+                    # common_task.provenance 와 같은 모양 — 토큰 칸은 prompt-registry 형식 'in' (by_alias)
+                    Jsonb([p.model_dump(mode="json", by_alias=True) for p in provenance]),
+                    build_id,
+                ),
             )
             r = await cur.fetchone()
         return self._build(r)  # type: ignore[arg-type]
@@ -1622,8 +1833,11 @@ class PgBuildStore:
             conn.transaction(),
             conn.cursor(row_factory=dict_row) as cur,
         ):
-            check_transition(await self._locked(cur, build_id), "failed")
-            if detail is None:
+            build = await self._locked(cur, build_id)
+            check_transition(build, "failed")
+            # 결과를 저장한 뒤의 실패는 결과 칸을 그대로 둔다 — detail 로 덮으면 failure 가 비고, 계약 없는 detail 이면 contract 가
+            # NULL 이 돼 이 행을 읽지 못했다 (BuildRepo.fail, #250)
+            if detail is None or build.outcome is not None:
                 await cur.execute(
                     "UPDATE public.common_task_build SET status = 'failed', error = %s, "
                     "finished_at = COALESCE(%s, now()), lease_until = NULL WHERE id = %s RETURNING *",
@@ -1665,14 +1879,21 @@ class PgBuildStore:
             expired = await cur.fetchall()
             out: list[BuildRecord] = []
             for r in expired:
-                if r["attempt"] < max_attempts:  # 처음부터 다시 — 반쯤 쓴 파일·결과를 지운다
+                # 묶음 등록 중에 멈춤 — 빌드 행을 잠갔으므로 그사이 묶음 행이 더 생기지 않는다 (put_artifact 도 빌드 행부터 잠근다)
+                await cur.execute(
+                    "SELECT 1 FROM public.build_artifact WHERE build_id = %s LIMIT 1", (r["id"],)
+                )
+                packaged = await cur.fetchone() is not None
+                # 처음부터 다시 — 반쯤 쓴 파일·결과를 지운다. 묶음 행이 있으면 다시 하지 않는다 (모듈 설명 recover_expired, #244)
+                if r["attempt"] < max_attempts and not packaged:
                     await cur.execute(
                         "DELETE FROM public.starter_file WHERE build_id = %s", (r["id"],)
                     )
                     await cur.execute(
                         "UPDATE public.common_task_build SET status = 'pending', worker = NULL, "
                         "lease_until = NULL, stage = NULL, error = %s, template_ref = NULL, "
-                        "template_sha256 = NULL, manifest_sha256 = NULL, tree_sha256 = NULL, grader_sha256 = NULL, "
+                        "template_sha256 = NULL, manifest_sha256 = NULL, guide_sha256 = NULL, tree_sha256 = NULL, "
+                        "grader_sha256 = NULL, "
                         "contract = NULL, hidden_plan = NULL, verification = '{}'::jsonb, "
                         "review_flags = '[]'::jsonb, repairs = '[]'::jsonb WHERE id = %s RETURNING *",
                         (LEASE_EXPIRED, r["id"]),

@@ -52,6 +52,11 @@ def _ts(value: str) -> str:
     return json.dumps(value, ensure_ascii=False)
 
 
+def about(summary: str) -> str:
+    """주석 끝의 ' — 요약' — 요약이 비면(얇은 판 — render.candidate_contract) 붙이지 않는다."""
+    return f" — {summary}" if summary else ""
+
+
 def render_ts_contract(
     contract: TaskContract,
     manifest: TemplateManifest,
@@ -349,7 +354,7 @@ def render_app_types(contract: TaskContract, manifest: TemplateManifest) -> Gene
         err_types = list(dict.fromkeys(_body_type(r, names, by_name) for r in errs))
         lines += [
             "",
-            f"/** {e.endpoint_id} {e.method} {e.path} 성공 응답 본문 ({ok.status if ok else '-'}) — {e.summary} */",
+            f"/** {e.endpoint_id} {e.method} {e.path} 성공 응답 본문 ({ok.status if ok else '-'}){about(e.summary)} */",
             f"export type {base}Ok = {_body_type(ok, names, by_name) if ok else 'unknown'};",
             f"/** {e.endpoint_id} 오류 응답 본문 ({', '.join(str(r.status) for r in errs) or '-'}) */",
             f"export type {base}Error = {' | '.join(err_types) or 'unknown'};",
@@ -492,6 +497,7 @@ HARNESS_EXPORTS: dict[str, str] = {
     "openRoute": "(",
     "reason": "(",
     "tag": "(",
+    "headMeta": "(",  # React v15 — 문서 머리의 meta 값
 }
 # @testing-library/react(템플릿이 고정한 16.3)와 그것이 다시 내보내는 @testing-library/dom(10.4)의 값 내보내기 → 쓰는 꼴('.' 속성, '(' 호출).
 # 빠진 import 를 코드가 채운다 (ensure_test_imports). #177: screen·waitFor·within 셋만 채워 하네스가 쓰는 act·cleanup·render·fireEvent 는

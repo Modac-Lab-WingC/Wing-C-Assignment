@@ -15,7 +15,9 @@ import json
 import re
 import subprocess
 from collections import Counter
+from collections.abc import Mapping, Sequence
 from pathlib import Path
+from typing import Any
 
 from task_spec.builder.runner import (
     BuildResult,
@@ -29,10 +31,14 @@ from task_spec.nodes.starter.build import HIDDEN, PUBLIC, build_and_repair
 from task_spec.nodes.starter.generate import BuildInputs
 from task_spec.nodes.starter.plan_contract import PlanResult, plan_contract
 from task_spec.prompting import PromptRegistry
-from task_spec.schemas.build_record import BuildFailure
+from task_spec.schemas import PublicIncident, TaskItem
+from task_spec.schemas.build_record import BuildFailure, BuildTrace
 from task_spec.schemas.package import PackageHeader
-from task_spec.spec.incidents import feature_incident, incident_by_id, load_incidents
+from task_spec.spec.company_incidents import CompanyIncidentReader, is_company_incident
+from task_spec.spec.incidents import incident_by_id, load_incidents, load_interfaces, match_terms
 from task_spec.starter.artifacts import summaries
+from task_spec.starter.contract import SpecView
+from task_spec.starter.hand_refs import load_references
 from task_spec.starter.images import (
     TaskImages,
     TaskMaterial,
@@ -43,13 +49,28 @@ from task_spec.starter.images import (
 )
 from task_spec.starter.layers import Podman
 from task_spec.starter.loader import ImageRef, PackageInputs, register_packages
-from task_spec.starter.render import render_readme
-from task_spec.starter.repair import STARTER
+from task_spec.starter.material_fit import no_interface_flags
+from task_spec.starter.material_guide import guide_problems, load_guides
+from task_spec.starter.render import render_readme, thin_readme
+from task_spec.starter.repair import CONTRACT_SUSPECT, MATERIAL_VERDICT, REBUILD_HINT, STARTER
+from task_spec.starter.static_check import Overlay, readme_flags
 from task_spec.starter.store import BuildRepo
 from task_spec.starter.templates import select_template
 from task_spec.starter.verify import verifier_for
+from task_spec.starter.verify.workspace import write_overlay
 
 PENDING_NOTE = "승인 전 묶음 — 시작 코드 승인(#130) 뒤에만 전달한다"
+# 수리 루프가 실패한 빌드의 마지막 생성물 (작업 폴더 안, 실패 작업 폴더는 남는다 — runner.keep_failed_work).
+# 2026-11-18 ct-10eb910705dd-b2: 검증 폴더는 실행마다 지워져 로그만 남아, 허용 구현이 왜 숨은 케이스에 떨어졌는지 코드로 확인하지 못했다
+FAILED_OVERLAYS = "overlays"
+
+
+def keep_overlays(overlays: Mapping[str, Overlay], root: Path) -> list[str]:
+    """오버레이를 `root/<키>/<경로>` 로 쓴다 (알파 실행 폴더의 overlays/ 와 같은 모양 — 경로는 GeneratedFile 이 `..`·절대 경로를 막는다).
+    쓴 키 목록."""
+    for key, o in overlays.items():
+        write_overlay(o, root / key)
+    return list(overlays)
 
 
 def _cost(provenance: list[object]) -> float:
@@ -97,6 +118,35 @@ def contract_failure(res: PlanResult) -> str:
     return " · ".join(parts) or "사유 없음"
 
 
+def build_trace(
+    out: Any, contract_adjustments: Sequence[str] = (), failure_kind: str | None = None
+) -> BuildTrace:
+    """빌드 기록 칸 (설계 검사 #332 T-F16) — 알파 보고서에만 있던 코드 맞춤·정적 재생성·보정·관문 결과. 원문 없음 (값·판정 한 줄).
+    out 은 build_and_repair 의 결과 — 칸이 없는 대역(테스트)도 받는다."""
+    calibration: list[str] = []
+    # 창 없음 뒤 숨은 케이스를 다시 만들기 전의 보정(T-F1)도 차례로
+    tries = [*getattr(out, "calibration_tries", []), getattr(out, "calibration", None)]
+    for cal in (c for c in tries if c is not None):
+        row = cal.row()
+        trials = row["trials"]
+        calibration.append(
+            f"{row['status']} 사유 {row['reason'] or '-'} · 값 {row['values'] or '-'} · 창 {row['window'] or '-'} · "
+            f"시험 {len(trials)}회 (흔한 구현 떨어짐 {sum(1 for t in trials if t['caught'])}회)"
+        )
+    return BuildTrace(
+        failure_kind=failure_kind,  # type: ignore[arg-type]
+        contract_adjustments=list(contract_adjustments),
+        build_adjustments=list(getattr(out, "adjustments", [])),
+        static_retries=list(getattr(out, "static_retries", [])),
+        calibration=calibration,
+        gates=[
+            *(v.line() for v in getattr(out, "variants", [])),
+            *(t.line() for t in getattr(out, "traps", [])),
+            *getattr(out, "hand", []),
+        ],
+    )
+
+
 class RealSteps:
     def __init__(
         self,
@@ -105,11 +155,41 @@ class RealSteps:
         incidents_dir: Path,
         images_root: Path,
         designs: int | None = None,  # None = 허용 설계 전부 (#171)
+        company_incidents: CompanyIncidentReader | None = None,  # 회사 결정적 사건 (co:…) — 읽기만
     ) -> None:
         self.llm, self.prompts = llm, prompts
         self.incidents = load_incidents(incidents_dir)
+        # 재료가 정한 공개 인터페이스 (#256) — 공개 사례 파일만. 회사 사례(co:…)는 없어 계약 인터페이스를 LLM 이 정한다
+        self.interfaces = load_interfaces(incidents_dir)
+        # 재료 손 구현 묶음 (#256 3단계) — 손 구현 관문(⑫). 인터페이스가 있는 재료만 (손 구현은 인터페이스대로 실행된다)
+        self.references = load_references(incidents_dir)
+        # 재료 숨은 안내 (#256 재료 옮기기) — 재료의 사유 정의·숨은 테스트 규칙·공개 테스트 입력 범위. 공개 사례 파일만
+        self.guides = load_guides(incidents_dir)
         self.images_root = images_root
         self.designs = designs
+        self.company_incidents = company_incidents
+
+    async def incident_for(self, task: TaskItem) -> PublicIncident | None:
+        """명세가 적은 재료(source_incident)를 찾는다 — 공개 사례는 파일, 회사 사례(co:…)는 DB (내용은 등록 뒤 바뀌지 않는다).
+        재료 id 가 있는데 찾지 못하면 실패한다 — 예전에는 그 직군의 다른 사례로 말없이 바꿔 만들어, 승인된 명세와 다른 재료로
+        빌드했다. 재료 id 가 없는 명세는 None — contract 가 직군(템플릿) 단계에서 먼저 멈춘다."""
+        sid = task.source_incident
+        inc = incident_by_id(self.incidents, sid)
+        if inc is None and is_company_incident(sid) and self.company_incidents is not None:
+            assert sid is not None
+            try:
+                rec = await self.company_incidents.get(sid)
+            except Exception as exc:  # 권한 없음 등 — 사유를 남기고 멈춘다
+                raise StepFailed(
+                    f"contract: 회사 사례 {sid} 를 읽지 못함 ({type(exc).__name__}) — builder DB 역할의 "
+                    "company_incident 읽기 권한 확인 (docker/builder/db-role.sql)"
+                ) from exc
+            inc = rec.incident if rec is not None else None
+        if inc is None and sid:
+            raise StepFailed(
+                f"contract: 명세의 재료 {sid} 를 찾을 수 없음 — 다른 재료로 바꿔 만들지 않는다"
+            )
+        return inc
 
     # ① 계약
     async def contract(self, job: Job) -> ContractResult:
@@ -118,11 +198,27 @@ class RealSteps:
         template = select_template(sub) if sub else None
         if template is None:
             raise StepFailed(f"contract: 템플릿이 없는 직군 ({sub or '재료 없음'})")
-        inc = incident_by_id(self.incidents, task.source_incident) or feature_incident(
-            self.incidents, sub, job.label.posting_id
-        )
+        inc = await self.incident_for(task)
         if inc is None or inc.feature is None:
             raise StepFailed(f"contract: 기능형 재료가 없는 직군 ({sub})")
+        framed = job.framed
+        if framed is not None:
+            # 함정 틀 (#318 D1) — 이 공고의 틀 적용 재료로 (숨은 요구·사유·필요 요소·금지 낱말). 공용 재료는 그대로 두었다
+            inc = inc.model_copy(update={"feature": framed.seed})
+        # 재료 인터페이스 — 공개 재료는 레포 파일, 인터뷰가 만든 회사 재료는 그 공고의 공통 과제 행 (결정 6). 다른 재료의 것이면 쓰지 않는다
+        stored = (
+            job.interface
+            if job.interface is not None and job.interface.incident_id == inc.incident_id
+            else None
+        )
+        interface = stored or self.interfaces.get(inc.incident_id)
+        guide = self.guides.get(inc.incident_id)
+        if guide is not None and (bad := guide_problems(guide, inc)):
+            # 재료 데이터 결함 — 다른 재료의 빌드는 그대로 돈다. 안내 없이 만들면 틀린 안내로 조용히 빌드된다
+            raise StepFailed(
+                f"contract: 재료 숨은 안내가 템플릿과 맞지 않음 — {'; '.join(bad)}"[:280]
+            )
+        forbidden = tuple(framed.frame.forbidden_storage) if framed is not None else ()
         res = await plan_contract(
             task,
             template,
@@ -130,24 +226,43 @@ class RealSteps:
             prompts=self.prompts,
             ontology_version=job.build.ontology_version,
             seed=inc.feature,
+            interface=interface,
+            guide=guide,
+            forbidden_storage=forbidden,
+            check_terms=tuple(match_terms(inc.hidden_terms)),
+            avoid_terms=tuple(
+                inc.avoid_terms
+            ),  # 계약 글(시드·fixture·공개 테스트 값)의 고유어 — 설계 검사 #332 T-F6
         )
         if not res.ok or res.contract is None or res.hidden_plan is None:
+            why = contract_failure(res)
+            if interface is None and (missing := no_interface_flags(template.manifest)):
+                # 재료 인터페이스 없음 — 계약이 명령·입출력 파일을 지어냈다 (#352 S-F14). 예전에는 계약을 통과한 빌드에만 보였다
+                why = f"{why} · {missing[0]}"
             raise StepFailed(
-                f"contract: 계약 생성 실패 — {contract_failure(res)}",
+                f"contract: 계약 생성 실패 — {why}",
                 cost_usd=_cost(list(res.provenance)),
+                provenance=res.provenance,
             )
         return ContractResult(
             template=template,
             contract=res.contract,
             plan=res.hidden_plan,
             cost_usd=_cost(list(res.provenance)),
-            seed=inc.feature,
+            seed=res.seed if res.seed is not None else inc.feature,  # 재료 거름을 거친 재료
+            interface=interface,
+            guide=guide,
             avoid_terms=tuple(inc.avoid_terms),
+            forbidden_storage=forbidden,
+            check_terms=tuple(match_terms(inc.hidden_terms)),
+            adjustments=tuple(res.adjustments),
             review_flags=tuple(res.flags),
+            provenance=tuple(res.provenance),
         )
 
     # ② 빌드
     async def build(self, job: Job, c: ContractResult) -> BuildResult:
+        refs = self.references.get(c.interface.incident_id) if c.interface is not None else None
         b = BuildInputs(
             task=job.task,
             contract=c.contract,
@@ -155,6 +270,10 @@ class RealSteps:
             template=c.template,
             seed=c.seed,
             avoid_terms=c.avoid_terms,
+            references=refs.checked_against(c.interface) if refs is not None else None,
+            guide=c.guide,
+            forbidden_storage=c.forbidden_storage,
+            check_terms=c.check_terms,
         )
         g = verifier_for(c.template, job.work / "verify")
         out = await build_and_repair(
@@ -167,31 +286,71 @@ class RealSteps:
             compiler=g,  # 채점 코드를 먼저 컴파일 — 오류는 쓴 생성기에 (build.compile_and_fix)
         )
         if out.status != "review" or STARTER not in out.overlays or HIDDEN not in out.overlays:
+            await asyncio.to_thread(keep_overlays, out.overlays, job.work / FAILED_OVERLAYS)
             last = out.repairs[-1] if out.repairs else None
             # 수리 사유(reason)에는 숨은 테스트 단언 문구가 올 수 있다 — 관문·대상·결과만
             why = (
                 f"{last.gate} {last.target} {last.result}" if last is not None else "수리 기록 없음"
             )
+            # 실패 종류를 사유 머리에 (설계 검사 #332 B-F1) — 재료 판정은 같은 명세로 다시 요청해도 되풀이되기 쉬워 담당자가 알아야 한다.
+            # 판정 문장은 실패 빌드 기록(DB)에만, 사유에는 종류·회차·관문만
+            verdicts = [f for f in out.review_flags if f.startswith(MATERIAL_VERDICT)]
+            head = "재료 판정으로 멈춤" if verdicts else "수리 루프 실패"
+            # 창 없음뿐이면 다시 빌드해 볼 만하다 — 창은 회차마다 다르다 (#341, 판정 문장 끝의 REBUILD_HINT). 계약 결함 의심이 함께면
+            # 다시 빌드해도 같은 계약이라 덧붙이지 않는다 (예산 소진은 다시 빌드하면 새 예산이라 막지 않는다)
+            retry = (
+                " · 다시 빌드해 볼 수 있음"
+                if verdicts
+                and all(REBUILD_HINT in f for f in verdicts)
+                and not any(f.startswith(CONTRACT_SUSPECT) for f in out.review_flags)
+                else ""
+            )
+            message = f"build: {head} (회차 {out.rounds}){retry} — {why}"
+            if not out.reports:
+                # 검증 전에 멈춤 (#337 6절) — 판단은 수리 기록이 아니라 검증 보고서 유무로. 채점 코드 컴파일을 고친 뒤 생성이 실패하면
+                # 마지막 컴파일 수리가 사유처럼 보였다. 멈춘 단계 이름만 (사유 문장은 검토 표시·실패 빌드 기록에)
+                steps_ = ", ".join(dict.fromkeys(out.failed_steps)) or "단계 기록 없음"
+                message = f"build: 검증 전 생성 실패 ({steps_}) — 검토 표시 참고"
             raise StepFailed(
-                f"build: 수리 루프 실패 (회차 {out.rounds}) — {why}",
+                message,
                 cost_usd=out.cost_usd,
+                provenance=out.provenance,
                 # 사유 문장(숨은 테스트 문구가 올 수 있음)은 저장소 사유가 아니라 실패 빌드 기록(DB)에만
                 detail=BuildFailure(
                     hidden_plan=out.hidden_plan or c.plan,
                     review_flags=list(out.review_flags),
                     repairs=list(out.repairs),
+                    trace=build_trace(out, c.adjustments, "material" if verdicts else "generation"),
                 ),
             )
-        readme = render_readme(
-            job.task, c.contract, c.template, starter=out.overlays[STARTER].files
+        starter = out.overlays[STARTER].files
+        readme = render_readme(job.task, c.contract, c.template, starter=starter)
+        # 응시용 README 누설 검사 → 승인 화면 README 경고 칸 (#232: 렌더만 하고 검사하지 않았다)
+        spec = SpecView.from_task(job.task)
+        flags = readme_flags(
+            readme,
+            spec=spec,
+            seed=c.seed,
+            avoid_terms=c.avoid_terms,
+            forbidden_storage=c.forbidden_storage,
+            check_terms=c.check_terms,
+        )
+        # 문제 분석 판 — 원래 판도 같은 명세에서 (손으로 고치지 않는다, analysis-stage.md §6)
+        full = (
+            render_readme(job.task, c.contract, c.template, starter=starter, full=True)
+            if thin_readme(job.task)
+            else None
         )
         return BuildResult(
             overlays=dict(out.overlays),
             plan=out.hidden_plan or c.plan,
             readme=readme.content,
-            review_flags=list(out.review_flags),
+            review_flags=[*out.review_flags, *flags],
             repairs=list(out.repairs),
             cost_usd=out.cost_usd,
+            readme_full=full.content if full is not None else None,
+            provenance=tuple(out.provenance),
+            trace=build_trace(out, c.adjustments),
         )
 
     # ③ 이미지

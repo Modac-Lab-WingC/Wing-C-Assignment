@@ -24,11 +24,23 @@ from task_spec.spec.feature import (
     seed_block,
 )
 from task_spec.spec.incidents import feature_ref, incident_ref, load_incidents
+from task_spec.spec.material_rules import (
+    cjk_fields,
+    incident_problems,
+    kind_leaks,
+    material_problems,
+    truncated_english_terms,
+    visible_leaks,
+)
 from tests.spec.test_draft import _ctx
-from tests.spec.test_feature import _client, _fdraft, _skeleton
+from tests.spec.test_feature import NoAnalysis, _client, _fdraft, _skeleton
 
 ROOT = Path(__file__).resolve().parents[2]
 INCIDENTS = load_incidents(ROOT / "incidents" / "public_v1")
+_ALL = [
+    *INCIDENTS.values(),
+    *(i for v in INCIDENTS.alternates.values() for i in v),
+]  # 기본·추가 사례
 BACKEND = INCIDENTS["sw.backend"]
 _REG = PromptRegistry(ROOT / "prompts")
 
@@ -57,8 +69,9 @@ def test_seeds_are_well_formed() -> None:
     for sub, inc in seeded.items():
         f = inc.feature
         assert f is not None and len(f.accepted_designs) >= 2, sub
-        visible = (f.business_need + f.stage2_symptom).lower()
-        assert not [t for t in [*f.leak_terms, *f.stage2_cause_terms] if t.lower() in visible], sub
+        assert visible_leaks(f) == [], (
+            sub
+        )  # 업무 요구·2단계 증상에 금지어·원인 개념 없음 (spec/material_rules — 실행 중과 같은 함수)
     assert BACKEND.feature is not None and BACKEND.feature.starter == "delivery-audit"
 
 
@@ -174,7 +187,7 @@ async def test_node_drafts_feature_current_with_seed_ref(monkeypatch: pytest.Mon
     monkeypatch.setattr(spec_mod, "build_common", fake_build)
     fake = FakeBackend().push(Completion(json.dumps(_v6draft(), ensure_ascii=False)))
     draft = spec_mod.make_draft_spec(
-        None, llm=_client(fake), prompts=_REG, store=InMemoryCommonStore()
+        None, llm=_client(fake), prompts=NoAnalysis(_REG), store=InMemoryCommonStore()
     )
     revise = _decision(
         "revise", comment="기능 개발형으로", task_kind="feature", revise_target="common"
@@ -182,13 +195,15 @@ async def test_node_drafts_feature_current_with_seed_ref(monkeypatch: pytest.Mon
     spec = (await draft(_state("run-a", approval=revise)))["spec"]
     task = spec.common_tasks[0]
     assert task.task_kind == "feature" and task.traps[0].trap_id == "t1"
-    assert spec.common_refs[0].prompt_ref == f"draft_feature_task@11+{feature_ref(BACKEND)}"
+    assert spec.common_refs[0].prompt_ref == f"draft_feature_task@12+{feature_ref(BACKEND)}"
     assert FLAG_SEED_UNREVIEWED in task.review_flags
-    assert [a.req_ids for a in task.acceptance_public] == [["r1"], ["r2"]]  # v11 은 연결을 쓴다
+    assert [a.req_ids for a in task.acceptance_public] == [["r1"], ["r2"]]  # v11·v12 는 연결을 쓴다
 
 
-def test_current_feature_prompt_is_v11() -> None:
-    assert _REG.get("draft_feature_task").ref == "draft_feature_task@11"
+def test_current_feature_prompt_is_v12() -> None:
+    """v12 = v11 + 추가 요구 칸·2단계 자료 id·자료 본문 반복 (2026-11-20 사용자 결정, PROMOTIONS.md). 출력 스키마는 V6 그대로."""
+    t = _REG.get("draft_feature_task")
+    assert t.ref == "draft_feature_task@12" and t.meta.output_schema == "DraftFeatureOutputV6"
 
 
 def test_stage1_must_not_hold_post_deploy_key_evidence() -> None:
@@ -218,6 +233,16 @@ def test_stage1_must_not_hold_post_deploy_key_evidence() -> None:
     assert stage2_kinds_in_stage1(
         ["DB 연결 사용량 대시보드", "DB 연결 상태 로그"], be.stage2_evidence, be.discoverable_by
     ) == ["DB 연결 상태 로그"]
+    # 단서와 2단계 증거에 똑같이 가까우면 단서 쪽 — 재료가 1단계 자료로 적어 둔 종류를 바꿔 쓴 제목이다 (설계 검사 #332 S-F10:
+    # '평시 DB 연결 사용 현황'은 단서와도 2단계 'DB 연결 상태 로그'와도 0.5 로 동점이라 걸렸고, 재요청으로 고치지 못했다)
+    assert (
+        stage2_kinds_in_stage1(
+            ["평시 DB 연결 사용 현황", "DB 연결 사용 현황 대시보드"],
+            be.stage2_evidence,
+            be.discoverable_by,
+        )
+        == []
+    )
     d = _v2draft()
     d["artifacts"][1]["title"] = (
         "DB 연결 상태 로그"  # 백엔드 핵심 증거와 같은 종류 (1단계 단서엔 '평시 DB 연결 사용량 대시보드')
@@ -630,15 +655,9 @@ def test_v5_prompt_uses_compact_schema_with_hint_source() -> None:
 
 def test_seed_artifact_kinds_have_no_leak_terms() -> None:
     """재료의 자료 종류 이름은 생성 모델이 자료 제목으로 그대로 쓴다 — 금지어를 품으면 늘 재요청에 걸린다."""
-    from task_spec.spec.feature import _term_rx
-
-    for sub, inc in INCIDENTS.items():
-        f = inc.feature
-        if f is None:
-            continue
-        terms = [*f.leak_terms, *f.stage2_cause_terms]
-        for kind in [*f.discoverable_by, *f.stage2_evidence]:
-            assert not [t for t in terms if _term_rx(t).search(kind)], (sub, kind)
+    for inc in _ALL:
+        if inc.feature is not None:
+            assert kind_leaks(inc.feature) == [], inc.incident_id
 
 
 def test_non_clue_hint_may_equal_answer() -> None:
@@ -855,3 +874,43 @@ def test_links_are_only_checked_on_v6_output() -> None:
 
     out = fill_from_seed_v5(DraftFeatureOutputV5.model_validate(_v5draft()), BACKEND.feature)  # type: ignore[arg-type]
     assert check_links(out) == []  # 예전 판은 연결을 요청 글 단계가 쓴다
+
+
+def test_material_english_terms_are_whole_words() -> None:
+    """설계 검사 #332 T-F7: 낱말 대조는 영문을 단어 경계로 본다 — 'idempot' 같은 잘린 어간은 'idempotent'·'Idempotency-Key' 에 걸리지
+    않아 목록에 있어도 아무것도 막지 못했다. 재료 글(낱말 목록 밖)에 그 말로 시작하는 더 긴 영문 낱말이 있는데 그 말 자체는 한 번도
+    낱말로 나오지 않으면 잘린 어간으로 본다 — 온전한 낱말(활용형 포함)로 쓴다."""
+    stems = [f"{inc.incident_id}: {t}" for inc in _ALL for t in truncated_english_terms(inc)]
+    assert stems == [], stems
+
+
+def test_public_cases_follow_material_rules() -> None:
+    """#351: README 칸 규칙을 실행 중(인터뷰 재료 맞춤·사례 점검·공유 대기)과 평가가 같은 함수로 본다 — 공개 사례·재료는 모두 지킨다
+    (기본·추가 사례 모두. 예전 테스트는 기본 사례만 돌았다)."""
+    problems = {
+        inc.incident_id: [
+            *incident_problems(inc),
+            *(material_problems(inc.feature) if inc.feature else []),
+            *(f"한자 {c}" for c in cjk_fields(inc)),
+        ]
+        for inc in _ALL
+    }
+    assert {k: v for k, v in problems.items() if v} == {}
+
+
+def test_stage1_leak_terms_skip_words_the_business_need_already_shows() -> None:
+    """설계 검사 #332 S-F6: 명세 검사의 1단계 금지 낱말도 공개된 업무 요구에 나온 말은 뺀다 — 계약 검사와 같은 예외."""
+    from task_spec.spec.feature import without_public
+
+    assert without_public(["감사 기록", "커넥션 풀"], "변경 시도마다 감사 기록을 남긴다") == [
+        "커넥션 풀"
+    ]
+    seed = BACKEND.feature
+    assert seed is not None
+    leaky = seed.model_copy(update={"leak_terms": [*seed.leak_terms, "감사 기록"]})
+    d = _v2draft()
+    d["title"] = "가상 주문 상태 변경 감사 기록 기능"
+    out = fill_from_seed(DraftFeatureOutputV2.model_validate(d), leaky)  # type: ignore[arg-type]
+    ctx = _seed_ctx()
+    ctx.incident = ctx.incident.model_copy(update={"feature": leaky})  # type: ignore[union-attr]
+    assert not [p for p in check_feature(out, ctx) if "감사 기록" in p and "1단계 지원자 화면" in p]
