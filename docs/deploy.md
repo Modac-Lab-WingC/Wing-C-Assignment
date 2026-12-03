@@ -139,7 +139,9 @@ Wing backend 에는 로그인·가드가 없어서 이 잠금이 관리 데이�
 맞는 계정이면 관리 데이터와 task-api 까지 열리므로, **앱 로그인이 생기기 전까지는 관리자 계정을 가진 내부 사람만 응시**한다 —
 실제 응시자에게 이 계정을 주지 않는다. 응시 API 를 다시 열 때는 nginx 에 **열 경로만** 적는다: nginx location 은 대소문자를 가리고
 Wing backend(Express)는 안 가려서, 막을 경로를 적으면 `/api/Admin/…` 처럼 대소문자만 바꿔 우회된다.
-미리보기 서브도메인(`p200NN.<공인 IP 대시>.sslip.io:8443`)은 인증 없이 `127.0.0.1:200NN` 에 넘긴다 (인증서 `/etc/task-spec/certs/wing-preview/`,
+미리보기 서브도메인(`p200NN.<공인 IP 대시>.sslip.io:8443`)은 인증 없이 `127.0.0.1:200NN` 에 넘긴다. 공인 IP 는 레포에 두지 않는다 —
+`docker/nginx/.env`(gitignore)에 `TASK_NGINX_PUBLIC_IP=<공인 IP>` 를 두면 `run.sh` 가 `server_name` 조각(`/etc/task-spec/nginx/wing_preview_host.conf`)을
+만들어 마운트하고, 없으면 tls 모드에서 멈춘다. IP 가 바뀌면 `.env` 를 고치고 `podman rm -f task-nginx` 후 `run.sh` 를 다시 실행한다 (인증서 `/etc/task-spec/certs/wing-preview/`,
 발급·갱신 훅은 Wing 레포 `.claude/docs/tooling.md`). 갱신 훅은 모든 인증서 갱신에 돌기 때문에, 이 레포의 hook 은 `task-spec` 인증서
 (`TASK_CERT_NAME`)일 때만 복사·reload 한다. 미리보기 때문에 방화벽·공유기에서 8443/tcp 도 연다.
 `TASK_NGINX_NETWORK=bridge` 는 예전 방식(`task-net`, 포트 전달) — 접속자 IP 를 모르게 되므로 쓰지 않는다.
