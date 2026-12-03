@@ -55,6 +55,12 @@ _TERM_LISTS = ("leak_terms", "stage2_cause_terms", "trigger_terms")
 # 예시에 없는 주제 대조군 0.27~0.46. 주제만 같은 정상 재료는 옮기지 않은 쪽 범위다
 SIMILAR = 0.7
 TRAPLESS_NOTE = "허용 설계 조건에 함정 문장 없음 — 빌드 숨은 테스트 함정 관문(⑪) 생략 (README `— 조건: … — 함정: …`)"
+# 숨은 요구 겹침 신호 — 조건을 여럿 담은 숨은 요구는 그중 운영 조건 없이도 생기는 조건을 공개 요구·공개 테스트가 먼저 시험해 빌드가
+# '구별 불가(겹침)' 로 끝난다 (운영 ct-9433: 렌더 시점 준비 + 경쟁 조건 두 조건, 200자·3문장 — 경쟁 조건만으로 좁힌 재료는 127자·2문장).
+# 공개 재료 최대(168자·2문장, 24/24)보다 긴 것만 건다. 표시만 한다 (양성 사례가 1건이라 막는 근거가 못 된다)
+MAX_HIDDEN_REQUIREMENT_CHARS = 168
+MAX_HIDDEN_REQUIREMENT_SENTENCES = 2
+_SENTENCE_END = re.compile(r"(?<=[.!?])\s+")
 
 
 def _clip(items: Iterable[str], limit: int = 3, *, quote: bool = True) -> str:
@@ -176,6 +182,19 @@ def visible_leaks(seed: FeatureSeed) -> list[str]:
     return [t for t in [*seed.leak_terms, *seed.stage2_cause_terms] if t and mentions(t, visible)]
 
 
+def hidden_requirement_overlap(seed: FeatureSeed) -> str | None:
+    """숨은 요구가 공개 재료보다 길거나 문장이 많다 — 조건이 여럿이면 일부가 공개 요구와 겹칠 수 있다 (겹침 신호 1). 걸리면 문장."""
+    text = seed.hidden_requirement.strip()
+    sentences = len([t for t in _SENTENCE_END.split(text) if t.strip()])
+    if len(text) <= MAX_HIDDEN_REQUIREMENT_CHARS and sentences <= MAX_HIDDEN_REQUIREMENT_SENTENCES:
+        return None
+    return (
+        f"숨은 요구가 {len(text)}자·{sentences}문장 — 공개 재료(최대 {MAX_HIDDEN_REQUIREMENT_CHARS}자·"
+        f"{MAX_HIDDEN_REQUIREMENT_SENTENCES}문장)보다 김. 조건이 여럿이면 운영 조건 없이도 생기는 조건을 공개 테스트가 먼저 시험해 "
+        "빌드가 '구별 불가(겹침)' 로 끝날 수 있음 — 운영 조건에서만 생기는 조건 하나로 좁히기"
+    )
+
+
 def material_problems(seed: FeatureSeed, *, quote: bool = True) -> list[str]:
     """기능형 재료 칸이 README 규칙을 어긴 곳 (문장). 공개 재료는 모두 [] 여야 한다 (tests/spec/test_feature_seed.py)."""
     problems: list[str] = []
@@ -201,6 +220,8 @@ def material_problems(seed: FeatureSeed, *, quote: bool = True) -> list[str]:
         problems.append(
             f"자료 종류 이름에 금지어·2단계 원인 개념 포함 — {_clip(kinds, quote=quote)}"
         )
+    if overlap := hidden_requirement_overlap(seed):
+        problems.append(overlap)
     if fields := harness_talk_fields(seed):
         problems.append(
             f"운영 상황·자료 칸에 시험 설계 말(하네스·테스트·주입) 포함 — {', '.join(fields)}. "

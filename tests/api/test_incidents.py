@@ -149,3 +149,107 @@ async def test_decision_not_applied_when_retired_meanwhile_is_409(
     )
     assert resp.status_code == 409 and resp.json()["error"]["code"] == "incident_not_pending"
     assert (await client.get(f"/incidents/{iid}")).json()["status"] == "retired"
+
+
+async def _share(client: httpx.AsyncClient, iid: str) -> None:
+    resp = await client.post(
+        f"/incidents/{iid}/share", json={"status": "approved", "reviewer": "승인자-가상", "at": NOW}
+    )
+    assert resp.status_code == 200, resp.text
+
+
+async def test_resubmit_registers_a_new_case_that_replaces_the_old_one(
+    api: tuple[httpx.AsyncClient, InMemoryCommonStore],
+) -> None:
+    """재등록 — 고친 내용을 새 id 로 pending 등록하고 옛 id 를 적는다. 옛 사례는 그대로 (보관은 따로)."""
+    client, _ = api
+    old = await _submit(client)
+    await _share(client, old["incident_id"])
+    resp = await client.post(
+        f"/incidents/{old['incident_id']}/resubmit",
+        json={
+            "changes": {"title": "가상 회사 사례 (고침)"},
+            "reason": "제목에 원인 용어",
+            "submitted_by": "담당자-가상",
+        },
+    )
+    assert resp.status_code == 201, resp.text
+    new = resp.json()
+    assert new["incident_id"] != old["incident_id"] and new["status"] == "pending"
+    assert new["source"] == "resubmit" and new["replaces"] == old["incident_id"]
+    assert new["incident"]["title"] == "가상 회사 사례 (고침)"
+    assert (
+        new["incident"]["symptom"] == old["incident"]["symptom"]
+    )  # 바꾸지 않은 칸은 옛 내용 그대로
+    kept = (await client.get(f"/incidents/{old['incident_id']}")).json()
+    assert kept["status"] == "shared" and kept["incident"]["title"] == old["incident"]["title"]
+
+
+async def test_one_live_replacement_per_case(
+    api: tuple[httpx.AsyncClient, InMemoryCommonStore],
+) -> None:
+    """한 사례의 재등록본은 등록·공유 상태로 하나만 (Postgres 는 부분 고유 색인 — 동시 요청도). 대체본이 반려되면 다시 재등록할 수 있고,
+    대체본을 또 대체하는 것은 된다."""
+    client, _ = api
+    old = await _submit(client)
+    body = {"changes": {"title": "고침 1"}, "reason": "가상", "submitted_by": "담당자-가상"}
+    first = await client.post(f"/incidents/{old['incident_id']}/resubmit", json=body)
+    assert first.status_code == 201, first.text
+    second = await client.post(
+        f"/incidents/{old['incident_id']}/resubmit", json=body | {"changes": {"title": "고침 2"}}
+    )
+    assert second.status_code == 409
+    assert second.json()["error"]["code"] == "incident_replacement_exists"
+    chained = await client.post(
+        f"/incidents/{first.json()['incident_id']}/resubmit",
+        json=body | {"changes": {"title": "고침 3"}},
+    )
+    assert chained.status_code == 201, chained.text
+    rejected = await client.post(
+        f"/incidents/{first.json()['incident_id']}/share",
+        json={"status": "rejected", "reviewer": "승인자-가상", "at": NOW, "comment": "가상 반려"},
+    )
+    assert rejected.status_code == 200, rejected.text
+    again = await client.post(
+        f"/incidents/{old['incident_id']}/resubmit", json=body | {"changes": {"title": "고침 4"}}
+    )
+    assert again.status_code == 201, again.text
+
+
+@pytest.mark.parametrize(
+    ("changes", "message"),
+    [
+        ({"incident_id": "co:sw.backend:aaaaaaaaaaaa"}, "바꿀 수 없는 칸"),
+        ({"known_incident_cases": []}, "바꿀 수 없는 칸"),
+        ({"title": "가상 회사 사례"}, "바뀐 칸이 없습니다"),
+        ({"surface": "목록이 아님"}, "사례 형식"),
+    ],
+)
+async def test_resubmit_rejects_fields_it_does_not_own(
+    api: tuple[httpx.AsyncClient, InMemoryCommonStore], changes: dict[str, Any], message: str
+) -> None:
+    client, _ = api
+    old = await _submit(client)
+    resp = await client.post(
+        f"/incidents/{old['incident_id']}/resubmit",
+        json={"changes": changes, "reason": "가상", "submitted_by": "담당자-가상"},
+    )
+    assert resp.status_code == 422 and message in resp.json()["error"]["message"]
+    assert "목록이 아님" not in resp.text  # 검증 오류에 입력 값을 싣지 않는다
+
+
+async def test_a_retired_case_is_not_resubmitted(
+    api: tuple[httpx.AsyncClient, InMemoryCommonStore],
+) -> None:
+    client, _ = api
+    old = await _submit(client)
+    retired = await client.post(
+        f"/incidents/{old['incident_id']}/retire",
+        json={"reviewer": "승인자-가상", "reason": "가상 보관", "at": NOW},
+    )
+    assert retired.status_code == 200, retired.text
+    resp = await client.post(
+        f"/incidents/{old['incident_id']}/resubmit",
+        json={"changes": {"title": "고침"}, "reason": "가상", "submitted_by": "담당자-가상"},
+    )
+    assert resp.status_code == 409

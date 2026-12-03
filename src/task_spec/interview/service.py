@@ -127,6 +127,7 @@ from task_spec.interview.task import (
     coding_template,
     copies_answer,
     evaluation_criteria,
+    fit_seed_to_template,
     flag_base,
     hidden_requirements,
     interface_flags,
@@ -234,9 +235,10 @@ from task_spec.spec.company_incidents import (
     FLAG_COMPANY_REUSED,
     CompanyIncidentRepo,
     Detect,
-    feature_fit,
+    feature_unfit_reason,
     is_company_incident,
     new_incident_id,
+    reask_hint,
 )
 from task_spec.spec.draft import FLAG_DRAFT_FAILED, FLAG_DRAFT_INVALID, FLAG_DRAFT_INVALID_LEGACY
 from task_spec.spec.feature import seed_block, trap_link_problems
@@ -248,7 +250,6 @@ from task_spec.spec.material_rules import (
 )
 from task_spec.spec.store import CommonKey, CommonTaskRepo, InterviewTaskConflict, StoredCommon
 from task_spec.starter.interface import FLAG_NO_INTERFACE
-from task_spec.starter.material_fit import FLAG_MATERIAL_FIT, fit_capability
 from task_spec.starter.store import BuildRepo, BuildRuleError
 from task_spec.starter.templates import Template
 
@@ -1463,10 +1464,30 @@ class InterviewService:
         return state.task_kind or task_kind_for(state.posting_context.sub)
 
     @classmethod
+    def _unusable_reason(cls, incident: PublicIncident, state: InterviewState) -> str | None:
+        """이 인터뷰가 고를 수 없는 공개·회사 사례의 사유 — 고를 수 있으면 None. 기능형은 직군 템플릿이 시험할 기능형 재료가 있고 회사 재료는
+        템플릿에 맞출 수 있어야 하고(feature_unfit_reason), 사례형(명세가 곧 과제)은 그 직군 사례면 된다."""
+        if cls._task_kind(state) == "incident":
+            return None
+        return feature_unfit_reason(incident, state.incident_sub)
+
+    @classmethod
     def _usable(cls, incident: PublicIncident, state: InterviewState) -> bool:
-        """이 인터뷰가 고를 수 있는 공개·회사 사례인가 — 기능형은 직군 템플릿이 시험할 기능형 재료가 있어야 하고(feature_fit),
-        사례형(명세가 곧 과제)은 그 직군 사례면 된다."""
-        return cls._task_kind(state) == "incident" or feature_fit(incident, state.incident_sub)
+        return cls._unusable_reason(incident, state) is None
+
+    @classmethod
+    def _usable_view(
+        cls, incident: PublicIncident, state: InterviewState, source_kind: str | None = None
+    ) -> dict[str, Any]:
+        """사례 목록 항목의 고를 수 있는지 — 고를 수 없으면 사유와 재료 다시 묻기 안내(회사 사례). Wing 은 usable 만 읽어도 된다 (새 칸)."""
+        why = cls._unusable_reason(incident, state)
+        if why is None:
+            return {"usable": True}
+        return {
+            "usable": False,
+            "unusable_reason": why,
+            "reask": reask_hint(incident.incident_id, source_kind),
+        }
 
     def _template(self, state: InterviewState) -> Template | None:
         """과제 종류의 템플릿 — 기능형은 직군 기본 코딩 템플릿, 사례형은 없음. 읽지 못하면 InterviewInvalid(422)."""
@@ -1997,12 +2018,20 @@ class InterviewService:
             if not is_company_incident(coding.incident_id):
                 # 공개 재료는 서비스에서 보지 않는다 — 평가(eval/interview/run_material_analysis.py)로 한 번 본다 (#301)
                 return {"coding_incident": coding, "seed_provenance": [], "seed_flags": []}
-            # 회사 사례도 재료 입구 분석 — 재료는 고치지 않고 표시만 (물을 담당자가 없다). 2026-11-25 #308 4차: 이 분기는 분석을
+            # 회사 사례도 재료 입구 분석 — 분석 결과는 표시만 (물을 담당자가 없다). 2026-11-25 #308 4차: 이 분기는 분석을
             # 부르지 않아 #311 전에 등록한 회사 재료를 다시 쓰면 재현 의문이 보이지 않았다. 재현 여부는 템플릿 판에 따라 달라 쓸 때마다 본다
-            # 맞춤 전에 등록한 회사 재료도 채점 장치가 다룰 수 없는 칸을 뺀다 (#352 S-F14) — 분석·틀·명세가 거른 재료를 쓴다.
+            # 맞춤 전에 등록한 회사 재료도 새 인터뷰 재료와 같은 템플릿 맞춤(fit_seed_to_template — 사유 코드 표기·템플릿 밖 사유·조절값,
+            # 공개된 말, 문장 표지, 채점 장치가 다룰 수 없는 칸 #352 S-F14, 자료 이름의 금지어)을 사본에 적용한다 — 분석·틀·명세가 고친
+            # 재료를 쓰고, 고친 것은 표시로 남긴다. 고칠 수 없는 재료는 고를 때 막았다 (_usable, ready_coding_incident).
             # 공용 재료(회사 사례 행)는 바꾸지 않는다 — 이 공고의 생성 산출물에만
             assert coding.feature is not None  # ready_coding_incident 가 확인
-            fitted, dropped = fit_capability(coding.feature, inp.coding_template.manifest)
+            try:
+                fitted, fit_notes = fit_seed_to_template(
+                    coding.feature, inp.coding_template.manifest, hidden_terms=coding.hidden_terms
+                )
+            except (TaskGenerationFailed, OutputRejected) as exc:
+                # ready_coding_incident 가 같은 판정으로 먼저 막는다 — 여기 오면 다시 불러도 같은 재료라 선택을 바꾸게 한다
+                raise TaskGenerationFailed(str(exc)) from None
             coding = coding.model_copy(update={"feature": fitted})
             checked = await self._material_check(coding, inp, shared=True)
             # 함정 틀도 공고마다 — 공용 재료는 바꾸지 않고 틀 적용 재료는 이 공고의 공통 과제 행에 둔다 (#318 D1)
@@ -2016,7 +2045,7 @@ class InterviewService:
                     *content_flags(coding, examples=examples),
                     # 구조 점검 (#352 M13) — 빌드할 재료로: 틀은 다른 사유를 틀 사유로 바꾼다
                     *structure_flags(framed.framed or coding.feature, inp.coding_template.manifest),
-                    *(FLAG_MATERIAL_FIT + n for n in dropped),
+                    *fit_notes,
                     *interface_flags(inp.coding_template),
                     *checked.flags,
                     *framed.flags,
@@ -2655,7 +2684,7 @@ class InterviewService:
                     "incident_id": i.incident_id,
                     "title": i.title,
                     "tech": i.tech,
-                    "usable": self._usable(i, state),
+                    **self._usable_view(i, state),
                 }
                 for i in self._public_candidates(sub)
             ],
@@ -2664,7 +2693,7 @@ class InterviewService:
                     "incident_id": r.incident_id,
                     "title": r.incident.title,
                     "tech": r.incident.tech,
-                    "usable": self._usable(r.incident, state),
+                    **self._usable_view(r.incident, state, r.source.get("kind")),
                     "from_interview": r.source.get("kind") == "interview",
                     "used_by_postings": used.get(r.incident_id, 0),
                 }
@@ -2712,9 +2741,9 @@ class InterviewService:
                 if not incident_id:
                     raise InterviewInvalid("회사 사례를 골라 주세요")
                 chosen = await self._company_case(incident_id, state)
-            if chosen is not None and not self._usable(chosen, state):
+            if chosen is not None and (why := self._unusable_reason(chosen, state)):
                 raise InterviewInvalid(
-                    "이 사례에는 직군 코딩 템플릿으로 시험할 기능형 재료가 없습니다. 다른 사례를 골라 주세요"
+                    f"이 사례는 고를 수 없습니다 ({why}). 다른 사례를 골라 주세요"
                 )
             messages, provenance = state.incident_messages, state.incident_provenance
             state.reset_incident()

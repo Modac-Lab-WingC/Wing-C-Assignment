@@ -19,9 +19,12 @@ from task_spec.spec.company_incidents import (
     FLAG_COMPANY_NO_FEATURE,
     FLAG_COMPANY_REUSED,
     FLAG_COMPANY_SWITCHED,
+    FLAG_COMPANY_UNFIT,
+    NO_FEATURE_REASON,
     CompanyIncident,
     InMemoryCompanyIncidents,
     feature_fit,
+    feature_unfit_reason,
     pick_company_incident,
     scan_incident,
 )
@@ -44,6 +47,10 @@ def _company_incident(suffix: str, *, feature: bool = True) -> PublicIncident:
     data.update(incident_id=f"co:{SUB}:{suffix}", org="", url="", verified=False)
     if not feature:
         data.update(feature=None, templates=[])
+    else:
+        # 기능형 재료가 있는 회사 사례는 인터뷰 LLM 재료다 — 실행 조건·실패 사유를 적은 꼴이어야 템플릿 맞춤을 통과한다
+        # (feature_unfit_reason. 공개 재료의 빈 칸은 '템플릿 기본값·사유 전체' 라 손으로 쓴 공개 재료에만 맞다)
+        data["feature"].update(harness=["concurrency"], reasons=["pool_acquire_timeout"])
     return PublicIncident.model_validate(data)
 
 
@@ -217,6 +224,63 @@ async def test_feature_task_needs_feature_fit_company_incident() -> None:
         [plain, seeded], kind="feature", sub=SUB, posting_id="p", prev=[], common=common
     )
     assert pick.incident is not None and pick.incident.incident_id == seeded.incident_id
+
+
+async def _shared_unfit(store: InMemoryCompanyIncidents, suffix: str) -> CompanyIncident:
+    """빈 실패 사유 — 맞춤 전에 등록한 인터뷰 재료 (2026-11-27 운영 2건: 빌드 10번 모두 실패)."""
+    inc = _company_incident(suffix)
+    assert inc.feature is not None
+    rec = await store.submit(
+        "가상회사",
+        inc.model_copy(update={"feature": inc.feature.model_copy(update={"reasons": []})}),
+        source={"kind": "interview"},
+        created_by="담당자-가상",
+    )
+    assert await store.decide(
+        rec.incident_id, rec.content_sha256, "shared", "승인자-가상", AT, None
+    )
+    out = await store.get(rec.incident_id)
+    assert out is not None
+    return out
+
+
+async def test_an_unfit_company_case_is_skipped_with_a_reason() -> None:
+    """기능형 재료는 있지만 템플릿에 맞출 수 없는 회사 사례는 고르지 않고 사유·재료 다시 묻기를 표시한다 — 예전에는 고르면 빌드가
+    실패했고, 자동 경로에서 빠질 때도 표시가 없었다. 사례형은 그대로 쓴다. 공개 사례는 손으로 쓴 재료라 맞춤을 보지 않는다."""
+    store, common = InMemoryCompanyIncidents(), InMemoryCommonStore()
+    bad = await _shared_unfit(store, "uuuu00000001")
+    reason = feature_unfit_reason(bad.incident, SUB)
+    assert reason is not None and reason != NO_FEATURE_REASON
+    assert (
+        feature_unfit_reason(_public(), SUB) is None
+    )  # 공개 재료 (harness 없음·사유 0개) 는 그대로
+    flag = FLAG_COMPANY_UNFIT.format(id=bad.incident_id, reason=reason)
+    alone = await pick_company_incident(
+        [bad], kind="feature", sub=SUB, posting_id="p", prev=[], common=common
+    )
+    assert alone.incident is None
+    [only] = alone.flags  # 기능형 재료 없음(FLAG_COMPANY_NO_FEATURE)이 아니다
+    assert only.startswith(flag) and "새 인터뷰" in only  # 인터뷰로 모은 재료 — 새 인터뷰도 안내
+    good = await _shared(store, "uuuu00000002")
+    pick = await pick_company_incident(
+        [bad, good], kind="feature", sub=SUB, posting_id="p", prev=[], common=common
+    )
+    assert pick.incident is not None and pick.incident.incident_id == good.incident_id
+    assert [f for f in pick.flags if f.startswith(flag)]
+    # 이미 정한 사례를 계속 쓰는 공고에는 싣지 않는다 (과제마다 같은 표시가 붙지 않게)
+    kept = await pick_company_incident(
+        [bad, good],
+        kind="feature",
+        sub=SUB,
+        posting_id="p",
+        prev=[good.incident_id],
+        common=common,
+    )
+    assert kept.flags == []
+    case = await pick_company_incident(
+        [bad], kind="incident", sub=SUB, posting_id="p", prev=[], common=common
+    )
+    assert case.incident is not None and case.flags == []
 
 
 # ── 명세 노드 연결 ────────────────────────────────────────────────────────────
@@ -566,9 +630,5 @@ async def test_a_failing_case_framer_does_not_stop_the_applicant_run(
     assert seen["draft_incident"] == rec.incident_id  # 원 재료로 초안
     assert FLAG_CASE_FRAME_FAILED in task.review_flags
     assert await common.framed(task.task_id) is None
-    # #352 M13: 틀이 없으니 원 재료(사유 0개)가 그대로 빌드된다 — 구조 점검 표시 (막지 않는다)
-    assert (
-        "재료 점검: 실패 사유 없음 — 함정 틀이 사유를 정하지 않으면 템플릿 사유 전체로 빌드"
-        in task.review_flags
-    )
+    # 사유 0개 재료는 이제 고르지 않는다 (feature_unfit_reason — test_an_unfit_company_case_is_skipped_with_a_reason)
     assert len(task.review_flags) == len(set(task.review_flags))

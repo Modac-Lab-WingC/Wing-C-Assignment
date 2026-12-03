@@ -43,6 +43,7 @@ from task_spec.schemas import (
 )
 from task_spec.schemas.build import HiddenPlan, RepairRecord, TaskContract
 from task_spec.schemas.package import NOT_A_TRAP
+from task_spec.spec.company_incidents import reask_hint
 from task_spec.spec.fix_markers import usable_markers
 from task_spec.starter import calibrate as calib
 from task_spec.starter.conformance import render_conformance
@@ -886,10 +887,11 @@ def _accept_material(
     return verdicts, ""
 
 
-def _not_a_trap_flag(verdict: str) -> str:
+def _not_a_trap_flag(verdict: str, reask: str | None = None) -> str:
     """받아들인 재료 판정 → 승인자 표시. 겹침은 흔한 구현이 공개 테스트에서 먼저 떨어져 숨은 케이스를 흔한 구현으로 확인하지 못했고,
     함정 관문(⑪)은 함정 변형이 그 공개 테스트에서 떨어져 판정할 수 없어 건너뛴다. 무력화는 흔한 구현이 숨은 케이스를 모두 통과해 숨은
-    케이스가 떨어뜨린 구현은 함정 관문·손 구현 결과로만 보인다."""
+    케이스가 떨어뜨린 구현은 함정 관문·손 구현 결과로만 보인다. 회사 재료면 끝에 재료 다시 묻기 안내(reask — 받아들이지 않고 재료를
+    고치는 길)를 붙인다. 문장 앞부분은 overlap_tests 가 다시 읽으므로 안내는 끝에만."""
     body = verdict.removeprefix(MATERIAL_VERDICT)
     if body.startswith(OVERLAP):
         note = (
@@ -898,7 +900,9 @@ def _not_a_trap_flag(verdict: str) -> str:
         )
     else:
         note = " · 흔한 구현은 숨은 케이스를 모두 통과 — 숨은 케이스의 변별 근거는 함정 관문·손 구현 결과뿐"
-    return f"{NOT_A_TRAP}{body}{note} · 승인 조건: '알고 받아들임'"
+    return f"{NOT_A_TRAP}{body}{note} · 승인 조건: '알고 받아들임'" + (
+        f" · {reask}" if reask else ""
+    )
 
 
 def _set_not_a_trap(out: BuildOutcome, flags: Sequence[str]) -> None:
@@ -1585,7 +1589,8 @@ async def _build_and_repair(
             len(admitted),
         )
         if plan.passed:
-            not_trap = [_not_a_trap_flag(v) for v in admitted]
+            reask = reask_hint(b.task.source_incident or "")  # 출처 종류는 모른다 — 재등록 안내
+            not_trap = [_not_a_trap_flag(v, reask) for v in admitted]
             _set_not_a_trap(out, not_trap)  # 통과한 회차의 판정으로 — 앞 회차의 표시는 걷는다
             # 겹침이면 함정 관문을 건너뛴다 — 함정 변형도 겹친 공개 테스트에서 떨어져 '무효' 로만 판정된다 (#341 검토, 표시에 적음)
             overlap = any(v.startswith(MATERIAL_VERDICT + OVERLAP) for v in admitted)

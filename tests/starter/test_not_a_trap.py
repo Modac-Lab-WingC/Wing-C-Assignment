@@ -83,6 +83,18 @@ def test_the_overlap_verdict_names_its_public_tests_and_reads_back() -> None:
     assert overlap_tests(NEUT) == []
 
 
+def test_a_company_material_flag_ends_with_how_to_reask_the_material() -> None:
+    """회사 재료면 '함정 아님' 표시 끝에 재료 다시 묻기 — 받아들이지 않고 재료를 고치는 길. 끝에 붙여 공개 테스트 이름 읽기는 그대로."""
+    from task_spec.spec.company_incidents import reask_hint
+
+    v = overlap_verdict(["pt1"])
+    hint = reask_hint("co:sw.backend:aaaaaaaaaaaa")
+    assert hint is not None and reask_hint("pub:sw.backend:x") is None
+    flag = build_mod._not_a_trap_flag(v, hint)
+    assert flag.endswith(hint) and "/incidents/co:sw.backend:aaaaaaaaaaaa/resubmit" in flag
+    assert overlap_tests(flag) == ["pt1"]
+
+
 # ── 받아들일 판정 고르기 ─────────────────────────────────────
 
 

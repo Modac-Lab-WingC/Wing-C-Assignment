@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from datetime import UTC, datetime
 
 import pytest
 
 from task_spec.schemas import TaskItem
-from task_spec.spec.company_incidents import CompanyIncidentStore
+from task_spec.spec.company_incidents import CompanyIncidentStore, ReplacementExists
 from task_spec.spec.store import CommonKey, CommonTaskStore
 from tests.postings.test_postings_pg import _Urls
 from tests.spec.test_company_incidents import _company_incident
@@ -114,3 +115,47 @@ async def test_common_task_incident_usage_and_posting_incidents() -> None:
                 "DELETE FROM public.common_task WHERE posting_id = ANY(%s)", ([a, b, c],)
             )
         await common.close()
+
+
+async def test_only_one_live_replacement_even_for_concurrent_requests() -> None:
+    """재등록본은 옛 사례 하나에 등록·공유 상태로 하나만 — 부분 고유 색인이라 같은 요청이 동시에 두 번 와도 하나만 들어간다. 반려된
+    대체본은 빠지므로 다시 등록할 수 있다."""
+    u = _Urls().test_database_url
+    if u is None:
+        pytest.skip("TEST_DATABASE_URL 없음")
+    store = await CompanyIncidentStore.open(u.get_secret_value())
+    company = f"가상회사-{uuid.uuid4().hex[:6]}"
+    old = f"co:sw.backend:{uuid.uuid4().hex[:12]}"
+    source = {"kind": "resubmit", "from": old}
+    try:
+        results = await asyncio.gather(
+            *(
+                store.submit(
+                    company,
+                    _company_incident(uuid.uuid4().hex[:12]),
+                    source=source,
+                    created_by="담당자-가상",
+                )
+                for _ in range(2)
+            ),
+            return_exceptions=True,
+        )
+        made = [r for r in results if not isinstance(r, BaseException)]
+        assert len(made) == 1
+        assert [type(r) for r in results if isinstance(r, BaseException)] == [ReplacementExists]
+        assert await store.decide(
+            made[0].incident_id, made[0].content_sha256, "rejected", "r", AT, "가상 반려"
+        )
+        again = await store.submit(
+            company,
+            _company_incident(uuid.uuid4().hex[:12]),
+            source=source,
+            created_by="담당자-가상",
+        )
+        assert again.source == source
+    finally:
+        async with store._pool.connection() as conn:
+            await conn.execute(
+                "DELETE FROM public.company_incident WHERE company_id = %s", (company,)
+            )
+        await store.close()

@@ -417,12 +417,11 @@ async def test_a_company_case_shows_gaps_but_asks_nothing(source_env: Env) -> No
     assert any(f.startswith(GAPS) for f in spec["review_flags"])
 
 
-async def test_a_reused_company_material_without_reasons_is_flagged(source_env: Env) -> None:
-    """#352 M13: 맞춤(fit_seed_to_template) 전에 등록한 회사 재료(사유 0개)를 다시 쓰면 구조 점검 표시 — 틀이 없으면 템플릿 사유
-    전체로 빌드된다. 막지 않고, 저장하는 공통 과제에도 싣는다 (M11)."""
+async def test_a_reused_company_material_without_reasons_cannot_be_chosen(source_env: Env) -> None:
+    """맞춤(fit_seed_to_template) 전에 등록한 회사 재료(사유 0개)는 템플릿에 맞출 수 없다 — 예전에는 구조 점검 표시만 달고 써서(#352 M13)
+    운영 재료 2건이 빌드 10번을 모두 실패했다. 목록에는 사유와 재료 다시 묻기를 싣고 고르면 422 (사본으로도 고칠 수 없다)."""
     from task_spec.spec.company_incidents import content_sha256
-    from task_spec.spec.material_rules import FLAG_MATERIAL_CHECK
-    from tests.interview.test_sources import AT
+    from tests.interview.test_sources import AT, choose
     from tests.interview.test_task import known_incident
 
     base = known_incident()
@@ -438,16 +437,18 @@ async def test_a_reused_company_material_without_reasons_is_flagged(source_env: 
     await source_env.incidents.decide(
         inc.incident_id, content_sha256(inc), "shared", "가상 승인자", AT, None
     )
-    spec, _ = await _source_spec(
-        source_env, "company", inc.incident_id, Completion(_analysis().model_dump_json())
-    )
-    flag = (
-        FLAG_MATERIAL_CHECK
-        + "실패 사유 없음 — 함정 틀이 사유를 정하지 않으면 템플릿 사유 전체로 빌드"
-    )
-    assert flag in spec["review_flags"]
-    [row] = source_env.common.rows
-    assert flag in row["task"].review_flags
+    s = source_env.session
+    await s.start()
+    body = (await s.client.get(f"/interviews/{s.interview_id}/incident/sources")).json()
+    [item] = [c for c in body["company"] if c["incident_id"] == inc.incident_id]
+    assert item["usable"] is False
+    assert "채점 방식으로 시험할 수 없습니다" in item["unusable_reason"]
+    assert "다른 사례를 골라" not in item["unusable_reason"]  # 새 재료를 받을 때의 안내는 뗀다
+    assert f"/incidents/{inc.incident_id}/resubmit" in item["reask"]
+    chosen = await choose(s, "company", inc.incident_id)
+    assert chosen.status_code == 422
+    assert item["unusable_reason"] in chosen.json()["error"]["message"]
+    assert source_env.common.rows == []
 
 
 async def test_a_reused_company_material_is_fitted_to_the_template(source_env: Env) -> None:
@@ -481,3 +482,39 @@ async def test_a_reused_company_material_is_fitted_to_the_template(source_env: E
     stored = await source_env.incidents.get(inc.incident_id)
     assert stored is not None and stored.incident.feature is not None
     assert stored.incident.feature.harness == ["concurrency", "bursts"]  # 공용 재료는 바꾸지 않는다
+
+
+async def test_a_reused_company_material_gets_the_whole_template_fit(source_env: Env) -> None:
+    """다시 쓰는 회사 재료에도 새 인터뷰 재료와 같은 맞춤(fit_seed_to_template)을 사본에 — 예전에는 채점 장치 칸(fit_capability)만 뺐다.
+    표기만 다른 사유 코드는 템플릿 코드로 맞추고 표시한다 (빌드는 사유를 글자 그대로 대조해 빼 버린다). 회사 사례 행은 그대로다."""
+    from task_spec.interview.task import FLAG_SEED_FIT
+    from task_spec.spec.company_incidents import content_sha256
+    from tests.interview.test_sources import AT
+    from tests.interview.test_task import known_incident
+
+    base = known_incident()
+    assert base.feature is not None
+    inc = base.model_copy(
+        update={
+            "incident_id": "co:sw.backend:spelled00001",
+            "title": "가상 회사 사례 spelled",
+            "feature": base.feature.model_copy(
+                update={"harness": ["concurrency"], "reasons": ["POOL-ACQUIRE-TIMEOUT"]}
+            ),
+        }
+    )
+    await source_env.incidents.submit("가상테크", inc, source={"kind": "manual"}, created_by="가상")
+    await source_env.incidents.decide(
+        inc.incident_id, content_sha256(inc), "shared", "가상 승인자", AT, None
+    )
+    spec, _ = await _source_spec(
+        source_env, "company", inc.incident_id, Completion(_analysis().model_dump_json())
+    )
+    assert any(
+        f.startswith(FLAG_SEED_FIT + "실패 사유 코드 표기를 템플릿에 맞춤")
+        for f in spec["review_flags"]
+    )
+    assert spec["coding_incident"]["feature"]["reasons"] == ["pool_acquire_timeout"]
+    stored = await source_env.incidents.get(inc.incident_id)
+    assert stored is not None and stored.incident.feature is not None
+    assert stored.incident.feature.reasons == ["POOL-ACQUIRE-TIMEOUT"]

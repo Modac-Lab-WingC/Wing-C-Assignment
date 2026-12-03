@@ -34,7 +34,7 @@ from task_spec.nodes.pseudonymize.dictionaries import load_dictionaries
 from task_spec.nodes.pseudonymize.engine import Detectors
 from task_spec.schemas import PublicIncident, TaskKind
 from task_spec.spec.store import CommonTaskRepo
-from task_spec.starter.templates import TEMPLATE_FOR_SUB
+from task_spec.starter.templates import TEMPLATE_FOR_SUB, select_template
 
 COMPANY_PREFIX = "co:"
 CompanyResolver = Callable[
@@ -46,6 +46,15 @@ ShareStatus = Literal["shared", "rejected"]
 FLAG_COMPANY_REUSED = "회사 사례 {id} 는 다른 공고 {n}곳의 공통 과제에서도 사용함 — 두 공고에 모두 지원한 사람은 함정·정답을 파악할 수 있음"
 FLAG_COMPANY_SWITCHED = "이 공고가 사용하던 회사 사례 {id} 를 더 사용할 수 없어(보관·반려 또는 과제 유형에 적합하지 않음) 다른 사례로 생성함"
 FLAG_COMPANY_NO_FEATURE = "이 회사의 공유 사례에 기능형 재료가 없어 공개 사례로 생성함"
+FLAG_COMPANY_UNFIT = (
+    "회사 사례 {id} 는 기능형 재료를 코딩 환경에 맞출 수 없어 고르지 않음 — {reason}"
+)
+# 재료 다시 묻기 (출처별) — 등록한 재료는 바꾸지 않으므로 고치려면 새로 등록하고, 그 재료를 쓰는 과제는 다시 승인받는다
+REASK_RESUBMIT = "재료 다시 묻기: 고친 내용으로 재등록(POST /incidents/{id}/resubmit) → 공유 승인 → 그 재료로 만드는 과제 재승인"
+REASK_INTERVIEW = (
+    "재료 다시 묻기: 같은 회사 담당자와 새 인터뷰로 이 사례를 다시 모으거나, "
+    "고친 내용으로 재등록(POST /incidents/{id}/resubmit)"
+)
 
 DDL = """
 CREATE TABLE IF NOT EXISTS public.company_incident (
@@ -67,7 +76,12 @@ CREATE TABLE IF NOT EXISTS public.company_incident (
 );
 CREATE INDEX IF NOT EXISTS company_incident_shared ON public.company_incident (company_id, sub)
     WHERE status = 'shared';
+CREATE UNIQUE INDEX IF NOT EXISTS company_incident_from ON public.company_incident ((source->>'from'))
+    WHERE status IN ('pending', 'shared') AND source ? 'from';
 """
+# 재등록 대체본은 옛 사례 하나에 살아 있는 것(pending·shared) 하나만 — 앱에서 조회한 뒤 넣으면 같은 요청이 동시에 두 번 오면 둘 다
+# 통과한다. 반려·보관된 대체본은 빠지므로 반려 뒤 다시 등록하거나 대체본을 또 대체(from = 대체본 id)하는 것은 된다
+FROM_INDEX = "company_incident_from"
 
 
 # 내용 검사 — 가명화와 같은 로컬 탐지기 (외부 호출 없음). 값은 밖으로 내지 않고 칸·범주·개수만 남긴다.
@@ -167,10 +181,43 @@ def content_sha256(incident: PublicIncident) -> str:
     return hashlib.sha256(incident.model_dump_json().encode("utf-8")).hexdigest()
 
 
+class ReplacementExists(ValueError):
+    """같은 옛 사례를 대체하는 재등록본이 이미 등록·공유 상태로 있다 (FROM_INDEX)."""
+
+
+def reask_hint(incident_id: str, source_kind: str | None = None) -> str | None:
+    """재료 다시 묻기 안내 — 회사 사례만 (공개 사례는 레포 파일). 인터뷰로 모은 사례면 새 인터뷰도, 출처를 모르면 재등록만."""
+    if not is_company_incident(incident_id):
+        return None
+    return (REASK_INTERVIEW if source_kind == "interview" else REASK_RESUBMIT).format(
+        id=incident_id
+    )
+
+
+NO_FEATURE_REASON = "직군 코딩 템플릿으로 시험할 기능형 재료가 없음"
+
+
+def feature_unfit_reason(incident: PublicIncident, sub: str) -> str | None:
+    """기능형 과제에 쓸 수 없는 사유 — 쓸 수 있으면 None. 직군 템플릿이 시험할 수 있는 기능형 재료여야 하고(spec/incidents.feature_incident
+    와 같은 기준), 회사 사례는 템플릿 맞춤(interview.task.fit_seed_to_template)이 고칠 수 없는 재료(빈 실패 사유·남는 사유 없음·실행 조건
+    없음 등)도 뺀다 — 2026-11-27 운영 회사 재료 2건이 빈 실패 사유로 빌드 10번이 모두 실패했다. 공개 사례는 손으로 쓴 재료라 보지 않는다
+    (실행 조건 없음 = 템플릿 기본값, 빈 사유 = 템플릿 사유 전체 — 맞춤은 LLM 재료의 출력 계약이다). 저장하지 않고 쓸 때마다 계산한다 —
+    사례 JSON 에 쓰면 공유 승인이 묶은 내용 지문이 바뀌고, 템플릿 판이 바뀌면 판정도 바뀐다."""
+    template_id = TEMPLATE_FOR_SUB.get(sub)
+    if incident.feature is None or template_id is None or template_id not in incident.templates:
+        return NO_FEATURE_REASON
+    if not is_company_incident(incident.incident_id):
+        return None
+    # 맞춤은 interview 쪽 코드다 — spec 모듈은 interview 를 위에서 불러오지 않는다
+    from task_spec.interview.task import reuse_unfit_reason
+
+    template = select_template(sub)
+    return reuse_unfit_reason(incident, template.manifest) if template is not None else None
+
+
 def feature_fit(incident: PublicIncident, sub: str) -> bool:
-    """기능형 과제에 쓸 수 있는가 — 직군 템플릿이 시험할 수 있는 기능형 재료 (spec/incidents.feature_incident 와 같은 기준)."""
-    template = TEMPLATE_FOR_SUB.get(sub)
-    return incident.feature is not None and template is not None and template in incident.templates
+    """기능형 과제에 쓸 수 있는가 (feature_unfit_reason)."""
+    return feature_unfit_reason(incident, sub) is None
 
 
 class CompanyIncident(BaseModel):
@@ -208,7 +255,7 @@ class CompanyIncidentRepo(CompanyIncidentReader, Protocol):
         source: dict[str, Any],
         created_by: str,
     ) -> CompanyIncident:
-        """등록 (pending). 같은 id 가 있으면 ValueError."""
+        """등록 (pending). 같은 id 가 있으면 ValueError, source.from 의 대체본이 이미 pending·shared 면 ReplacementExists."""
         ...
 
     async def find(
@@ -309,6 +356,12 @@ class InMemoryCompanyIncidents:
         _check_new(company_id, incident)
         if incident.incident_id in self.rows:
             raise ValueError(f"이미 있는 사례 id: {incident.incident_id}")
+        old = source.get("from")
+        if old and any(
+            r.source.get("from") == old and r.status in ("pending", "shared")
+            for r in self.rows.values()
+        ):
+            raise ReplacementExists(old)
         rec = CompanyIncident(
             incident_id=incident.incident_id,
             company_id=company_id,
@@ -440,10 +493,10 @@ class CompanyIncidentStore:
         async with self._pool.connection() as conn, conn.cursor(row_factory=dict_row) as cur:
             try:
                 await cur.execute(_INSERT, _insert_params(company_id, incident, source, created_by))
-            except Exception as exc:  # psycopg.errors.UniqueViolation
-                if type(exc).__name__ == "UniqueViolation":
-                    raise ValueError(f"이미 있는 사례 id: {incident.incident_id}") from None
-                raise
+            except errors.UniqueViolation as exc:
+                if exc.diag.constraint_name == FROM_INDEX:
+                    raise ReplacementExists(str(source.get("from"))) from None
+                raise ValueError(f"이미 있는 사례 id: {incident.incident_id}") from None
             r = await cur.fetchone()
         assert r is not None
         return self._row(r)
@@ -553,8 +606,21 @@ async def pick_company_incident(
     - 더 쓸 수 없는 회사 사례(보관·반려·유형) → 건너뛰고 표시 (`FLAG_COMPANY_SWITCHED`)
     끝까지 정하지 못하면 새로 고른다: 다른 공고가 덜 쓴 사례 먼저 (승인된 공통 과제 기준), 같으면 공고마다 다른 순서.
     기능형은 직군 템플릿이 시험할 수 있는 기능형 재료가 있는 사례만. 공유 사례가 하나도 없으면 공개 사례 (None).
+    기능형 재료는 있지만 템플릿에 맞출 수 없는 사례는 건너뛰고 사유·재료 다시 묻기를 표시한다 (`FLAG_COMPANY_UNFIT` — 예전에는 표시 없이
+    빠졌다).
     """
-    fit = {c.incident_id: c for c in shared if kind != "feature" or feature_fit(c.incident, sub)}
+    reasons = {
+        c.incident_id: feature_unfit_reason(c.incident, sub) if kind == "feature" else None
+        for c in shared
+    }
+    fit = {c.incident_id: c for c in shared if reasons[c.incident_id] is None}
+    # 새로 고를 때만 싣는다 — 이미 정한 사례를 계속 쓰는 공고의 과제마다 같은 표시가 붙지 않게
+    unfit = [
+        FLAG_COMPANY_UNFIT.format(id=c.incident_id, reason=why)
+        + f" · {reask_hint(c.incident_id, c.source.get('kind'))}"
+        for c in shared
+        if (why := reasons[c.incident_id]) is not None and why != NO_FEATURE_REASON
+    ]
     flags: list[str] = []
     chosen: CompanyIncident | None = None
     gone: str | None = None  # 처음 만난, 더 쓸 수 없는 회사 사례
@@ -571,8 +637,12 @@ async def pick_company_incident(
         flags.append(FLAG_COMPANY_SWITCHED.format(id=gone))
     if chosen is None and public:
         return CompanyPick(None, flags)
+    if chosen is None:
+        flags += unfit
     if chosen is None and not fit:
-        if shared and kind == "feature":
+        if (
+            shared and kind == "feature" and not unfit
+        ):  # 재료는 있는데 맞출 수 없으면 그 사유가 이미 있다
             flags.append(FLAG_COMPANY_NO_FEATURE)
         return CompanyPick(None, flags)
     usage = await common.incident_usage(sorted(fit), exclude_posting=posting_id)

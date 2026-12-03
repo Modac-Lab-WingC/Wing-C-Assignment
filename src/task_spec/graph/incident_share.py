@@ -22,14 +22,16 @@ from langgraph.graph.state import CompiledStateGraph
 from langgraph.types import Command, interrupt
 from pydantic import ValidationError
 
+from task_spec.interview.task import fit_seed_to_template, reuse_unfit_reason
 from task_spec.schemas import IncidentShareDecision, IncidentShareState, PublicIncident
 from task_spec.spec.company_incidents import (
     CompanyIncident,
     CompanyIncidentRepo,
     Detect,
+    reask_hint,
     scan_incident,
 )
-from task_spec.spec.material_rules import content_flags, structure_flags
+from task_spec.spec.material_rules import FLAG_MATERIAL_CHECK, content_flags, structure_flags
 from task_spec.starter.templates import select_template
 
 Route = Literal["finalize_share", "reject_share", "__end__"]
@@ -46,16 +48,43 @@ def _summarize(exc: ValidationError) -> str:
     )[:300]
 
 
-def share_checks(incident: PublicIncident) -> list[str]:
+FLAG_SHARE_UNFIT = (
+    FLAG_MATERIAL_CHECK
+    + "기능형 재료를 코딩 환경에 맞출 수 없음 — {reason}. 공유해도 기능형 과제에는 고르지 않음"
+    " (사례형 과제에는 씀)"
+)
+FLAG_SHARE_FITTED = (
+    FLAG_MATERIAL_CHECK
+    + "다시 쓸 때 코드가 사본에 고칠 곳 {n}건 (등록 재료는 그대로, 과제 검토 표시에 내용)"
+)
+
+
+def share_checks(incident: PublicIncident, source_kind: str | None = None) -> list[str]:
     """공유 대기 칸 점검 — 개수만 (quote=False). 기능형 재료는 그 직군 템플릿이 시험할 수 있을 때만 재료 칸·구조 점검(#352 M13)을
-    본다 — 쓰지 않는 재료 칸에는 표시를 내지 않는다 (#352 M5). 구조는 원 재료로 본다 (함정 틀은 다시 쓸 때 공고마다 정한다)."""
+    본다 — 쓰지 않는 재료 칸에는 표시를 내지 않는다 (#352 M5). 구조는 원 재료로 본다 (함정 틀은 다시 쓸 때 공고마다 정한다).
+    다시 쓸 때의 템플릿 맞춤(fit_seed_to_template) 판정도 싣는다 — 고칠 수 없으면 사유와 재료 다시 묻기, 고칠 수 있으면 개수만 (고친
+    내용은 재료 낱말이라 대기 내용에 싣지 않는다). 막지 않는다 — 기능형으로 못 쓰는 사례도 사례형 과제에는 쓴다."""
     template = select_template(incident.sub)
-    if template is None or template.manifest.template_id not in incident.templates:
+    if (
+        template is None
+        or incident.feature is None
+        or template.manifest.template_id not in incident.templates
+    ):
         return content_flags(incident, quote=False, material=False)
-    return [
+    flags = [
         *content_flags(incident, quote=False),
         *structure_flags(incident.feature, template.manifest, quote=False),
     ]
+    if why := reuse_unfit_reason(incident, template.manifest):
+        hint = reask_hint(incident.incident_id, source_kind)
+        flags.append(FLAG_SHARE_UNFIT.format(reason=why) + (f" · {hint}" if hint else ""))
+    else:
+        _, notes = fit_seed_to_template(
+            incident.feature, template.manifest, hidden_terms=incident.hidden_terms
+        )
+        if notes:
+            flags.append(FLAG_SHARE_FITTED.format(n=len(notes)))
+    return flags
 
 
 def incident_share_graph(
@@ -79,7 +108,10 @@ def incident_share_graph(
             "content_sha256": rec.content_sha256,
             # 개인정보 개수 + 칸 내용 점검 (#351) — 공유하면 같은 회사 다른 공고가 이 사례·재료로 과제를 만든다. 막지 않는다.
             # 점검 문장도 개수·칸 이름만 (quote=False) — 대기 내용은 체크포인트에 남고 손 등록 사례는 가명화 전이다
-            "flags": [*(f.text() for f in found), *share_checks(rec.incident)],
+            "flags": [
+                *(f.text() for f in found),
+                *share_checks(rec.incident, rec.source.get("kind")),
+            ],
             "error": state.error,
         }
         while True:

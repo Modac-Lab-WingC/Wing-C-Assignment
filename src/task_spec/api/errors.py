@@ -403,6 +403,19 @@ class IncidentShareInvalid(DomainError):
     status_code = 422
 
 
+class IncidentReplacementExists(DomainError):
+    """같은 사례를 대체하는 재등록본이 이미 등록·공유 상태다 — 그 대체본을 반려·보관하거나 대체본을 재등록한다."""
+
+    code = "incident_replacement_exists"
+    status_code = 409
+
+    def __init__(self, incident_id: str) -> None:
+        super().__init__(
+            f"{incident_id} 를 대체하는 재등록본이 이미 등록·공유 상태입니다 — "
+            "그 재등록본을 반려·보관하거나 재등록본을 다시 재등록하세요"
+        )
+
+
 class BuildRuleViolation(DomainError):
     """빌드 저장소 규칙 위반 (상태·역할 충돌) — 저장소 메시지는 id·상태·역할만 담는다."""
 

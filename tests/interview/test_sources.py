@@ -86,11 +86,16 @@ async def company_case(
     **update: Any,
 ) -> PublicIncident:
     base = known_incident()
+    assert base.feature is not None
+    # 기능형 재료가 있는 회사 사례는 인터뷰 LLM 재료 꼴 — 실행 조건·실패 사유를 적어야 템플릿 맞춤을 통과한다 (feature_unfit_reason)
+    seed = base.feature.model_copy(
+        update={"harness": ["concurrency"], "reasons": ["pool_acquire_timeout"]}
+    )
     inc = base.model_copy(
         update={
             "incident_id": f"co:sw.backend:{suffix}",
             "title": f"가상 회사 사례 {suffix}",
-            **({} if feature else {"feature": None, "templates": []}),
+            **({"feature": seed} if feature else {"feature": None, "templates": []}),
             **update,
         }
     )
