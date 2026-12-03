@@ -22,7 +22,7 @@ from langgraph.graph.state import CompiledStateGraph
 from langgraph.types import Command, interrupt
 from pydantic import ValidationError
 
-from task_spec.interview.task import fit_seed_to_template, reuse_unfit_reason
+from task_spec.interview.task import reuse_fit
 from task_spec.schemas import IncidentShareDecision, IncidentShareState, PublicIncident
 from task_spec.spec.company_incidents import (
     CompanyIncident,
@@ -75,15 +75,12 @@ def share_checks(incident: PublicIncident, source_kind: str | None = None) -> li
         *content_flags(incident, quote=False),
         *structure_flags(incident.feature, template.manifest, quote=False),
     ]
-    if why := reuse_unfit_reason(incident, template.manifest):
+    fit = reuse_fit(incident, template.manifest)
+    if isinstance(fit, str):
         hint = reask_hint(incident.incident_id, source_kind)
-        flags.append(FLAG_SHARE_UNFIT.format(reason=why) + (f" · {hint}" if hint else ""))
-    else:
-        _, notes = fit_seed_to_template(
-            incident.feature, template.manifest, hidden_terms=incident.hidden_terms
-        )
-        if notes:
-            flags.append(FLAG_SHARE_FITTED.format(n=len(notes)))
+        flags.append(FLAG_SHARE_UNFIT.format(reason=fit) + (f" · {hint}" if hint else ""))
+    elif fit[1]:
+        flags.append(FLAG_SHARE_FITTED.format(n=len(fit[1])))
     return flags
 
 

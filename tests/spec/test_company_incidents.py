@@ -16,6 +16,7 @@ from task_spec.nodes import spec as spec_mod
 from task_spec.schemas import PublicIncident, TaskItem
 from task_spec.spec.common import FLAG_COMPANY_INCIDENT, FLAG_PUBLIC_INCIDENT, incident_flag
 from task_spec.spec.company_incidents import (
+    FLAG_COMPANY_KEPT_UNFIT,
     FLAG_COMPANY_NO_FEATURE,
     FLAG_COMPANY_REUSED,
     FLAG_COMPANY_SWITCHED,
@@ -281,6 +282,29 @@ async def test_an_unfit_company_case_is_skipped_with_a_reason() -> None:
         [bad], kind="incident", sub=SUB, posting_id="p", prev=[], common=common
     )
     assert case.incident is not None and case.flags == []
+
+
+async def test_a_posting_keeps_its_company_case_even_if_it_no_longer_fits() -> None:
+    """공고가 쓰던 회사 사례가 지금 템플릿에 맞출 수 없게 돼도(템플릿 판이 바뀌는 등) 바꾸지 않고 표시만 — 말없이 바꾸면 같은 공고
+    지원자가 다른 과제를 받는다 (불변식 3). 바꿀지는 사람이 재등록·보관으로 정한다. 보관·반려되면 예전처럼 바뀐다."""
+    store, common = InMemoryCompanyIncidents(), InMemoryCommonStore()
+    bad = await _shared_unfit(store, "kkkk00000001")
+    good = await _shared(store, "kkkk00000002")
+    kept = await pick_company_incident(
+        [bad, good], kind="feature", sub=SUB, posting_id="p", prev=[bad.incident_id], common=common
+    )
+    assert kept.incident is not None and kept.incident.incident_id == bad.incident_id
+    reason = feature_unfit_reason(bad.incident, SUB)
+    assert reason is not None
+    [flag] = kept.flags
+    assert flag.startswith(FLAG_COMPANY_KEPT_UNFIT.format(id=bad.incident_id, reason=reason))
+    assert "새 인터뷰" in flag  # 재료 다시 묻기 (인터뷰로 모은 재료)
+    assert FLAG_COMPANY_SWITCHED.format(id=bad.incident_id) not in kept.flags
+    gone = await pick_company_incident(
+        [good], kind="feature", sub=SUB, posting_id="p", prev=[bad.incident_id], common=common
+    )
+    assert gone.incident is not None and gone.incident.incident_id == good.incident_id
+    assert FLAG_COMPANY_SWITCHED.format(id=bad.incident_id) in gone.flags
 
 
 # ── 명세 노드 연결 ────────────────────────────────────────────────────────────

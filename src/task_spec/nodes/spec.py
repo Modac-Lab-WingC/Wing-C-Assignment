@@ -41,11 +41,13 @@ from task_spec.spec.build import build_common
 from task_spec.spec.case_frame import FLAG_CASE_FRAME_FAILED, CaseFrame, CaseFramer
 from task_spec.spec.company_incidents import (
     FLAG_COMPANY_REUSED,
+    NO_FEATURE_REASON,
     CompanyIncident,
     CompanyIncidentRepo,
     CompanyResolver,
     company_open,
     feature_fit,
+    feature_unfit_reason,
     is_company_incident,
     pick_company_incident,
 )
@@ -285,7 +287,16 @@ def make_draft_spec(
             seed_ok = bool(
                 (inc0 := feature_incident(incidents, p.sub or "", p.posting_id)) and inc0.feature
             ) or (
-                open_to_company and any(feature_fit(c.incident, p.sub or "") for c in company_pool)
+                open_to_company
+                and any(
+                    feature_fit(c.incident, p.sub or "")
+                    # 그 공고가 쓰던 사례는 맞춤에 걸려도 바꾸지 않는다 (pick_company_incident) — 기능형도 그대로
+                    or (
+                        c.incident_id in posting_used
+                        and feature_unfit_reason(c.incident, p.sub or "") != NO_FEATURE_REASON
+                    )
+                    for c in company_pool
+                )
             )
             seed_needed = feature_ready and prompts is not None and uses_seed(prompts)
             kind, kind_flags = await choose_kind(

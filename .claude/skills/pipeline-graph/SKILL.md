@@ -204,7 +204,7 @@ draft_spec 은 선택한 기술 환경과 근거(겹친 언어 / 사용한 enabl
   → 초안만 → "")를 앞에서부터 보고, 쓸 수 있는 회사 사례면 그대로, 공개 사례·사례 없음이면 바꾸지 않고, 더 쓸 수 없는 회사 사례(보관·반려)는
   건너뛰며 flag (공유 사례가 다 사라졌으면 공개 사례로 + 같은 flag). 회사 사례는 공통 과제가 아직 없는 공고부터. 새로 고를 때는 다른 공고가
   덜 쓴 사례 먼저 (승인된 공통 과제 기준, `incident_usage`), 이미 다른 공고가 쓰면 명세 flag. 경험 검증만 다시 만들면(공통 과제 유지) 고르지 않고
-  재사용 flag 만 다시 센다. 기능형은 직군 템플릿이 시험할 수 있는 기능형 재료가 있는 사례만 — 회사 재료는 템플릿 맞춤(`fit_seed_to_template`)이 고칠 수 없으면 빼고 새로 고를 때 `FLAG_COMPANY_UNFIT`(사유·재료 다시 묻기) (`feature_unfit_reason`, 저장하지 않고 쓸 때마다). 회사 사례를 쓴 과제 flag 는 `FLAG_COMPANY_INCIDENT`.
+  재사용 flag 만 다시 센다. 기능형은 직군 템플릿이 시험할 수 있는 기능형 재료가 있는 사례만 — 회사 재료는 템플릿 맞춤(`fit_seed_to_template`)이 고칠 수 없으면 빼고 새로 고를 때 `FLAG_COMPANY_UNFIT`(사유·재료 다시 묻기) (`feature_unfit_reason`, 저장하지 않고 쓸 때마다). 공고가 쓰던 사례는 걸려도 바꾸지 않고 `FLAG_COMPANY_KEPT_UNFIT` (불변식 3). 회사 사례를 쓴 과제 flag 는 `FLAG_COMPANY_INCIDENT`.
 - 회사 = 공고의 company_id — 사람이 정한 값(`posting_company`: PUT /postings/{id}/company·POST /runs 의 company)이 공고 데이터보다 먼저
   [확정: 2026-11-19 사용자 — 인증 전에는 입력한 회사를 믿는다]. 인증 때 입력자와 회사를 묶는다 [미정].
 - 빌더: 명세 `source_incident` 로 공개 사례는 파일, 회사 사례는 DB 에서 찾는다 (`RealSteps.incident_for`). 재료 id 가 있는데 못 찾으면 다른 재료로

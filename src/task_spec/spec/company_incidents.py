@@ -22,6 +22,7 @@ from collections import Counter
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from functools import lru_cache
 from typing import Any, Literal, Protocol
 
 from psycopg import AsyncConnection, errors
@@ -33,6 +34,7 @@ from pydantic import BaseModel, ConfigDict
 from task_spec.nodes.pseudonymize.dictionaries import load_dictionaries
 from task_spec.nodes.pseudonymize.engine import Detectors
 from task_spec.schemas import PublicIncident, TaskKind
+from task_spec.schemas.template import TemplateManifest
 from task_spec.spec.store import CommonTaskRepo
 from task_spec.starter.templates import TEMPLATE_FOR_SUB, select_template
 
@@ -46,6 +48,10 @@ ShareStatus = Literal["shared", "rejected"]
 FLAG_COMPANY_REUSED = "회사 사례 {id} 는 다른 공고 {n}곳의 공통 과제에서도 사용함 — 두 공고에 모두 지원한 사람은 함정·정답을 파악할 수 있음"
 FLAG_COMPANY_SWITCHED = "이 공고가 사용하던 회사 사례 {id} 를 더 사용할 수 없어(보관·반려 또는 과제 유형에 적합하지 않음) 다른 사례로 생성함"
 FLAG_COMPANY_NO_FEATURE = "이 회사의 공유 사례에 기능형 재료가 없어 공개 사례로 생성함"
+FLAG_COMPANY_KEPT_UNFIT = (
+    "이 공고가 사용하던 회사 사례 {id} 는 기능형 재료를 코딩 환경에 맞출 수 없지만 바꾸지 않음 (같은 공고 지원자 비교) — {reason}."
+    " 빌드가 실패할 수 있음"
+)
 FLAG_COMPANY_UNFIT = (
     "회사 사례 {id} 는 기능형 재료를 코딩 환경에 맞출 수 없어 고르지 않음 — {reason}"
 )
@@ -169,6 +175,15 @@ def scan_incident(incident: PublicIncident, detect: Detect | None = None) -> lis
     return out
 
 
+def scan_resubmit(incident: PublicIncident, reason: str, detect: Detect | None = None) -> list[str]:
+    """재등록을 막는 표현 (블로킹 — 부르는 쪽이 to_thread) — 사례 내용의 막는 칸(scan_incident) + 재등록 사유. 사유는 LLM 에 보내지
+    않지만 DB 출처 칸(source.reason)에 남는 자유 글이라 연락처·링크는 막는다. 칸·범주·개수만 돌려준다 (값 없음). 탐지기는 한 번만 만든다."""
+    run = detect or _detector()
+    blocked = [f.text() for f in scan_incident(incident, run) if f.blocks]
+    counts = Counter(c for c in run(reason) if c in BLOCKED_CATEGORIES)
+    return blocked + [Finding("reason", cat, n).text() for cat, n in sorted(counts.items())]
+
+
 def is_company_incident(incident_id: str | None) -> bool:
     return bool(incident_id) and str(incident_id).startswith(COMPANY_PREFIX)
 
@@ -197,6 +212,14 @@ def reask_hint(incident_id: str, source_kind: str | None = None) -> str | None:
 NO_FEATURE_REASON = "직군 코딩 템플릿으로 시험할 기능형 재료가 없음"
 
 
+@lru_cache(maxsize=32)
+def _template_manifest(sub: str) -> TemplateManifest | None:
+    """직군 템플릿 CURRENT 의 manifest — 프로세스마다 직군당 한 번 읽는다. 템플릿은 이미지에 넣는 배포 산출물이라 실행 중에 바뀌지 않는다
+    (docker/api/Dockerfile). 사례 목록·자동 고르기가 async 경로에서 사례마다 CURRENT·manifest 를 디스크에서 다시 읽지 않게."""
+    template = select_template(sub)
+    return template.manifest if template is not None else None
+
+
 def feature_unfit_reason(incident: PublicIncident, sub: str) -> str | None:
     """기능형 과제에 쓸 수 없는 사유 — 쓸 수 있으면 None. 직군 템플릿이 시험할 수 있는 기능형 재료여야 하고(spec/incidents.feature_incident
     와 같은 기준), 회사 사례는 템플릿 맞춤(interview.task.fit_seed_to_template)이 고칠 수 없는 재료(빈 실패 사유·남는 사유 없음·실행 조건
@@ -211,8 +234,8 @@ def feature_unfit_reason(incident: PublicIncident, sub: str) -> str | None:
     # 맞춤은 interview 쪽 코드다 — spec 모듈은 interview 를 위에서 불러오지 않는다
     from task_spec.interview.task import reuse_unfit_reason
 
-    template = select_template(sub)
-    return reuse_unfit_reason(incident, template.manifest) if template is not None else None
+    manifest = _template_manifest(sub)
+    return reuse_unfit_reason(incident, manifest) if manifest is not None else None
 
 
 def feature_fit(incident: PublicIncident, sub: str) -> bool:
@@ -606,21 +629,28 @@ async def pick_company_incident(
     - 더 쓸 수 없는 회사 사례(보관·반려·유형) → 건너뛰고 표시 (`FLAG_COMPANY_SWITCHED`)
     끝까지 정하지 못하면 새로 고른다: 다른 공고가 덜 쓴 사례 먼저 (승인된 공통 과제 기준), 같으면 공고마다 다른 순서.
     기능형은 직군 템플릿이 시험할 수 있는 기능형 재료가 있는 사례만. 공유 사례가 하나도 없으면 공개 사례 (None).
-    기능형 재료는 있지만 템플릿에 맞출 수 없는 사례는 건너뛰고 사유·재료 다시 묻기를 표시한다 (`FLAG_COMPANY_UNFIT` — 예전에는 표시 없이
-    빠졌다).
+    기능형 재료는 있지만 템플릿에 맞출 수 없는 사례는 새로 고를 때 건너뛰고 사유·재료 다시 묻기를 표시한다 (`FLAG_COMPANY_UNFIT` — 예전에는
+    표시 없이 빠졌다). 그 공고가 이미 쓰던 사례면 바꾸지 않고 표시만 한다 (`FLAG_COMPANY_KEPT_UNFIT`) — 템플릿 판만 바뀌어도 걸릴 수 있어,
+    말없이 바꾸면 같은 공고 지원자가 다른 과제를 받는다 (불변식 3). 바꿀지는 사람이 정한다 (재등록·보관).
     """
     reasons = {
         c.incident_id: feature_unfit_reason(c.incident, sub) if kind == "feature" else None
         for c in shared
     }
     fit = {c.incident_id: c for c in shared if reasons[c.incident_id] is None}
-    # 새로 고를 때만 싣는다 — 이미 정한 사례를 계속 쓰는 공고의 과제마다 같은 표시가 붙지 않게
-    unfit = [
-        FLAG_COMPANY_UNFIT.format(id=c.incident_id, reason=why)
-        + f" · {reask_hint(c.incident_id, c.source.get('kind'))}"
+    # 맞출 수 없는 재료 (기능형 재료가 아예 없는 것은 빼고 — 그건 과제 유형에 맞지 않는 사례다)
+    unfit_ids = {
+        c.incident_id: c
         for c in shared
         if (why := reasons[c.incident_id]) is not None and why != NO_FEATURE_REASON
-    ]
+    }
+
+    def unfit_flag(c: CompanyIncident) -> str:
+        return (
+            FLAG_COMPANY_UNFIT.format(id=c.incident_id, reason=reasons[c.incident_id])
+            + f" · {reask_hint(c.incident_id, c.source.get('kind'))}"
+        )
+
     flags: list[str] = []
     chosen: CompanyIncident | None = None
     gone: str | None = None  # 처음 만난, 더 쓸 수 없는 회사 사례
@@ -628,6 +658,13 @@ async def pick_company_incident(
     for inc in prev:
         if inc in fit:
             chosen = fit[inc]
+            break
+        if inc in unfit_ids:  # 공유 중인데 지금 템플릿에 맞출 수 없다 — 바꾸지 않고 표시
+            chosen = unfit_ids[inc]
+            flags.append(
+                FLAG_COMPANY_KEPT_UNFIT.format(id=inc, reason=reasons[inc])
+                + f" · {reask_hint(inc, chosen.source.get('kind'))}"
+            )
             break
         if not is_company_incident(inc):
             public = True
@@ -638,14 +675,18 @@ async def pick_company_incident(
     if chosen is None and public:
         return CompanyPick(None, flags)
     if chosen is None:
-        flags += unfit
+        # 새로 고를 때만 싣는다 — 이미 정한 사례를 계속 쓰는 공고의 과제마다 같은 표시가 붙지 않게
+        flags += [unfit_flag(c) for c in unfit_ids.values()]
     if chosen is None and not fit:
         if (
-            shared and kind == "feature" and not unfit
-        ):  # 재료는 있는데 맞출 수 없으면 그 사유가 이미 있다
+            shared and kind == "feature" and not unfit_ids
+        ):  # 맞출 수 없는 재료면 그 사유가 이미 있다
             flags.append(FLAG_COMPANY_NO_FEATURE)
         return CompanyPick(None, flags)
-    usage = await common.incident_usage(sorted(fit), exclude_posting=posting_id)
+    usage = await common.incident_usage(
+        sorted({*fit, *([chosen.incident_id] if chosen is not None else [])}),
+        exclude_posting=posting_id,
+    )
     if chosen is None:
         chosen = min(
             fit.values(),

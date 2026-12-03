@@ -69,7 +69,6 @@ from task_spec.spec.common import (
     FLAG_COMPANY_INCIDENT_LEGACY,
     plan_common,
 )
-from task_spec.spec.company_incidents import is_company_incident
 from task_spec.spec.draft import (
     FLAG_DRAFT_INVALID,
     FLAG_DRAFT_INVALID_LEGACY,
@@ -855,15 +854,26 @@ def fit_seed_to_template(
 _RETRY_TAIL = re.compile(r"[.]?\s*(다시 시도해 주세요|다른 사례를 골라 주세요)\s*$")
 
 
-def reuse_unfit_reason(incident: PublicIncident, manifest: TemplateManifest) -> str | None:
-    """다시 쓰는 회사 재료를 템플릿에 맞출 수 없는 사유 — 맞출 수 있으면 None (spec.company_incidents.feature_unfit_reason). 맞춤은 코드라
-    LLM 을 부르지 않는다. 사본에 적용하는 쪽(InterviewService 재사용 경로)과 같은 함수로 판정한다."""
+def reuse_fit(
+    incident: PublicIncident, manifest: TemplateManifest, *, names: bool = True
+) -> tuple[FeatureSeed, list[str]] | str:
+    """다시 쓰는 회사 재료의 템플릿 맞춤 — (고친 재료, 검토 표시) 또는 고칠 수 없는 사유. 맞춤은 코드라 LLM 을 부르지 않는다. 판정
+    (feature_unfit_reason·공유 승인 대기)과 사본 적용(InterviewService 재사용 경로·빌드 계약)이 이 함수를 한 번씩 부른다.
+    names=False: 템플릿 칸 맞춤(fit_seed_fields)만 — 자료 이름 검사는 명세 서술용이라 빌드 계약에는 쓰지 않는다. 고칠 수 없는 경우는
+    템플릿 칸 맞춤에서만 나오므로 판정은 같다."""
     assert incident.feature is not None
     try:
-        fit_seed_to_template(incident.feature, manifest, hidden_terms=incident.hidden_terms)
+        if not names:
+            return fit_seed_fields(incident.feature, manifest)
+        return fit_seed_to_template(incident.feature, manifest, hidden_terms=incident.hidden_terms)
     except (TaskGenerationFailed, OutputRejected) as exc:
         return _RETRY_TAIL.sub("", str(exc)).strip()
-    return None
+
+
+def reuse_unfit_reason(incident: PublicIncident, manifest: TemplateManifest) -> str | None:
+    """다시 쓰는 회사 재료를 템플릿에 맞출 수 없는 사유 — 맞출 수 있으면 None (spec.company_incidents.feature_unfit_reason)."""
+    out = reuse_fit(incident, manifest)
+    return out if isinstance(out, str) else None
 
 
 # 표기만 다른 코드로 볼 꼴 — 영문·숫자·구분 기호만. 'lost_update(해당 없음)'·'lost_update 아님' 같은 글은 맞추지 않는다 (두 번째 반박 검토 5)
@@ -881,13 +891,6 @@ def ready_coding_incident(incident: PublicIncident, template: Template) -> Publi
     if incident.feature is None or template.manifest.template_id not in incident.templates:
         raise TaskGenerationFailed(
             "이 사례에는 직군 코딩 템플릿으로 시험할 기능형 재료가 없습니다. 다른 사례를 골라 주세요"
-        )
-    if is_company_incident(incident.incident_id) and (
-        why := reuse_unfit_reason(incident, template.manifest)
-    ):
-        # 고를 때 막지만(_usable) 고른 뒤에 템플릿 판이 바뀔 수 있다 — 빌드까지 가서 실패하지 않게 여기서도 멈춘다
-        raise TaskGenerationFailed(
-            f"이 사례의 기능형 재료를 코딩 환경에 맞출 수 없습니다 ({why}). 다른 사례를 골라 주세요"
         )
     return incident.model_copy(update={"known_incident_cases": []})
 
