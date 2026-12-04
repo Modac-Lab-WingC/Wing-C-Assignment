@@ -762,8 +762,12 @@ def _api_fn(e: Endpoint, name: str, expr: str, vars_: list[str], query: bool = F
         if has_body:
             params.append("String jsonBody")
         call = f'send("{method}", {target}, headers, {"jsonBody" if has_body else "null"})'
-    else:
+    elif method == "GET":
         call = f"get({target})"
+    else:
+        # 헤더도 본문도 없는 GET 밖의 메서드(DELETE) — 예전에는 get() 으로 렌더돼 삭제 대신 조회를 보냈다 (#378). GraderSupport.send 는
+        # 헤더 null 을 건너뛴다
+        call = f'send("{method}", {target}, null, null)'
     return [
         doc,
         f"    protected HttpResponse<String> {name}({', '.join(params)}) throws Exception {{",

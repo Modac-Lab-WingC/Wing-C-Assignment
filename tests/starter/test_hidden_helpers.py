@@ -17,6 +17,24 @@ from tests.starter.test_static_check import HC1, JAVA, PLAN, _f, _overlays, _tas
 HELPER = "src/test/java/com/example/service/grading/cases/ContractCase.java"
 
 
+def test_a_headerless_delete_helper_sends_delete_not_get() -> None:
+    """#378: 헤더도 본문도 없는 DELETE 엔드포인트의 도우미가 get() 으로 렌더돼 삭제 대신 조회를 보냈다. 헤더 없는 GET 은 그대로 get()."""
+    b = _inputs()
+    base = next(
+        e for e in b.contract.endpoints if (e.method or "GET").upper() == "GET" and not e.headers
+    )
+    gone = base.model_copy(update={"endpoint_id": "e-del", "method": "DELETE"})
+    contract = b.contract.model_copy(update={"endpoints": [*b.contract.endpoints, gone]})
+    f = render_contract_case(contract, b.plan, JAVA.manifest)
+    assert f is not None
+    name = method_name(gone)
+    body = f.content.split(f" {name}(", 1)[1].split("}", 1)[0]
+    assert '        return send("DELETE", ' in body and ", null, null);" in body
+    assert "get(" not in body
+    kept = f.content.split(f" {method_name(base)}(", 1)[1].split("}", 1)[0]
+    assert "return get(" in kept  # GET 렌더는 바뀌지 않는다
+
+
 def test_helper_has_ranges_tables_api_bodies_peak_and_num() -> None:
     b = _inputs()
     f = render_contract_case(b.contract, b.plan, JAVA.manifest)
