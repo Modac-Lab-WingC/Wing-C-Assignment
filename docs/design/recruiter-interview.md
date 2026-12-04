@@ -284,6 +284,8 @@ P1 쪽 (구현됨)
 - **D2c 사례 출처 (#266).** 인터뷰 대신 공개 사례나 같은 회사의 공유 승인된 사례로 과제를 만든다 — 포크 `POST /interviews/{id}/incident/source`
   (`known_problem`·`public_fixed`)에 `company` 를 더했다. `GET /interviews/{id}/incident/sources` 가 고를 수 있는 사례를 보인다
   (직군의 공개 사례, 이 공고 회사·직군의 공유 승인된 사례 + 다른 공고가 쓰는 수).
+  항목마다 `preview`(`interview/task.source_preview` — 출처·증상·처음 대응·원인·실패 이유·핵심 통찰, Wing PR #46 요청)를 싣는다. 고르면 사례 초안이 지워져 골라 보며 확인할 수 없다.
+  숨은 요구·정답 조치·허용 설계·기준 답안은 싣지 않는다. 회사 사례는 저장된 출처 칸(인터뷰 등록이면 org = 가명 토큰, published 빈 값)을 쓰지 않고 org·url 을 비우고 published 에 등록일(KST)을 쓴다.
   - **기능형 재료를 그대로 쓴다** — 직군 템플릿이 시험할 수 있는 재료가 있는 사례만 고를 수 있고, `interview_feature_seed` 를 부르지 않는다(포크 public_fixed 와 같음).
     재료가 없는 회사 사례(손으로 등록한 것 등)는 보이지만 고를 수 없다.
     회사 재료는 새 인터뷰 재료와 같은 템플릿 맞춤(`fit_seed_to_template`)을 사본에 적용한다(등록 재료는 그대로, 고친 것은 표시). 고칠 수 없는 재료는 보이지만 고를 수 없다 —
