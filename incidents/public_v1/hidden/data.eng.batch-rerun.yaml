@@ -5,7 +5,9 @@
 # 지킬 것:
 # - 공개 사례(pub:)만. 지원자 데이터 없음.
 # - failure_reasons 는 템플릿 사유와 code 가 같으면 그 정의를 바꾼다 (log_patterns 는 템플릿과 같게 — 하네스 표기). 아래 셋은 템플릿 v3 의
-#   정의 그대로다 (이 재료로 만든 빌드의 계약·숨은 테스트 입력이 옮기기 전과 같다).
+#   정의에서 옮겼다 (이 재료로 만든 빌드의 계약·숨은 테스트 입력이 옮기기 전과 같게). 다만 duplicate_counted 의 how 는 2026-12-04 에
+#   아래 hidden_rules 둘째 줄(사본은 실행하는 날짜 폴더 안에 두 벌)에 맞췄다 — v3 문구 '같은 폴더·다음 날짜 폴더에' 는 그 규칙과 어긋나
+#   늦은 데이터 요구를 섞었고, 11-23 kb002 r1 에서 사본 케이스가 흔한 구현을 가르지 못해 채점에서 빠졌다 (#256 11-24 댓글).
 # - hidden_rules·hidden_example 은 숨은 테스트 생성기 입력에만, accepted_conditions 는 허용 구현 생성기 입력에만 나간다.
 # - public_rules 는 공개 쪽(계약 계획 입력·공개 테스트 생성기 입력·손 구현 관문의 공개 테스트 수리 요청)으로 나간다 — 재료의
 #   trigger_terms·leak_terms·stage2_cause_terms·hidden_terms 를 쓰지 않는다 (#256 3단계에 인터페이스 파일에 있던 것을 옮겼다).
@@ -18,7 +20,7 @@ failure_reasons:
   - code: duplicate_counted
     description: 같은 레코드의 사본(재전송)이 두 번 이상 집계됨
     log_patterns: ['\[reason:duplicate_counted\]']
-    how: 같은 식별자의 레코드를 같은 폴더·다음 날짜 폴더에 다시 넣고 실행. 사유는 "출력 값이 한 번만 센 값인지" 단언에
+    how: 같은 식별자의 레코드를 실행하는 날짜의 입력 폴더 안에 두 벌 넣고 그 날짜로 실행 (다른 날짜 폴더에만 두면 늦은 데이터 요구가 섞인다). 사유는 "출력 값이 한 번만 센 값인지" 단언에
   - code: partial_output_visible
     description: 실행 도중 죽은(실패한) 실행이 반쯤 쓴 출력을 남겨 읽는 쪽이 틀린 값을 봄
     log_patterns: ['\[reason:partial_output_visible\]']
