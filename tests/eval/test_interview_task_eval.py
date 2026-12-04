@@ -306,7 +306,8 @@ def test_trigger_selfhit_reproduces_the_public_baseline() -> None:
     )
     assert m["seed_trigger_ok"] == 1.0 and m["seed_leak_median"] == 11
     assert m["seed_test_talk"] == 0.0 and m["seed_kind_leaks"] == 0
-    assert m["seed_trapless"] == round(4 / 24, 3) and m["seed_rule_clean"] == 1.0
+    # 함정 문장 없는 공개 재료 3건 (12-04 rate-gap 에 함정 문장을 더해 4 → 3)
+    assert m["seed_trapless"] == round(3 / 24, 3) and m["seed_rule_clean"] == 1.0
 
 
 def test_leak_median() -> None:

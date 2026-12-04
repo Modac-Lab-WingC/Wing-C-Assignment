@@ -262,7 +262,7 @@ def structure_flags(
 
 def trapless(seed: FeatureSeed) -> bool:
     """허용 설계 어디에도 함정 문장이 없다 — 빌드의 숨은 테스트 함정 관문(⑪)이 돌지 않는다 (nodes/starter/build._trap_gate).
-    README 는 함정을 '해당할 때만' 적게 해 규칙 위반은 아니다 (공개 재료 4건도 없음) — 표시·지표로만 쓴다."""
+    README 는 함정을 '해당할 때만' 적게 해 규칙 위반은 아니다 (공개 재료 3건도 없음 — 12-04 rate-gap 보완 뒤) — 표시·지표로만 쓴다."""
     return not any(design_trap(d) for d in seed.accepted_designs)
 
 
