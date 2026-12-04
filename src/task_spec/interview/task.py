@@ -23,8 +23,10 @@ import os
 import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Protocol, TypeVar, cast
+from zoneinfo import ZoneInfo
 
 import yaml
 from pydantic import BaseModel, ValidationError, model_validator
@@ -948,6 +950,36 @@ _CODE_SHAPE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_\-]*")
 def _code_key(code: str) -> str:
     """사유 코드 표기 비교 — 대소문자·구분 기호·끝의 복수 s 를 무시한다."""
     return re.sub(r"[^a-z0-9]", "", code.lower()).rstrip("s")
+
+
+# 사례 고르기 목록의 미리보기 칸 (Wing PR #46 요청) — 고를지 판단하는 사례 칸만. 숨은 요구·정답 조치·허용 설계·기준 답안
+# (known_incident_cases)·금지어 목록은 싣지 않는다. 원인·처음 대응·핵심 통찰은 담당자가 ⑥ 사례 확인에서 이미 보는 칸이다
+PREVIEW_FIELDS = frozenset(
+    {
+        "org",
+        "url",
+        "published",
+        "source_lang",
+        "symptom",
+        "naive_fix",
+        "root_cause",
+        "why_naive_fails",
+        "key_insight",
+    }
+)
+_KST = ZoneInfo("Asia/Seoul")
+
+
+def source_preview(
+    incident: PublicIncident, *, registered: datetime | None = None
+) -> dict[str, str]:
+    """사례 고르기 목록 항목의 미리보기 (PREVIEW_FIELDS). 회사 사례(registered = 저장 행의 등록 시각)는 출처 칸을 계약대로 맞춘다 —
+    저장값은 인터뷰 승인 등록이면 org 가 그 인터뷰의 가명 토큰([ORG_1])이고 published 가 빈 값이라, 그대로 내보내면 화면이 회사 사례에
+    '출처: [ORG_1]' 줄을 그린다 (운영 4건 모두). 회사는 목록이 이미 같은 회사로 한정돼 있어 org·url 은 비우고, published 는 등록일(KST)."""
+    out: dict[str, str] = incident.model_dump(include=set(PREVIEW_FIELDS))
+    if registered is not None:
+        out |= {"org": "", "url": "", "published": registered.astimezone(_KST).date().isoformat()}
+    return out
 
 
 def ready_coding_incident(incident: PublicIncident, template: Template) -> PublicIncident:
