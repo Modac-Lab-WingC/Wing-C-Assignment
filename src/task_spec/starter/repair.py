@@ -45,6 +45,7 @@ from task_spec.schemas import (
 )
 from task_spec.schemas.build import GeneratorName
 from task_spec.schemas.template import RepairTerms
+from task_spec.starter.seed_sql import NULL_TEXT
 from task_spec.starter.static_check import Overlay, seed_literal_misses
 
 MAX_MESSAGE = 220
@@ -437,10 +438,15 @@ def _seed_hint(
     if not misses:
         return ""
     return (
-        "\n시드에 없는 값으로 조회한 곳 — 행이 있기를 기대하는 테스트라면 시드 값을 쓰고(README 시드 줄), 없음을 확인하는 테스트라면 "
-        "그대로 둔다:\n"
+        "\n시드에 없는 값으로 조회·단언한 곳 — 시드 행을 기대하는 테스트라면 시드 값을 쓰고(README 시드 줄), 테스트가 직접 만든 값이거나 "
+        "없음을 확인하는 테스트라면 그대로 둔다:\n"
         + "\n".join(
-            f"- {PurePosixPath(m.path).name}: {m.call} — 시드의 {m.field} 실제 값 예: {m.sample}"
+            f"- {PurePosixPath(m.path).name}: {m.call} — "
+            + (
+                f"시드의 {m.field} 는 {NULL_TEXT}"
+                if m.sample == NULL_TEXT
+                else f"시드의 {m.field} 실제 값 예: {m.sample}"
+            )
             for m in misses[:5]
         )
     )

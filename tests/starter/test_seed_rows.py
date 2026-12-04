@@ -1111,3 +1111,79 @@ def test_the_public_helper_carries_the_seed_count_constants() -> None:
     assert "계약 글의 개수는 코드가 행을 덧붙이기 전 값" in src.content
     hidden = render_contract_case(c, plan, java, audience="hidden")
     assert hidden is not None and "SEED_" not in hidden.content
+
+
+def _null_contract(rules: list[str]) -> dict[str, Any]:
+    """#346 모양 — Order 에 선택 칸 location(어느 범위도 값을 주지 않음 → 시드 SQL 이 넣지 않아 NULL)과 필수 칸 title."""
+    c = _contract()
+    c["entities"][0]["fields"] += [
+        {"name": "title", "type": "string", "refs": ["r1"]},
+        {"name": "location", "type": "string", "refs": ["r1"], "required": False},
+    ]
+    seed = _seed(200, (1, 200, {"status": "READY"}))
+    seed["rules"] = rules
+    c["seed"] = [seed]
+    return c
+
+
+def test_rule_text_giving_a_format_to_a_column_the_seed_leaves_null_is_dropped() -> None:
+    """2026-11-27 알파 v7c89-1 (#346): 규칙 글 'location은 … (자동 생성: location-{id})' — 시드 SQL 은 선택 칸 location 을 넣지 않아
+    NULL 인데, 규칙 글 검사는 선택 칸도 '<칸>-<id>' 로 채운다고 봐 통과시켰다. 시작 코드 테스트가 'location-1' 을 단언해 재생성 예산을
+    다 썼다. '어느 칸을 채우는가'를 시드 SQL 과 같은 정의로 본다 — 비운 칸의 형식을 말하는 글은 빼고, 비었다고 말하는 글은 둔다.
+    시드 줄은 비운 칸을 적는다."""
+    java = load_template(JAVA).manifest
+    c = _null_contract(
+        [
+            "location은 행마다 고유한 값 (자동 생성: location-{id})",  # 실제는 NULL → 뺌
+            "location 은 처음엔 비어 있음 (배정 전)",  # 맞는 말 → 둠
+            "title 은 item-{id} 형식",  # 채우는 칸의 틀린 형식 → 뺌 (범위 없는 칸도 본다)
+        ]
+    )
+    fitted, _, notes = fit_seed(
+        TaskContract.model_validate(c), _cases(("hc1", [_rows(2, status="READY")])), java
+    )
+    assert fitted.seed[0].rules == ["location 은 처음엔 비어 있음 (배정 전)"]
+    assert _has(
+        notes, "'location은 행마다 고유한 값", "location 는 시드가 넣지 않아 비어 있다(NULL)"
+    )
+    assert _has(notes, "'title 은 item-{id} 형식'", "'title-<id>'")
+    entity = fitted.entities[0]
+    line = seed_markdown(fitted.seed[0], entity.name, entity)
+    assert "비어 있는 필드(NULL, 시드가 넣지 않음): `location`" in line
+    assert "`title`='title-<id>'" in line and "location-" not in line
+    sql = render_seed_sql(fitted, load_template(JAVA).manifest)
+    assert (
+        sql is not None and "location" not in sql.content
+    )  # 시드 SQL 은 그 칸을 넣지 않는다 (줄과 같은 정의)
+
+
+def test_seed_literal_misses_see_getter_and_json_assertions_and_null_columns() -> None:
+    """#346: ② 수리 안내가 저장소 조회 꼴(findBy…("값"))만 봐 getter 단언·jsonPath 단언을 못 봤고, 시드가 비운 칸이면 건너뛰었다.
+    세 꼴을 모두 보고, 비운 칸이면 '비어 있음(NULL)' 으로 짚는다. 시드에 있는 값을 단언하면 짚지 않는다."""
+    from task_spec.schemas import GeneratedFile
+    from task_spec.starter.seed_sql import NULL_TEXT
+    from task_spec.starter.static_check import seed_literal_misses
+
+    contract = TaskContract.model_validate(_null_contract([]))
+
+    def misses(code: str):  # type: ignore[no-untyped-def]
+        path = "src/test/java/com/example/service/ExistingDataTest.java"
+        return [
+            (m.field, m.literal, m.sample)
+            for m in seed_literal_misses([GeneratedFile(path=path, content=code)], contract)
+        ]
+
+    null = ("location", "location-1", NULL_TEXT)
+    assert misses(
+        'assertThat(orderRepository.findById(1L).orElseThrow().getLocation()).isEqualTo("location-1");'
+    ) == [null]
+    assert misses('assertEquals("location-1", order.getLocation());') == [null]
+    assert misses(
+        'mockMvc.perform(get("/orders")).andExpect(jsonPath("$[0].location").value("location-1"));'
+    ) == [null]
+    assert misses('orderRepository.findByLocation("location-1");') == [null]
+    assert misses('assertThat(order.getTitle()).isEqualTo("item-1");') == [
+        ("title", "item-1", "'title-1', 'title-2', 'title-3'")
+    ]
+    assert not misses('assertThat(order.getTitle()).isEqualTo("title-1");')
+    assert not misses('assertThat(order.getStatus()).isEqualTo("READY");')

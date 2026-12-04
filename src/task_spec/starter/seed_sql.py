@@ -120,6 +120,21 @@ def _insert_fields(m: Entity, s: SeedRule) -> list[ContractField]:
     return [f for f in m.fields if f.name != "id" and (f.name in grouped or f.required)]
 
 
+# 시드가 넣지 않는 칸의 실제 값 — 시드 줄·규칙 글 검사·② 수리 안내가 같은 말로 쓴다 (#346)
+NULL_TEXT = "비어 있음(NULL — 시드가 넣지 않음)"
+
+
+def null_fields(m: Entity, s: SeedRule) -> list[ContractField]:
+    """시드가 넣지 않는 칸(NULL) — id 를 뺀 필드 중 _insert_fields 에 없는 것(어느 범위도 값을 주지 않는 선택 칸). '어느 칸을 채우는가'는
+    이 정의(_insert_fields 와 그 나머지) 하나로 본다 — 2026-11-27 알파 v7c89-1 (#346): 시드 줄은 비운 칸을 말하지 않고, 규칙 글 검사는
+    선택 칸도 '<칸>-<id>' 로 채운다고 봐 'location 은 … (자동 생성: location-{id})' 를 통과시켰다. 시작 코드 테스트가 그 값을 단언해
+    재생성 예산을 다 썼다 (실제 location 은 NULL)."""
+    if s.rows <= 0:
+        return []
+    inserted = {f.name for f in _insert_fields(m, s)}
+    return [f for f in m.fields if f.name != "id" and f.name not in inserted]
+
+
 def _value(f: ContractField, row: int, group: dict[str, object], fk_rows: dict[str, int]) -> object:
     if f.name in group:
         return group[f.name]
@@ -292,6 +307,19 @@ def seed_column_values(contract: TaskContract) -> dict[str, set[str]]:
                 if v is not None:
                     out.setdefault(name, set()).add(str(v))
     return out
+
+
+def seed_null_columns(contract: TaskContract) -> set[str]:
+    """시드가 어느 엔티티에서도 값을 넣지 않는 칸 이름 (null_fields) — seed_column_values 와 짝. 같은 이름 칸은 합친다: 다른 엔티티가
+    값을 넣는 이름은 빼는 너그러운 쪽."""
+    entities = {m.entity_id: m for m in contract.entities}
+    nulls = {
+        f.name
+        for s in contract.seed
+        if (m := entities.get(s.entity_id)) is not None
+        for f in null_fields(m, s)
+    }
+    return nulls - set(seed_column_values(contract))
 
 
 def schema_problems(

@@ -58,7 +58,13 @@ from task_spec.starter.hygiene import hygiene_hits
 from task_spec.starter.py_helpers import command_name, py_ident
 from task_spec.starter.render import README, render_params
 from task_spec.starter.seed_rows import peak_reasons
-from task_spec.starter.seed_sql import schema_problems, seed_column_values, time_kind
+from task_spec.starter.seed_sql import (
+    NULL_TEXT,
+    schema_problems,
+    seed_column_values,
+    seed_null_columns,
+    time_kind,
+)
 from task_spec.starter.skeleton import (
     APP,
     ENDPOINTS,
@@ -1068,6 +1074,30 @@ _FINDER_LITERAL = re.compile(
     r"\.(?:find|exists|count|delete)(?:All|First|Top\d*)?By([A-Z][A-Za-z0-9]*?)(?:IgnoreCase)?"
     r"\(\s*\"((?:[^\"\\]|\\.)*)\"\s*\)"
 )
+_JAVA_STR = r"\"((?:[^\"\\]|\\.)*)\""
+# 시드 행의 칸 값을 단언하는 꼴 (#346) — getter 단언 두 가지와 MockMvc jsonPath. 2026-11-27 v7c89-1: assertThat(robot.getLocation())
+# .isEqualTo("location-1") 을 수리 안내가 못 봐(조회 꼴만 봤다) 다시 만들어도 같은 단언을 썼다
+_GETTER_ASSERT = re.compile(
+    rf"assertThat\(\s*[\w.()\[\]]*?\.(?:get|is)([A-Z]\w*)\(\)\s*\)\s*\.isEqualTo\(\s*{_JAVA_STR}\s*\)"
+)
+_GETTER_EQUALS = re.compile(
+    rf"assertEquals\(\s*{_JAVA_STR}\s*,\s*[\w.()\[\]]*?\.(?:get|is)([A-Z]\w*)\(\)\s*\)"
+)
+_JSONPATH_VALUE = re.compile(
+    rf"jsonPath\(\s*\"\$[^\"]*?\.(\w+)\"\s*\)\s*\.value\(\s*{_JAVA_STR}\s*\)"
+)
+
+
+def _seed_value_uses(content: str) -> list[tuple[str, str, str, bool]]:
+    """테스트 글에서 시드 칸 값을 쓰는 곳 — (그 글, 칸 이름 후보, 글자 값, 대소문자 무시)."""
+    out = [
+        (m.group(0).lstrip("."), m.group(1), m.group(2), "IgnoreCase(" in m.group(0))
+        for m in _FINDER_LITERAL.finditer(content)
+    ]
+    out += [(m.group(0), m.group(1), m.group(2), False) for m in _GETTER_ASSERT.finditer(content)]
+    out += [(m.group(0), m.group(2), m.group(1), False) for m in _GETTER_EQUALS.finditer(content)]
+    out += [(m.group(0), m.group(1), m.group(2), False) for m in _JSONPATH_VALUE.finditer(content)]
+    return out
 
 
 def _natural(value: str) -> list[object]:
@@ -1097,28 +1127,33 @@ def seed_literal_misses(
         return []
     fields = {f.name.lower(): f.name for m in contract.entities for f in m.fields}
     values: dict[str, set[str]] | None = None
+    nulls: set[str] = set()
     out: list[SeedLiteralMiss] = []
     for f in files:
         if "/test/" not in f"/{f.path}" or not f.path.endswith(".java"):
             continue
-        for m in _FINDER_LITERAL.finditer(f.content):
-            name = fields.get(m.group(1).lower())
+        for call, candidate, literal, ignore_case in _seed_value_uses(f.content):
+            name = fields.get(candidate.lower())
             if name is None:
                 continue  # 칸 이름이 아닌 조회 (중첩 경로·여러 칸 조건)
             if values is None:
                 values = seed_column_values(contract)
-            literal = m.group(2)
-            if name not in values:
-                continue
-            if "IgnoreCase(" in m.group(0):
-                found = literal.lower() in {v.lower() for v in values[name]}
-            else:
-                found = literal in values[name]
-            if not found:
+                nulls = seed_null_columns(contract)
+            if name in values:
+                if ignore_case:
+                    found = literal.lower() in {v.lower() for v in values[name]}
+                else:
+                    found = literal in values[name]
+                if found:
+                    continue
                 sample = ", ".join(f"'{v}'" for v in sorted(values[name], key=_natural)[:3])
-                miss = SeedLiteralMiss(f.path, m.group(0).lstrip("."), name, literal, sample)
-                if miss not in out:
-                    out.append(miss)
+            elif name in nulls:  # 시드가 넣지 않는 칸 — 어떤 글자 값도 시드 행에 없다 (#346)
+                sample = NULL_TEXT
+            else:
+                continue
+            miss = SeedLiteralMiss(f.path, call, name, literal, sample)
+            if miss not in out:
+                out.append(miss)
     return out
 
 
