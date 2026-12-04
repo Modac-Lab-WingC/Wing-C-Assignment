@@ -115,3 +115,31 @@ def test_render_fails_rather_than_publish_a_wrong_map(monkeypatch: pytest.Monkey
     monkeypatch.setattr(render, "code_map_problems", lambda md, files: ["가상 불일치"])
     with pytest.raises(RenderError, match="맞지 않음"):
         with_code_map("# 가상\n", FILES)
+
+
+JAVA_ANNOTATED = """package com.example.web;
+
+public class OrderController {
+    public ResponseEntity<?> getApiOrders(@RequestParam(name = "limit", required = false) Long limit, @RequestParam(name = "after", required = false) String after) {
+        return null;
+    }
+
+    public ResponseEntity<Void> act(@RequestHeader("X-Actor") String actor,
+            @jakarta.validation.constraints.Pattern(regexp = "^(a|b)\\\\)$") String code,
+            @Valid @RequestBody List<@NotNull OrderLine> lines) {
+        return null;
+    }
+}
+"""
+
+
+def test_java_signatures_drop_annotations_with_arguments() -> None:
+    """#158 — 매개변수를 `[^)]*` 로 잡아 애너테이션 인자 안의 첫 ')' 에서 끊겼다. 괄호 짝으로 끝을 찾고 애너테이션은 인자째 뺀다
+    (문자열 안의 괄호·패키지 이름이 붙은 애너테이션·제네릭 안 애너테이션 포함)."""
+    from task_spec.starter.code_map import java_items
+
+    items = {i.name: i.text for i in java_items(JAVA_ANNOTATED)}
+    assert items["getApiOrders"] == "ResponseEntity<?> getApiOrders(Long limit, String after)"
+    assert (
+        items["act"] == "ResponseEntity<Void> act(String actor, String code, List<OrderLine> lines)"
+    )
