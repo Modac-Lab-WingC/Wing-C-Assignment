@@ -24,10 +24,10 @@ import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Protocol, cast
+from typing import Any, Protocol, TypeVar, cast
 
 import yaml
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError, model_validator
 
 from task_spec.interview.errors import OutputRejected
 from task_spec.interview.frame_leaks import FLAG_FRAME_LEAK, frame_leak_flags
@@ -431,6 +431,58 @@ def template_json(template: Template) -> str:
     )
 
 
+_M = TypeVar("_M", bound=BaseModel)
+# 재료 출력의 위조 토큰 재요청 문구 (#353 L14) — 칸 위치만 싣는다 (글은 모델 출력 조각)
+KNOWN_TOKENS_ONLY = (
+    "입력에 나온 가명화 토큰만 그대로 쓰고, 없는 토큰은 만들지 말고 일반 낱말로 바꿔 다시 쓴다"
+)
+
+
+def _new_token_paths(value: Any, allowed: frozenset[str], path: str = "") -> list[str]:
+    """allowed 밖의 가명화 토큰([ORG_9] 같은)이 든 칸 경로 — llm.hanja.cjk_paths 와 같은 꼴."""
+    if isinstance(value, str):
+        return (
+            [path or "(root)"] if {m.group(0) for m in TOKEN_RE.finditer(value)} - allowed else []
+        )
+    if isinstance(value, list):
+        return [
+            p for i, v in enumerate(value) for p in _new_token_paths(v, allowed, f"{path}[{i}]")
+        ]
+    if isinstance(value, dict):
+        return [
+            p
+            for k, v in value.items()
+            for p in _new_token_paths(v, allowed, f"{path}.{k}" if path else str(k))
+        ]
+    return []
+
+
+def known_tokens_only(model: type[_M], allowed: frozenset[str]) -> type[_M]:
+    """model 에 '입력에 없던 가명화 토큰 금지' 검증을 더한 하위 모델 — llm.call 의 출력 모델로만 쓴다 (한자의 llm.hanja.korean_only 와
+    같은 길: 형식 재요청으로 한 번 더 받고, 또 나오면 SchemaViolation — 부르는 쪽의 모델 오류 처리를 그대로 탄다).
+    #353 L14: 재료에 위조 토큰이 하나 있으면 재료 분석·함정 틀이 입력 검사(stored_json)에서 둘 다 '자동 실패'로 끝나고 사유도 남지
+    않았다. 위조 토큰은 저장된 재료에 남아, 승인되면 회사 사례로 등록돼 다시 쓸 때는 '그 재료의 토큰'으로 허용됐다."""
+
+    class Known(model):  # type: ignore[valid-type,misc]
+        @model_validator(mode="after")
+        def _no_new_tokens(self) -> Any:
+            if paths := _new_token_paths(self.model_dump(mode="json"), allowed):
+                raise ValueError(
+                    f"입력에 없는 가명화 토큰이 든 칸 {', '.join(paths[:5])} — {KNOWN_TOKENS_ONLY}"
+                )
+            return self
+
+    Known.__name__ = Known.__qualname__ = model.__name__
+    return Known
+
+
+def _plain(model: type[_M], value: BaseModel) -> _M:
+    """검증용 하위 모델 인스턴스 → 원래 모델 (상태·저장 칸에 하위 모델이 들어가지 않게 — llm.hanja.call_korean 과 같게)."""
+    return model.model_construct(
+        _fields_set=value.model_fields_set, **{k: getattr(value, k) for k in model.model_fields}
+    )
+
+
 async def prepare_coding_incident(
     incident: PublicIncident,
     template: Template,
@@ -480,14 +532,17 @@ async def prepare_coding_incident(
         ontology_version=ontology_version,
     )
     converted: list[str] = []  # v3 초안을 저장 모델로 바꾸며 고친 것
+    # 입력(지시문·예시·인터뷰 글)에 나온 토큰만 받는다 — 위조 토큰은 형식 재요청 (#353 L14)
+    tokens = frozenset(
+        m.group(0) for m in TOKEN_RE.finditer("\n".join(x.content for x in assembled.messages))
+    )
     if drafted:
-        draft = await call_korean(
-            llm, assembled, cast("type[FeatureSeedDraftV3]", prompt.output_model)
-        )
-        (raw, converted), made = seed_from_draft(draft.parsed), draft.provenance
+        model = cast("type[FeatureSeedDraftV3]", prompt.output_model)
+        draft = await call_korean(llm, assembled, known_tokens_only(model, tokens))
+        (raw, converted), made = seed_from_draft(_plain(model, draft.parsed)), draft.provenance
     else:
-        result = await call_korean(llm, assembled, FeatureSeed)
-        raw, made = result.parsed, result.provenance
+        result = await call_korean(llm, assembled, known_tokens_only(FeatureSeed, tokens))
+        raw, made = _plain(FeatureSeed, result.parsed), result.provenance
     seed, fitted = fit_seed_to_template(raw, manifest, hidden_terms=incident.hidden_terms)
     notes = [*converted, *fitted]
     seed = seed.model_copy(update={"reviewed": False, "starter": None, "task_shape": "code"})

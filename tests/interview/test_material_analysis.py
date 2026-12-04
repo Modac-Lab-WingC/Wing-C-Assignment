@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import json
 import shutil
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -199,6 +200,45 @@ async def test_a_failed_analysis_does_not_stop_the_task(analysis_session: Any) -
     session, _ = analysis_session
     spec = await _generate(session, ValueError("가상 분석 실패"))
     assert FAILED in spec["review_flags"]
+
+
+def test_known_tokens_only_accepts_tokens_from_the_input_and_rejects_new_ones() -> None:
+    """#353 L14 — 입력에 나온 가명화 토큰은 받고, 입력에 없던 토큰은 칸 위치와 함께 거절한다 (값은 싣지 않는다)."""
+    from pydantic import ValidationError
+
+    from task_spec.interview.task import KNOWN_TOKENS_ONLY, known_tokens_only
+
+    seed = json.loads(feature_seed_output())
+    model = known_tokens_only(FeatureSeed, frozenset({"[ORG_1]"}))
+    assert model.model_validate({**seed, "naive_impl": "[ORG_1] 의 주문 API 를 그대로 호출한다"})
+    with pytest.raises(ValidationError) as err:
+        model.model_validate({**seed, "naive_impl": "[ORG_9] 의 주문 API 를 그대로 호출한다"})
+    assert "naive_impl" in str(err.value) and KNOWN_TOKENS_ONLY in str(err.value)
+    assert "[ORG_9]" not in str(err.value).split("—")[0]  # 칸 위치만
+
+
+async def test_a_material_with_an_invented_token_is_asked_again_and_then_analyzed(
+    analysis_session: Any,
+) -> None:
+    """#353 L14: 재료에 입력에 없던 토큰([ORG_9])이 있으면 예전에는 재료 분석·함정 틀이 입력 검사에서 둘 다 '자동 실패'로 끝나고
+    사유도 남지 않았으며, 위조 토큰이 저장된 재료에 남았다. 이제 재료 생성이 형식 재요청으로 한 번 더 받고, 고친 재료로 분석까지 돈다."""
+    session, _ = analysis_session
+    await confirmed(session)
+    assert (await session.post("competencies", competency_ids=SELECTED)).status_code == 200
+    session.backend.push(
+        Completion(
+            feature_seed_output(naive_impl="[ORG_9] 의 주문 API 를 그대로 호출해 재고를 줄인다")
+        ),
+        Completion(feature_seed_output()),
+        Completion(_analysis().model_dump_json()),
+    )
+    response = await session.generate(competency_ids=SELECTED)
+    assert response.status_code == 200, response.text
+    spec = response.json()["spec"]
+    assert FAILED not in spec["review_flags"]  # 분석이 돌았다
+    assert any(p["prompt"].startswith(f"{TASK}@") for p in spec["generation_provenance"])
+    assert "[ORG_9]" not in json.dumps(spec, ensure_ascii=False)
+    assert any("입력에 없는 가명화 토큰이 든 칸" in p for p in session.backend.prompts)
 
 
 # ── 보강 질문 (#308 검사 5) ─────────────────────────────────────────
