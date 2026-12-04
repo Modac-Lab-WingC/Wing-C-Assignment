@@ -43,7 +43,12 @@ from task_spec.starter.verify.workspace import (
 
 GRADING_INI = "grading/harness/grader-pytest.ini"
 GRADING_ROOTDIR = "grading/harness"
-COMPILE_PATHS = ("pipeline", "tests", "scripts")  # 문법 확인 대상 (있는 것만)
+COMPILE_PATHS = (
+    "pipeline",
+    "app",
+    "tests",
+    "scripts",
+)  # 문법 확인 대상 (있는 것만 — app 은 FastAPI 템플릿, #374)
 
 
 def python_for(t: Template, timeout: int = 1800) -> Path:

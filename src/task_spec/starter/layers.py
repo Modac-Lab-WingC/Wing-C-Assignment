@@ -89,10 +89,38 @@ PY = Stack(
 )
 
 
+# Python HTTP 백엔드 (FastAPI, #374) — 데이터 Python 층에 PostgreSQL 16 을 더한다 [확정: 2026-12-04 사용자 D4 — 채점 컨테이너가
+# --network none 이라 DB 를 컨테이너 안에. SQLite 는 FOR UPDATE 가 없어 함정 뜻이 바뀐다]. 응시자도 자기 pytest 로 앱을 돌려야 하므로 응시용·
+# 채점용 공통 층에 둔다. 테스트(시작 코드 conftest·채점 하네스)가 일회용 클러스터를 띄운다 — 컨테이너 안은 root 라 postgres 사용자로.
+# 패키지가 기본 클러스터를 만들지 않게 막는다. PGDG 저장소 PostgreSQL 16 (손 예시 delivery-audit-fastapi 와 같은 판).
+PG_BIN = "/usr/lib/postgresql/16/bin"
+PG16 = (
+    "RUN mkdir -p /etc/postgresql-common && echo 'create_main_cluster = false' > /etc/postgresql-common/createcluster.conf "
+    "&& apt-get update && apt-get install -y --no-install-recommends ca-certificates curl "
+    "&& install -d /usr/share/postgresql-common/pgdg "
+    "&& curl -fsSL -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc "
+    '&& echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] '
+    'https://apt.postgresql.org/pub/repos/apt bookworm-pgdg main" > /etc/apt/sources.list.d/pgdg.list '
+    "&& apt-get update && apt-get install -y --no-install-recommends postgresql-16 "
+    "&& apt-get purge -y curl && apt-get autoremove -y && rm -rf /var/lib/apt/lists/*"
+)
+PY_HTTP = Stack(
+    base=PY_IMAGE,
+    install=(PG16, f"ENV PG_BIN={PG_BIN}", *PY.install),
+    grade_script=_script(image_grade_py),
+    candidate_check=PY.candidate_check,
+    scan_skip=PY.scan_skip,
+    grader_setup=(),
+)
+
+
 def stack_for(t: Template) -> Stack:
     if is_java(t.manifest):
         return JAVA
-    return PY if is_python(t.manifest) else NODE
+    if is_python(t.manifest):
+        # 언어가 같아도 HTTP 서버 과제(FastAPI)와 배치 작업 과제(데이터)는 층이 다르다 — PostgreSQL 이 있어야 한다
+        return PY_HTTP if "http" in t.manifest.interfaces else PY
+    return NODE
 
 
 class Podman:

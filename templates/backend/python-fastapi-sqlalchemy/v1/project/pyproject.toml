@@ -1,0 +1,31 @@
+# 템플릿 backend/python-fastapi-sqlalchemy v1 — 잠긴 파일 (과제가 의존성을 더하지 않는다: manifest limits).
+# 버전은 손 예시(FastAPI 판, 2026-11-06 검증)와 같다 — 요청 의존성이 닫히는 시점이 판정을 가르므로 고정한다.
+[project]
+name = "service"
+version = "0.1.0"
+description = "서비스"
+requires-python = ">=3.11,<3.12"
+dependencies = [
+    "fastapi==0.162.0",
+    "starlette==1.10.0",
+    "anyio==4.16.0",
+    "uvicorn[standard]==0.54.0",
+    "sqlalchemy==2.1.8",  # 동기 엔진·동기 Session 만 쓴다 (비동기 확장의 greenlet 은 넣지 않는다)
+    "psycopg[binary]==3.3.8",  # libpq 를 품은 wheel — 시스템 libpq 없이 오프라인으로 돈다
+    "pydantic-settings==2.16.2",
+]
+
+[dependency-groups]
+dev = [
+    "pytest==9.2.0",
+    "httpx==0.28.1",  # 채점 하네스의 HTTP 클라이언트
+    "httpx2==2.16.0",  # TestClient — Starlette 1.10 은 httpx2 를 먼저 쓴다 (httpx 로는 지원 중단 경고)
+]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+# 채점 테스트(grading/·public_tests/)는 채점 설정(grading/harness/grader-pytest.ini)으로만 돈다
+testpaths = ["tests"]
