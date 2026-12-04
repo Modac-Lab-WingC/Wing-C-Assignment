@@ -1,0 +1,380 @@
+# 템플릿 backend/python-fastapi-sqlalchemy v1 (#374 1단계 A — docs/design/starter-templates.md §3, spec-to-code.md §4.1)
+# 근거: 배송 감사 손 예시의 FastAPI 판 (git 밖 data/feature_starters/delivery-audit-fastapi, 2026-11-06 검증 — 가상 데이터). 같은 과제를
+# Python 으로 옮겨 naive·naive-late·accepted 판정 표가 Java 판과 칸 하나 다르지 않았다. 그 뼈대·하네스를 과제와 무관하게 일반화했다.
+# 이 파일은 P1 내부용이다 — 응시용 이미지에는 project/ 만 들어간다.
+# 고정 결정 [확정: 2026-12-04 사용자, #374]
+# - D4: 채점 컨테이너는 --network none 이라 PostgreSQL 16 을 컨테이너 안에서 띄운다. SQLite 는 쓰지 않는다 (FOR UPDATE 가 없어 함정 뜻이 바뀐다 —
+#   손 예시 REPORT §8). 지원자 pytest(project/tests/conftest.py)와 채점 하네스(hidden/harness)가 DATABASE_URL 이 없으면 일회용 클러스터를
+#   스스로 띄운다 (initdb·fsync 끔·유닉스 소켓만·끝나면 지움, root 면 postgres 사용자로). 같은 코드 두 벌: project/tests/local_postgres.py ·
+#   hidden/harness/grader_postgres.py (바이트까지 같다 — tests/starter/test_fastapi_template.py 가 대조).
+# - D5: 시작 코드·계약은 동기 def 엔드포인트 + 동기 SQLAlchemy Session — README 공개 규칙. 손 예시에서 async def 변형은 허용 설계(요청당 연결 1개)까지
+#   멈췄다 (이벤트 루프가 두 번째 자원이 됨 — 채점 환경 조건이지 함정이 아니다).
+# 버전은 손 예시와 같다 (Python 3.11 · FastAPI 0.162.0 · Starlette 1.10.0 · SQLAlchemy 2.1.8 · psycopg 3.3.8 · uvicorn 0.54.0 · anyio 4.16.0 ·
+# pytest 9.2.0 · httpx 0.28.1 — uv.lock 은 `uv lock --exclude-newer 2026-11-06T12:00:00Z` 로 만들어 손 예시 lock 과 같은 판이고, 그 옵션은
+# lock 에서 뺐다 — 남기면 `uv sync`·`uv lock --check` 가 다시 풀려고 한다). 의존성이 닫히는 시점이 판정을 가른다.
+# 하네스는 Java v7 과 같은 일을 한다 (지연·커넥션 추적·커밋/실행 오류 주입·운영 설정 덮어쓰기·동시 요청·케이스 사이 정리·SQL 문 세기) —
+# 실패 사유 코드는 Java v7 과 같은 이름·같은 뜻 (재료가 이 템플릿도 고를 수 있게), how·log_patterns 만 Python 하네스로.
+# 계약 도우미 contract.py(hidden_helper·public_helper)는 코드가 계약에서 쓴다 — starter/py_http_helpers.py (#374 2단계: Java ContractCase 의
+# Python 판, 이름은 snake_case). 아직 없는 것 (#374 3단계): 생성기 프롬프트 gen_*_fastapi (prompt_tasks 가 가리킴).
+# 이미지 층은 starter/layers.py PY_HTTP (Python 층 + PGDG PostgreSQL 16).
+# 1단계 관문 (2026-12-04): 손 예시 숨은 테스트를 이 하네스로 옮겨(incidents/public_v1/references/sw.backend/python-fastapi-sqlalchemy/hidden-tests/template)
+# 실제 검증기·PY_HTTP 층 컨테이너(--network none)에서 참고 구현 3종 × 3회·지연 0·실험 10개 — 손 예시 판정 표와 다른 칸 0.
+# 2단계 이미지 관문 (2026-12-04, eval/starter/run_fastapi_image_gate.py): builder 와 같은 코드(starter/images.py)로 응시용·채점용 이미지를 만들어
+# 참고 구현 3종을 grade — 판정 표 그대로, 렌더한 contract.py 를 쓰는 확인 케이스(hc4·pt3) 모두 통과, 응시용 오프라인 테스트 통과·레이어 금지 경로 0.
+template_id: backend/python-fastapi-sqlalchemy
+version: 1
+stack:
+  language: Python
+  language_version: "3.11"
+  framework: FastAPI 0.162 + SQLAlchemy 2.1 (동기) + psycopg 3.3 + PostgreSQL 16, pytest 9
+  framework_version: "0.162.0"
+  build_tool: uv
+  build_tool_version: "0.13"
+interfaces: [http]
+workspace: /workspace
+commands:
+  build: uv sync --frozen --offline
+  test: python -m pytest -q
+  hidden_test: python -m pytest -c grading/harness/grader-pytest.ini grading/selftest grading/cases public_tests
+  run: python -m tests.local_postgres
+  test_compile: python -m pytest -c grading/harness/grader-pytest.ini --collect-only -q grading/cases public_tests
+
+naming:
+  # 경로 변수는 snake_case 도 허용 ({item_id}) — FastAPI 경로 함수 인자 이름과 같다
+  path: '^/[a-z0-9/\-]*(?:\{[A-Za-z][A-Za-z0-9_]*\}[a-z0-9/\-]*)*$'
+  entity: '^[A-Z][A-Za-z0-9]*$'
+  # JSON 필드는 snake_case — pydantic 모델 속성 이름이 그대로 JSON 키가 된다 (별칭 설정 없이). 손 예시는 Java 계약(camelCase)을 지키려고
+  # alias_generator=to_camel 을 썼다 — 새 과제는 별칭이 틀릴 자리를 만들지 않는다
+  field: '^[a-z][a-z0-9_]*$'
+  table:
+    # 엔티티 → 테이블: 단어 사이 _ 소문자 (DeliveryAuditLog → delivery_audit_log). SQLAlchemy 는 기본 규칙이 없어 __tablename__ 을 적는다 —
+    # 계약(README)의 테이블 이름 그대로. PostgreSQL 은 따옴표 없는 이름을 소문자로 접는다
+    style: snake
+    unquoted_case: lower
+    reserved: [order, user, group, select, table, from, where, check, column, default, values, value, key,
+               limit, offset, union, join, references, primary, foreign, constraint, end, case, all, any,
+               year, month, day]
+    declare_patterns:
+      - '\bcreate\s+table\s+(?:if\s+not\s+exists\s+)?[`"]?(\w+)'
+      - '__tablename__\s*=\s*[''"](\w+)[''"]'
+    # 외래 키 선언 — FOREIGN KEY (칸) 과 칸 정의 안의 REFERENCES (PostgreSQL 에서 흔한 꼴). 계약 foreign_keys 에 없으면 시작 코드 재요청
+    fk_patterns:
+      - '\bforeign\s+key\s*\(\s*[`"]?(\w+)'
+      - '(?m)^\s*(?!(?:foreign|constraint|primary|unique|check)\b)"?(\w+)"?\s+\w+(?:\s*\([^)\n]*\))?[^,;\n]*?\breferences\s'
+
+# 오버레이 kind 별로 쓸 수 있는 경로 (프로젝트 기준 상대 경로, glob). ref = ref_naive·ref_accepted.
+fill_slots:
+  starter:
+    - app/**/*.py
+    - db/schema.sql
+    - db/seed.sql
+    - tests/**/*.py
+    - docs/**
+  public_test:
+    - public_tests/**/*.py
+  hidden:
+    - grading/cases/**/*.py
+    - grading/grader-params.json
+  ref:
+    - app/**/*.py
+    - db/schema.sql
+    - db/seed.sql
+# 시드 SQL 은 코드가 계약 시드(행 수·id 범위별 처음 값)에서 쓴다 (starter/seed_sql.py). 아래 두 문장은 PostgreSQL 16.13 에서 확인 (2026-12-04:
+# identity 열에 id 를 직접 넣고 RESTART WITH 뒤 새 행이 다음 번호). 주석뿐인 schema.sql·seed.sql 은 app/db.py init_db 가 건너뛴다 (init_scripts 불필요)
+seed_sql:
+  path: db/seed.sql
+  schema_path: db/schema.sql
+  column_style: snake
+  restart: "ALTER TABLE {table} ALTER COLUMN id RESTART WITH {next};"
+  id_column: "id BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY"
+# 숨은·공개 테스트 도우미 — 코드가 이 과제의 계약에서 쓴다 (starter/py_http_helpers.py). 숨은 판: 케이스 범위 HC…_FIRST·상태 전이 NEXT_OK_…·
+# 헤더 값 HEADER_…·ok_headers()·테이블 TABLE_…·계약 API 호출 함수(snake_case)와 <함수>_body(응답)·peak(…)·session_path_statements(…).
+# 공개 판: 공개 몫 행 PUBLIC_…·맞춘 시드 행 수 SEED_…·날짜 값 <엔티티>_<칸>_of(row) (동시 요청·테이블 없음)
+hidden_helper:
+  path: grading/cases/contract.py
+  package: cases
+public_helper:
+  path: public_tests/contract.py
+  package: public_tests
+# 계약 계획(plan_contract) 입력의 템플릿 설명에 붙는다
+contract_guide:
+  - "요청·응답 본문 필드 이름은 snake_case(예: tracking_no, created_at) — pydantic 모델 속성 이름이 그대로 JSON 키가 된다. 경로 변수도 snake_case(예: /items/{item_id})."
+# 템플릿에 없는 라이브러리 · 동기 Session 밖의 DB 접근 · 채점 자리 import — 시작 코드·참조 구현이 쓰면 실행 전에 재요청
+unavailable_imports:
+  # 비동기 엔진(AsyncSession)은 D5 로 쓰지 않는다 — greenlet 도 없다
+  - '^\s*(?:import|from)\s+(?:sqlalchemy\.ext\.asyncio|asyncpg|aiosqlite|psycopg2|databases|sqlmodel|alembic|requests|aiohttp|redis|celery|pandas|polars|duckdb)\b'
+  - '^\s*(?:import|from)\s+(?:harness|cases|public_tests)\b'
+# 시작 코드의 기존 기능 테스트가 HTTP API 를 부르는 곳 — TestClient (`client.get("/…")`·`client.patch(f"/items/{item_id}", …)`, 그룹 method,
+# 매치 끝 = 경로 인자 — 작은따옴표·f-글자도 정적 검사가 경로로 읽는다). 새 API 를 부르면 새 기능을 구현한 것
+starter_test_calls:
+  - '\bclient\.(?P<method>get|post|put|patch|delete)\(\s*(?=[fF]?["''])'
+# 시작 코드의 기존 기능 테스트 파일 — 위 호출·발급 값이 필요한 기존 API 호출을 보는 곳 (기본은 경로의 /test/ — Java 꼴)
+starter_tests: [tests/**/*.py]
+# 운영 설정 모듈 — pydantic Settings 필드 기본값(db_pool_size: int = 5)을 설정 키로 읽는다 (운영 값 검사·하네스가 덮는 설정 검사, yml 의 자리)
+settings_files: [app/config.py]
+# 어느 오버레이도 덮어쓸 수 없다 — 의존성·엔진/세션(하네스가 app.db.engine 을 쓴다)·테스트 DB 수명
+locked:
+  - pyproject.toml
+  - uv.lock
+  - app/db.py
+  - tests/conftest.py
+  - tests/local_postgres.py
+# hidden 외의 오버레이는 쓸 수 없다 (채점 하네스·케이스·조절값 자리)
+reserved:
+  - grading/**
+# 채점용 이미지 조립 때 hidden/ 을 둘 곳 — harness·selftest 는 잠긴 템플릿 파일, cases·params 는 과제 오버레이
+hidden_layout:
+  harness: grading/harness
+  selftest: grading/selftest
+  cases: grading/cases
+  params: grading/grader-params.json
+limits:
+  max_files: 60
+  max_file_bytes: 100000
+  max_total_bytes: 600000
+  allow_dependency_changes: false
+# 이미지 층 (starter-templates.md §6.1 [확정: 2026-11-07 사용자]) — 템플릿·응시용 이미지에는 project/ 와 의존성(/opt/venv)만.
+# PostgreSQL 16 실행 파일은 런타임 층(응시용·채점용 공통 — 지원자 pytest 도 DB 를 띄운다)에 둔다 (starter/layers.py, PG_BIN). 하네스는 응시용과 같은 의존성만 쓴다.
+image:
+  template_layer: [project/]
+  grader_only: [hidden/, manifest.yaml, README.tpl.md]
+  grader_only_dependencies: []
+# 숨은 테스트 케이스 정적 검사 (spec-to-code §6) — 케이스는 공개 계약(HTTP)으로만 판정한다
+hidden_rules:
+  # 통과 조건(expect)에 이름을 써도 되는 조절값 — 채점이 밖에서 볼 수 있는 시간 한도만 (#180)
+  observable_params: [request_timeout_s, await_timeout_ms]
+  # 지원자 구현(app…)·지원자 테스트(tests…)를 import 하지 않고, DB 를 직접 읽지 않는다 (하네스 db 만)
+  forbidden_imports:
+    - '^\s*(?:from|import)\s+(?:app|tests)\b'
+    - '^\s*(?:from|import)\s+(?:sqlalchemy|psycopg)\b'
+  reason_patterns:
+    - '\breason\(\s*[''"]([a-z0-9_]+)[''"]'
+  # 단언 사유 표시 (코드, 문구) — 한 케이스 파일에 같은 쌍이 둘이면 사유가 잘못 붙었을 수 있어 다시 쓰게 한다
+  reason_labels:
+    - '\breason\(\s*[''"]([a-z0-9_]+)[''"]\s*,\s*f?[''"]((?:[^''"\\]|\\.)*)[''"]'
+  # 오류 주입이 가리키는 테이블 — 정규식(re.compile)·fail_statement·fail_commit 의 표 인자 글. 계약 테이블만
+  string_literal: '(?:re\.compile\(\s*r?|fail_(?:statement|commit)\(\s*["''](?:insert|update|delete)["'']\s*,\s*)["'']((?:[^"''\\\n]|\\.)*)["'']'
+  table_refs:
+    - '^(?:\^|\(\?[a-z]+\))*(?:\s|\\s[*+]?)*(?:update|insert(?:\s|\\s[*+]?)+into|delete(?:\s|\\s[*+]?)+from)(?:\s|\\s[*+]?)+(?:\\?"|[`"])?(\w+)'
+    - '^(\w+)$'
+  # 케이스가 하네스 send·get 으로 직접 부르는 곳 (경로 인자는 큰·작은따옴표·f-글자) — 계약 API 밖이면 재요청. 도우미 함수 호출은 계약 그대로라 보지 않는다
+  http_calls:
+    - '(?<![\w.])send\(\s*["''](?P<method>[A-Z]+)["'']\s*,\s*'
+    - '(?<![\w.])get\(\s*(?=[fF]?["''])'
+  # 사유를 붙이면 안 되는 단언 — 모든 실패를 세는 Burst.wrong(...) (운영 조건 사유는 Burst.failures(...) 에)
+  reason_not_on: ['\bBurst\.wrong\(']
+  reason_not_on_note: "Burst.wrong(…) 은 500·시간 초과·규칙 불일치를 모두 센다 — 운영 조건 사유는 Burst.failures(…) 단언에, 규칙 불일치는 Burst.mismatches(…) 단언에 (사유 없이) 붙인다"
+
+# 버스트 케이스가 요청마다 다른 시드 행을 쓰려면 필요한 행 수 = 이 조절값들의 곱
+burst_rows: [concurrency, bursts]
+
+# 하네스 조절값 — HiddenPlan.harness 의 키 (Java v7 과 같은 이름·같은 뜻). config_keys 는 하네스 grader_core.OPERATING 과 같아야 한다
+# (tests/starter/test_fastapi_template.py) — 앱 설정 필드(app/config.py) 이름이고, 하네스가 앱을 import 하기 전에 그 대문자 환경 변수로 넣는다.
+# 표기 패턴은 Java 설정 꼴(재료 자료가 Hikari·Tomcat 꼴로 적힌 것)과 Python 설정 꼴을 함께 읽는다.
+harness_params:
+  - name: pool_size
+    kind: int
+    description: 운영 DB 연결 풀 최대 연결 수 — 채점 때 앱 설정으로 넣는다 (db_pool_size, 넘침 0)
+    minimum: 1
+    maximum: 500
+    required: true
+    visible: true
+    spec_patterns:
+      - 'maximum-pool-size\s*:\s*(\d+)'
+      - 'maximumPoolSize\s*[=:]\s*(\d+)'
+      - 'hikari\.maximum-pool-size\s*=\s*(\d+)'
+      - '\b(?:db_)?pool_size\s*[=:]\s*(\d+)'
+      - '\bDB_POOL_SIZE\s*[=:]\s*(\d+)'
+      - '(?:DB|데이터베이스)\s*연결\s*(?:최대\s*(?:값|크기|수)?|수)\s*(?:은|는|:|=)?\s*(\d+)'
+      - '최대\s*연결\s*수\s*(?:은|는|:|=)?\s*(\d+)'
+    spec_columns: ['(?:maximum_)?pool_size', 'max_pool(?:_size)?']
+    config_keys: [db_pool_size]
+  - name: connection_timeout_ms
+    kind: int
+    description: DB 연결 획득 대기 한도 (ms) — 얼마나 기다리면 실패로 칠지의 측정 기준. 값이 없으면 앱 설정값(기본 30초). 보이지 않을 때는 빌드가 실험으로 정한다 (계획에 넣지 않음)
+    # 빌드 보정 사다리(starter/calibrate.py 2000·1000·500·250)와 Java 템플릿과 같은 하한. SQLAlchemy 는 더 짧아도 되지만 허용 구현이 흔들린다
+    minimum: 250
+    maximum: 60000
+    required: false
+    visible: false
+    spec_patterns:
+      - 'connection-timeout\s*:\s*(\d+)'
+      - 'connectionTimeout\s*[=:]\s*(\d+)'
+      - '연결\s*획득\s*대기\D{0,8}?(\d+)\s*ms'
+    config_keys: [db_pool_timeout_s]
+  - name: server_threads
+    kind: int
+    description: 요청 처리 스레드 최대 수 (동기 엔드포인트를 실행하는 스레드 풀 — request_threads)
+    minimum: 1
+    maximum: 1000
+    required: false
+    visible: true
+    spec_patterns:
+      - 'threads\s*:\s*max\s*:\s*(\d+)'
+      - 'tomcat\.threads\.max\s*[=:]\s*(\d+)'
+      - 'maxThreads\s*[=:]\s*(\d+)'
+      - '\brequest_threads\s*[=:]\s*(\d+)'
+      - '\bREQUEST_THREADS\s*[=:]\s*(\d+)'
+      - '\btotal_tokens\s*=\s*(\d+)'
+      - '요청\s*처리\s*스레드\s*(?:수\s*)?(?:은|는|:|=)?\s*(\d+)'
+    config_keys: [request_threads]
+  - name: concurrency
+    kind: int
+    description: 버스트 한 번의 동시 요청 수 (운영 피크와 같은 값)
+    minimum: 1
+    maximum: 500
+    required: true
+    visible: true
+    spec_patterns:
+      - '동시\s*(?:요청|처리)\s*(?:수\s*)?(?:은|는|:|=)?\s*(?:최대\s*)?([\d,]+)\s*건'
+      - 'activeRequests\s*=\s*(\d+)'
+      - 'in[-_ ]?flight\s*[=:]?\s*(\d+)'
+      - 'concurrent(?:_requests)?\s*[=:]\s*(\d+)'
+    spec_columns: ['in_?flight(?:_requests)?', 'concurrent(?:_requests)?', 'active_?requests', '동시\s*요청(?:\s*수)?']
+  - name: bursts
+    kind: int
+    description: 버스트 반복 수 (기본 3)
+    minimum: 1
+    maximum: 10
+    required: false
+    default: 3
+  - name: query_delay_ms
+    kind: int
+    description: SQL 문마다 더하는 지연 (기본 20). 연결 대기 사유(pool_acquire_timeout)에서 보이지 않을 때는 빌드가 실험으로 정한다 (계획에 넣지 않음)
+    minimum: 0
+    maximum: 200
+    required: false
+    default: 20  # HARNESS.md 대로 케이스가 params.int("query_delay_ms", 20) — 성립 검사도 같은 20
+  - name: request_timeout_s
+    kind: int
+    description: 채점 클라이언트의 요청 하나 시간 한도 (기본 = max(30, connection_timeout_ms × 2 / 1000 + 5))
+    minimum: 1
+    maximum: 120
+    required: false
+    default_expr: "max(30, connection_timeout_ms * 2 / 1000 + 5)"  # grader_core.REQUEST_TIMEOUT 과 같은 계산
+  - name: await_timeout_ms
+    kind: int
+    description: 비동기 설계를 위해 결과를 기다리는 최대 시간 (기본 5000)
+    minimum: 0
+    maximum: 30000
+    required: false
+
+# 의도한 실패 사유 — HiddenPlan.cases[].intended_reason 은 이 코드만 (Java v7 과 같은 코드·같은 뜻). 케이스가 단언 메시지에 붙인
+# [reason:<code>](reason(code, 설명))를 채점이 JUnit 실패 메시지에서 읽는다.
+failure_reasons:
+  - code: pool_acquire_timeout
+    assert_on: ['Burst\.failures\(']
+    description: DB 연결 풀에서 연결을 얻지 못해 시간 초과
+    log_patterns:
+      - 'QueuePool limit of size \d+ overflow \d+ reached, connection timed out'
+      - 'sqlalchemy\.exc\.TimeoutError'
+      - '\[reason:pool_acquire_timeout\]'
+    requires: ['\bpeak\(', 'Burst\.(?:rounds|fire)\(']
+    how: 운영 피크를 peak(…)(없으면 Burst.rounds(concurrency, bursts, …))로 재현한다 (동시 요청 수만큼씩 버스트 수만큼, 요청마다 다른 행). 사유는 Burst.failures(…) 단언에
+    feasible:
+      - when: "concurrency >= pool_size"
+        why: 흔한 구현은 요청마다 연결을 쥔 채 하나 더 기다린다 — 동시 요청 수가 풀 크기 이상이어야 연결이 바닥난다
+    tunes: [connection_timeout_ms, query_delay_ms]
+  - code: db_per_request
+    assert_on: ['session_path_statements\(']
+    assert_not_on: ['Burst\.failures\(']
+    description: 요청마다 DB 를 씀 — 세션 하나로 업무 API 를 차례로 부르는 동안 업무 표 밖 SQL 문이 요청 수 이상
+    log_patterns: ['\[reason:db_per_request\]']
+    requires: ['session_path_statements\(']
+    how: 세션 하나(new_session())로 session_path_statements(session, n) 을 불러 업무 표 밖 SQL 문 수가 n 보다 작은지 본다 (n 은 20 안팎 — 동시 요청·지연·오류 주입 없이). 사유는 그 단언에
+  - code: request_timeout
+    assert_on: ['Burst\.failures\(']
+    description: 채점 클라이언트 요청이 시간 한도 안에 끝나지 않음
+    log_patterns: ['over request limit', 'ReadTimeout', '\[reason:request_timeout\]']
+    how: 케이스 data 가 버스트면 동시 요청(peak(…))으로, 아니면 지연 없이 같은 요청을 한 번 보내 데운 뒤 지연을 주입(db.query_delay_ms)하고 Burst.fire(1, …) 로 한 번 보낸다 (버스트가 아닌 케이스에 peak 를 쓰면 올바른 구현도 동시 부하로 시간 초과). 사유는 Burst.failures(…) 단언에
+    feasible:
+      - when: "rows * query_delay_ms >= 1000 * request_timeout_s"
+        why: 흔한 구현(행마다 쿼리 한 번)의 시간 ≈ 행 수 × 쿼리 지연 — 요청 한도 이상이어야 시간 초과로 떨어진다
+  - code: server_error
+    description: 기대한 응답 대신 5xx
+    log_patterns: ['\[reason:server_error\]']
+    how: 규칙을 통과하는 요청(NEXT_OK_…)을 보내고 5xx 가 없는지 본다. 사유는 상태 코드 단언에
+  - code: rollback_left_success
+    assert_not_on: ['Burst\.failures\(']
+    description: 롤백된 변경에 성공 기록이 남음
+    log_patterns: ['\[reason:rollback_left_success\]']
+    requires: ['\bfail_commit\(', '\bfail_statements?\s*[(=]']
+    how: 규칙을 통과하는 요청(NEXT_OK_…)을 with db.fail_commit("update", TABLE_<대상>) 블록 안에서 보내 저장 단계(COMMIT) 실패를 주입한다 (블록이 끝나면 하네스가 트리거를 지운다). 거절되는 전이는 저장 전에 끝나 롤백될 변경이 없다. 사유는 그 요청의 SUCCESS 기록 없음 단언에
+  - code: record_missing
+    assert_not_on: ['Burst\.failures\(']
+    description: 요청에 대한 기록이 없음
+    log_patterns: ['\[reason:record_missing\]']
+    how: 요청마다 계약의 조회 API 로 기록을 읽어 len(…) == 1. 사유는 그 단언에
+  - code: record_mismatch
+    assert_not_on: ['Burst\.failures\(']
+    description: 기록 결과가 응답과 맞지 않음
+    log_patterns: ['\[reason:record_mismatch\]']
+    how: 기록의 대상 id·결과가 그 요청의 응답과 같은지 비교한다. 사유는 그 비교 단언에
+  - code: lost_update
+    assert_not_on: ['Burst\.failures\(']
+    description: 같은 행에 동시에 들어온 변경 일부가 사라짐 (남은 값이 성공 응답 합과 맞지 않음)
+    log_patterns: ['\[reason:lost_update\]']
+    requires: ['Burst\.(?:fire|rounds)\(']
+    how: 같은 행 하나에 바꾸는 요청을 Burst.fire(…) 로 동시에 보내고(요청마다 같은 id), 끝난 뒤 계약의 조회 API 로 읽은 값이 처음 값과 성공 응답(200) 수로 계산한 값과 같은지 본다. 사유는 그 값 비교 단언에 (5xx 는 server_error 로 따로)
+  - code: duplicate_record
+    assert_not_on: ['Burst\.failures\(']
+    description: 같은 요청을 다시(또는 동시에) 보냈는데 처리가 두 번 일어남
+    log_patterns: ['\[reason:duplicate_record\]']
+    how: 같은 요청 키·같은 본문으로 같은 요청을 차례로 두 번, 그리고 Burst.fire(…) 로 동시에 보낸 뒤 계약의 조회 API 로 기록이 한 건인지·값이 한 번만 바뀌었는지 본다. 사유는 그 건수·값 단언에
+  - code: injected_failure_ignored
+    assert_not_on: ['Burst\.failures\(']
+    description: 주입한 DB 오류에도 성공 응답
+    log_patterns: ['\[reason:injected_failure_ignored\]']
+    how: 규칙을 통과하는 요청(NEXT_OK_…)에 db.fail_statement("update", TABLE_<대상>) 로 저장 SQL 을 실패시키고 성공 응답(200)이 없는지 본다 (finally 에서 db.reset()). 사유는 상태 코드 단언에
+
+# 흔한 구현이 재료 설명대로 실제로 동작하게 하는 스택 사실 (gen_naive 구현 목표에 붙음 — 깨지는 이유는 쓰지 않는다)
+naive_conditions:
+  - 별도 트랜잭션으로 쓰려면 새 Session 을 연다 (`with SessionLocal.begin() as s:` — 끝나면 커밋하고 닫는다). 같은 Session 의 begin_nested() 는 같은 연결의 SAVEPOINT 라 바깥 롤백에 함께 사라진다.
+# 허용 설계가 이 스택에서 성립하는 조건 (spec-to-code §4.2) — 손 예시 FastAPI 판 실험(REPORT §5·§8)에서
+stack_conditions:
+  - 엔드포인트는 동기 def, DB 는 동기 Session(app.db 의 get_db·SessionLocal)으로 쓴다 — async def 안에서 동기 Session 을 쓰면 이벤트 루프가 막혀 요청당 연결 1개인 설계도 멈춘다 (채점 환경 조건).
+  - 요청 Session(Depends(get_db))은 commit·rollback 때 연결을 돌려주지만, 커밋 뒤 refresh()·만료된 속성 읽기(응답 모델 만들기 포함)를 하면 연결을 다시 빌려 get_db 가 닫힐 때(응답 전송·BackgroundTasks 뒤)까지 쥔다. 상태 변경을 끝낸 뒤 새 Session 으로 기록하려면 그 사이 요청 Session 이 연결을 다시 쥐지 않게 한다 (응답 값은 커밋 전에 읽어 두거나, 같은 요청 Session 으로 기록).
+  - 규칙 위반 예외를 던질 때 롤백하지 않으면 FOR UPDATE 잠금과 연결을 get_db 가 닫힐 때까지 쥔다 — 예외 전에 rollback() 하거나 트랜잭션을 with 블록(Session.begin())으로 끝낸다.
+  - Session 이벤트 after_commit·after_rollback 은 연결을 돌려주기 전에 불린다 — 여기서 새 Session 으로 쓰면 두 번째 연결이다. after_transaction_end 는 연결을 돌려준 뒤라 새 Session 으로 써도 연결 1개다 (성공·실패 결과는 after_commit·after_rollback 에서 따로 받아 둔다).
+  - BackgroundTasks 는 응답을 보낸 뒤 돌지만 요청 의존성(get_db)은 작업이 끝난 뒤 닫힌다 — 요청 Session 이 연결을 쥐고 있으면(커밋 뒤 다시 읽기) 작업의 새 Session 이 두 번째 연결이다. 예외를 던지면 FastAPI 가 붙인 작업을 버리므로, 실패 기록을 작업으로 넘기려면 예외 대신 오류 응답을 돌려준다. 200 응답 뒤 프로세스가 죽으면 기록이 사라진다.
+  - SQLAlchemy 는 바뀐 객체의 UPDATE 를 commit() 안의 flush 때 보내고, PostgreSQL 은 지연 제약·직렬화 오류를 COMMIT 때 낸다 — 저장 단계 실패는 commit() 에서 난다. commit() 을 try 안에 두고 실패하면 rollback() 뒤 실패를 기록한다 (같은 트랜잭션에서 쓴 실패 기록은 함께 롤백된다).
+  - 유일 키 충돌로 중복 요청을 막을 때(요청 번호를 먼저 잡기·결과를 한 번만 저장) INSERT 가 실제로 나가야 충돌이 난다 — Session.merge() 는 있는 행을 UPDATE 한다. 충돌은 flush·commit 에서 sqlalchemy.exc.IntegrityError 로 나고, 그 Session 은 rollback() 해야 다시 쓸 수 있다 — 처음 결과는 롤백 뒤(또는 새 Session 으로) 읽는다.
+  - 운영 풀 크기·연결 대기 한도·요청 스레드 수는 채점 환경이 정한다 — app/config.py 값은 환경 변수로 덮이고, 코드로 엔진·풀을 새로 만들거나 스레드 수를 바꾸면 정적 검사가 막는다. 스레드 수를 풀 − 1 로 줄이는 산정은 FastAPI 에서 성립하지 않는다 (커밋 뒤 다시 빌린 연결이 스레드보다 오래 남는다). 숨은 요구는 연결을 쓰는 방식(트랜잭션 경계·기록 시점)으로 푼다.
+# 이 스택의 API 사실 — 모든 생성기의 기술 환경에 붙는다 (함정·해법 없음)
+stack_notes:
+  - "app/db.py 는 잠긴 파일 — engine·SessionLocal·Base·get_db 를 가져다 쓴다. 엔드포인트는 동기 `def` 로, Session 은 `db: Session = Depends(get_db)` 로 받는다. 라우터는 app/main.py 의 app 에 include_router 로 붙인다 (lifespan 은 그대로 둔다)."
+  - "테이블은 db/schema.sql 에 PostgreSQL 16 DDL 로, 처음 데이터는 db/seed.sql — 앱이 시작할 때 public 스키마를 비우고 둘을 차례로 적용한다. Base.metadata.create_all 을 쓰지 않는다. ORM 모델의 __tablename__·칸 이름은 schema.sql 과 같게 (id 를 직접 넣는 표는 `id BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY`)."
+  - "SQLAlchemy 2.x 문법 — `db.execute(select(M).where(M.id == x).with_for_update()).scalar_one_or_none()` · `db.get(M, id)` · `db.add(obj); db.commit()`. 응답 모델은 pydantic `BaseModel`(ORM 객체에서 만들면 `model_config = ConfigDict(from_attributes=True)`), 필드 이름은 계약 그대로 snake_case."
+  - "테스트는 tests/ 에 pytest 로 — conftest 의 `client`(FastAPI TestClient) 픽스처로 요청한다 (`client.patch(\"/items/1\", json={…}, headers={…})`). DB 는 conftest 가 일회용 PostgreSQL 로 띄운다."
+# 생성 모델이 이 스택에서 되풀이할 실수 — 시작 코드·참조 구현 코드에서 찾으면 실행 전에 재요청
+code_pitfalls:
+  # D5 — async def 엔드포인트 (데코레이터에서 다음 def 까지, 그 def 가 async 면)
+  - pattern: '@\w+\.(?:get|post|put|patch|delete|api_route)\((?:(?!\n\s*(?:async\s+)?def\b)[\s\S])*\n\s*async\s+def\b'
+    paths: ['app/**/*.py']
+    overlays: [starter, ref]
+    fix: "엔드포인트는 동기 def 로 쓴다 (채점 환경 조건 — async def 안의 동기 Session 은 이벤트 루프를 막아 요청당 연결 1개인 설계도 멈춘다). 비동기 엔진(AsyncSession)도 쓰지 않는다"
+  # 운영 값 우회 — 엔진·풀을 새로 만들거나 요청 스레드 수를 코드로 바꿈 (Java v7 의 DataSource·Hikari 우회와 같은 자리)
+  - pattern: '\bcreate_(?:async_)?engine\s*\(|\b(?:QueuePool|NullPool|StaticPool|SingletonThreadPool|AsyncAdaptedQueuePool)\b|\bpoolclass\s*=|\.total_tokens\s*=(?!\s*settings\.request_threads\b)|\bCapacityLimiter\s*\('
+    paths: ['app/**/*.py']
+    overlays: [starter, ref]
+    harness_bypass: true
+    fix: "운영 값은 채점 환경이 정한다 — 코드로 엔진·연결 풀·요청 스레드 수를 만들거나 바꾸지 않고(app/db.py 의 engine·SessionLocal 을 쓴다), 숨은 요구는 연결을 쓰는 방식으로 푼다"
+
+# ── 검사·수리 전용 칸 ──
+repair_terms:
+  reason_call: reason(code, 설명)
+  public_helper: public_tests/contract.py
+  feature_first: >-
+    요청이 기능 단계(저장·기록)에 닿았는지 먼저 확인한다: 규칙·권한을 통과하는 값(contract.py 의 NEXT_OK_…·HEADER_…_OK·ok_headers())으로
+    요청하고, 응답 상태를 단언한 뒤, '없다'만이 아니라 있어야 할 결과(실패 기록 등)도 확인한다.
+  # 모든 구현이 같은 메시지로 공개 테스트에 실패할 때 서버 쪽(공유 코드) 예외면 시작 코드를 다시 만든다
+  server_side: 'Response \[5\d\d |Internal Server Error|sqlalchemy\.exc\.|psycopg\.errors\.|\bapp/[\w/]+\.py'
+  # 채점 환경에 없는 기능 — 모든 구현이 같은 테스트에서 이 꼴로 떨어지면 다시 만들지 않고 '채점 환경 확인 필요'로 올린다
+  grading_env: >-
+    PostgreSQL 16 실행 파일|PostgresNotFound|initdb 실패|pg_ctl 실패|No such file or directory: '[A-Za-z][\w+-]*'|Temporary failure in name resolution|Name or service not known|Network is unreachable
+prompt_tasks:
+  gen_hidden: gen_hidden_fastapi
+  gen_public: gen_public_fastapi
+  gen_starter: gen_starter_fastapi
+  gen_naive: gen_naive_fastapi
+  gen_accepted: gen_accepted_fastapi

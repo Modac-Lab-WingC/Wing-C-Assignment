@@ -8,7 +8,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
@@ -37,7 +37,7 @@ from task_spec.schemas import (
 )
 from task_spec.spec.analysis_request import TASK as ANALYSIS_TASK
 from task_spec.spec.analysis_request import apply_analysis, draft_analysis_request
-from task_spec.spec.build import build_common
+from task_spec.spec.build import CommonDraft, build_common
 from task_spec.spec.case_frame import FLAG_CASE_FRAME_FAILED, CaseFrame, CaseFramer
 from task_spec.spec.company_incidents import (
     FLAG_COMPANY_REUSED,
@@ -61,13 +61,34 @@ from task_spec.spec.draft import (
 from task_spec.spec.draft import TASK as DRAFT_TASK
 from task_spec.spec.feature import TASK as FEATURE_TASK
 from task_spec.spec.feature import apply_feature, draft_feature_task, uses_seed
-from task_spec.spec.incidents import feature_incident, feature_ref, incident_ref, with_incident
+from task_spec.spec.incidents import (
+    feature_candidates,
+    feature_incident,
+    feature_ref,
+    incident_ref,
+    with_incident,
+)
 from task_spec.spec.kind import choose_task_kind
 from task_spec.spec.material_rules import content_flags, structure_flags, task_side_flags
 from task_spec.spec.questions import TASK as Q_TASK
 from task_spec.spec.questions import build_slot_verifications
 from task_spec.spec.slots import TASK as SLOT_TASK
 from task_spec.spec.slots import build_slots
+from task_spec.spec.stack import (
+    BASIS_APPROVED,
+    BASIS_DRAFT,
+    BASIS_KEPT,
+    BASIS_NOW,
+    BASIS_RECOMMENDED,
+    FLAG_STACK_INVALID,
+    FLAG_STACK_NO_MATERIAL,
+    company_material_counts,
+    material_counts,
+    public_material_counts,
+    recommend_stack,
+    stack_flag,
+    stack_ref,
+)
 from task_spec.spec.store import (
     CommonKey,
     CommonTaskRepo,
@@ -76,7 +97,12 @@ from task_spec.spec.store import (
     replaced_common,
 )
 from task_spec.spec.summary import approval_summary
-from task_spec.starter.templates import select_template
+from task_spec.starter.templates import (
+    TEMPLATE_FOR_SUB,
+    chosen_template_id,
+    select_template,
+    template_label,
+)
 
 ApprovalRoute = Literal["finalize", "draft_spec", "__end__"]
 
@@ -283,17 +309,29 @@ def make_draft_spec(
                 )
             )
             open_to_company = company_open(posting_used, company_pool)
+            # 코딩 스택 (#374 D1) — 재료 고르기·저장 키·기술 환경이 이 템플릿을 따른다. 공통 과제를 유지하는 수정 요청·승인한 기능형
+            # 공통 과제가 있으면 그 스택 (공고에 고정, 불변식 3), 없으면 공고 언어 추천
+            stack = await _posting_stack(
+                p,
+                state,
+                store=store,
+                incidents=incidents,
+                company=company_pool if open_to_company else [],
+                kept=state.spec.common_tasks[0] if keeping and state.spec is not None else None,
+            )
             # v2 기능형은 그 직군 사례(공개·회사)에 기능형 재료(feature)가 있어야 한다 — 없으면 기본값 규칙에서 뺀다
             seed_ok = bool(
-                (inc0 := feature_incident(incidents, p.sub or "", p.posting_id)) and inc0.feature
+                (inc0 := feature_incident(incidents, p.sub or "", p.posting_id, stack.template_id))
+                and inc0.feature
             ) or (
                 open_to_company
                 and any(
-                    feature_fit(c.incident, p.sub or "")
+                    feature_fit(c.incident, p.sub or "", stack.template_id)
                     # 그 공고가 쓰던 사례는 맞춤에 걸려도 바꾸지 않는다 (pick_company_incident) — 기능형도 그대로
                     or (
                         c.incident_id in posting_used
-                        and feature_unfit_reason(c.incident, p.sub or "") != NO_FEATURE_REASON
+                        and feature_unfit_reason(c.incident, p.sub or "", stack.template_id)
+                        != NO_FEATURE_REASON
                     )
                     for c in company_pool
                 )
@@ -312,6 +350,8 @@ def make_draft_spec(
                 ),
                 rule_feature_on=feature_default and feature_ready and (seed_ok or not seed_needed),
             )
+            if kind == "feature":
+                kind_flags = [*kind_flags, *stack.flags]  # 명세 승인 화면의 추천 스택·근거 (D1 4)
             catalog = incidents
             company_case: PublicIncident | None = (
                 None  # 이 실행이 고른 공유 회사 사례 (함정 틀 대상 — S-F8)
@@ -327,6 +367,7 @@ def make_draft_spec(
                     posting_id=state.posting_id,
                     prev=posting_used,
                     common=store,
+                    template_id=stack.template_id,
                 )
                 if pick.incident is not None:
                     # 재료 거름(#352 S-F14)은 여기서 하지 않는다 — 고친 재료면 공통 과제 저장 키(재료 지문)가 바뀌어 그 공고의 승인된 과제를
@@ -334,16 +375,31 @@ def make_draft_spec(
                     catalog = with_incident(incidents, pick.incident)
                     company_case = pick.incident
                 kind_flags = [*kind_flags, *pick.flags]
-            built = await build_common(
-                p,
-                state.evidence,
-                task_id=f"{spec_id}-common-1",
-                ontology_version=state.ontology_version,
-                ontology=ontology,
-                rel=rel,
-                incidents=catalog,
-                task_kind=kind,
-            )
+            if (
+                kind == "feature"
+                and not keeping
+                and stack.template_id is not None
+                and stack.template_id != TEMPLATE_FOR_SUB.get(p.sub or "")
+                and company_case is None
+                and not feature_candidates(incidents, p.sub or "", stack.template_id)
+            ):
+                # 이어받은 스택에 시험할 재료가 없다 — 직군 기본 사례(다른 템플릿의 재료)로 돌아가 명세를 만들지 않고 멈춘다.
+                # 직군 기본 스택은 예전처럼 기본 사례로 (feature_incident)
+                built = CommonDraft(
+                    flags=[FLAG_STACK_NO_MATERIAL.format(label=template_label(stack.template_id))]
+                )
+            else:
+                built = await build_common(
+                    p,
+                    state.evidence,
+                    task_id=f"{spec_id}-common-1",
+                    ontology_version=state.ontology_version,
+                    ontology=ontology,
+                    rel=rel,
+                    incidents=catalog,
+                    task_kind=kind,
+                    template_id=stack.template_id,
+                )
             flags = [*built.flags, *kind_flags]
             task = built.task
             if task is not None:
@@ -383,6 +439,9 @@ def make_draft_spec(
                 ):
                     # 사례 내용이 바뀌어도 새 판 — 고치기 전 사례로 만든 초안을 다시 쓰지 않게
                     prompt_ref = f"{prompt_ref}+{incident_ref(inc)}"
+                if kind == "feature":
+                    # 스택이 다르면 새 판 (#374 D1) — 직군 기본 스택은 빈 글이라 예전 키 그대로
+                    prompt_ref += stack_ref(p.sub or "", task.template_id)
                 key = CommonKey(state.posting_id, state.ontology_version, prompt_ref)
                 note, note_flags = safe_reviewer_note(revise.comment if revise else None)
                 flags = [*flags, *note_flags]  # 수정 요청을 보내지 못했으면 명세 단위로 알린다
@@ -447,7 +506,7 @@ def make_draft_spec(
                                 # 공유 회사 사례도 인터뷰처럼 재료 분석·함정 틀 (설계 검사 #332 S-F8) — 새 초안을 쓸 때만 (재사용 초안은 저장된
                                 # 틀). 저장 키는 원 재료 기준이라 그대로 — 틀은 LLM 글이라 실행마다 달라질 수 있다
                                 try:
-                                    cf = await case_framer(built.ctx.incident, p)
+                                    cf = await case_framer(built.ctx.incident, p, stack.template_id)
                                 except Exception as exc:  # noqa: BLE001 — 틀은 막지 않는다: 원 재료로 (개인정보 점검 M1)
                                     logger.warning("case_frame_failed type=%s", type(exc).__name__)
                                     cf = CaseFrame(
@@ -481,7 +540,9 @@ def make_draft_spec(
                                 used = built.ctx.incident
                                 if used is None or used.incident_id != company_case.incident_id:
                                     used = company_case
-                                checked = select_template(company_case.sub)
+                                checked = select_template(
+                                    company_case.sub, template_id=stack.template_id
+                                )
                                 case_flags = task_side_flags(
                                     [
                                         *content_flags(company_case),
@@ -604,6 +665,58 @@ async def _company_pool(
     company = await company_of(posting_id) if company_of is not None and sub else None
     pool = await company_incidents.shared(company, sub) if company else []
     return pool, used
+
+
+@dataclass(frozen=True)
+class _Stack:
+    template_id: str | None  # 공고가 쓰는 코딩 템플릿 (코딩 템플릿 없는 직군은 None)
+    flags: list[str]  # 명세 단위 표시 — 기능형일 때만 싣는다
+
+
+async def _posting_stack(
+    profile: PostingProfile,
+    state: RunState,
+    *,
+    store: CommonTaskRepo | None,
+    incidents: Mapping[str, PublicIncident] | None,
+    company: Sequence[CompanyIncident],
+    kept: TaskItem | None,
+) -> _Stack:
+    """공고 경로의 코딩 스택 (spec/stack.py, #374 D1). 정하면 공고에 고정한다 (불변식 3 — 사례 고르기 posting_incidents 와 같은 순서):
+    공통 과제를 유지하는 수정 요청이면 그 과제의 스택 → 그 공고(같은 온톨로지 판)에서 가장 최근에 승인한 기능형 공통 과제의 스택 →
+    가장 최근 초안 기능형 공통 과제의 스택 (승인 전이라도 이미 지원자가 받았을 수 있다) → 공고 언어 추천 (재료 수는 공개 재료 + 이 공고가
+    쓸 수 있는 회사 공유 사례). 고를 스택이 둘 이상인 직군만 표시를 낸다 — 명세 승인 화면의 '추천 스택·근거' (바꾸기는 인터뷰에서, D1 4).
+    스택을 적지 않은 예전 과제는 직군 기본으로 읽는다. 저장된 스택이 그 직군 템플릿이 아니면 쓰지 않고 추천으로 (표시)."""
+    sub = profile.sub or ""
+    rec = recommend_stack(
+        profile,
+        material_counts(
+            public_material_counts(incidents, sub), company_material_counts(company, sub)
+        ),
+    )
+    held, basis = (
+        (kept, BASIS_KEPT) if kept is not None and kept.task_kind == "feature" else (None, "")
+    )
+    if held is None and store is not None and rec.choosable:
+        latest = await store.latest_feature(state.posting_id, state.ontology_version)
+        if latest is not None:
+            held = latest.task
+            basis = BASIS_APPROVED if latest.status == "approved" else BASIS_DRAFT
+    flags: list[str] = []
+    template_id = rec.template_id
+    if held is not None:
+        try:
+            template_id = chosen_template_id(sub, held.template_id)
+        except ValueError:
+            flags.append(FLAG_STACK_INVALID.format(template_id=held.template_id))
+            held = None
+    if template_id is None or not rec.choosable:
+        return _Stack(template_id, flags)
+    if held is None:
+        basis = BASIS_RECOMMENDED.format(reason=rec.reason)
+    elif rec.template_id is not None and rec.template_id != template_id:
+        basis += BASIS_NOW.format(label=template_label(rec.template_id), reason=rec.reason)
+    return _Stack(template_id, [*flags, stack_flag(template_id, basis)])
 
 
 async def _kept_company_flags(store: CommonTaskRepo | None, state: RunState) -> list[str]:

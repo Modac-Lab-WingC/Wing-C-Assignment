@@ -24,7 +24,8 @@ class CaseFrame:
     provenance: list[Provenance] = field(default_factory=list)
 
 
-CaseFramer = Callable[[PublicIncident, PostingProfile], Awaitable[CaseFrame]]
+# (사례, 공고 프로필, 공고가 쓰는 코딩 템플릿 id — None 이면 직군 기본 (#374 D1)) → 틀을 거친 사례
+CaseFramer = Callable[[PublicIncident, PostingProfile, str | None], Awaitable[CaseFrame]]
 
 # 틀 만들기가 예상 밖으로 실패했을 때 (막지 않음 — 원 재료로 만든다, 개인정보 점검 M1)
 FLAG_CASE_FRAME_FAILED = "함정 틀: 공유 회사 사례의 틀을 만들지 못함 — 원 재료로 만듦"

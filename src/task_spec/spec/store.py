@@ -141,6 +141,11 @@ class CommonTaskRepo(Protocol):
 
     async def approved_kind(self, posting_id: str, ontology_version: str) -> TaskKind | None: ...
 
+    async def latest_feature(self, posting_id: str, ontology_version: str) -> StoredCommon | None:
+        """그 공고(같은 온톨로지 판)의 기능형 공통 과제 — 가장 최근에 승인된 판, 없으면 가장 최근 초안 (superseded·인터뷰 초안 제외).
+        공고 경로가 코딩 스택을 이어받는다 (#374 D1, 불변식 3 — 사례 고르기 posting_incidents 와 같은 순서). 없으면 None."""
+        ...
+
     async def interview_task(self, posting_id: str, ontology_version: str) -> StoredCommon | None:
         """그 공고(같은 온톨로지 판)에 승인된 인터뷰 과제 — 지원자 실행이 새로 만들지 않고 쓴다. 없으면 None."""
         ...
@@ -284,6 +289,23 @@ class InMemoryCommonStore:
             return None
         latest = max(rows, key=lambda r: r["approved_at"])
         return latest["task"].task_kind
+
+    async def latest_feature(self, posting_id: str, ontology_version: str) -> StoredCommon | None:
+        rows = [
+            (i, r)
+            for i, r in enumerate(self.rows)  # 행 순서 = 만든 순서
+            if r["key"].posting_id == posting_id
+            and r["key"].ontology_version == ontology_version
+            and r["task"].task_kind == "feature"
+            and (
+                r["status"] == "approved"
+                or (r["status"] == "draft" and not is_interview_ref(r["key"].prompt_ref))
+            )
+        ]
+        approved = [(i, r) for i, r in rows if r["status"] == "approved"]
+        if approved:
+            return _normalized(_stored(max(approved, key=lambda x: (x[1]["approved_at"], x[0]))[1]))
+        return _normalized(_stored(rows[-1][1])) if rows else None
 
     def _interviews(self, posting_id: str) -> list[dict[str, Any]]:
         return [
@@ -534,6 +556,19 @@ class CommonTaskStore:
             return None
         kind = r["kind"]
         return kind if kind in ("incident", "feature") else "incident"
+
+    async def latest_feature(self, posting_id: str, ontology_version: str) -> StoredCommon | None:
+        async with self._pool.connection() as conn, conn.cursor(row_factory=dict_row) as cur:
+            await cur.execute(
+                "SELECT * FROM public.common_task WHERE posting_id = %s AND ontology_version = %s "
+                "AND task->>'task_kind' = 'feature' "
+                "AND (status = 'approved' OR (status = 'draft' AND prompt_ref NOT LIKE %s)) "
+                "ORDER BY (status = 'approved') DESC, approved_at DESC NULLS LAST, created_at DESC, "
+                "revision DESC LIMIT 1",
+                (posting_id, ontology_version, f"{INTERVIEW_REF_PREFIX}%"),
+            )
+            r = await cur.fetchone()
+        return _normalized(self._row(r)) if r else None
 
     async def interview_task(self, posting_id: str, ontology_version: str) -> StoredCommon | None:
         async with self._pool.connection() as conn, conn.cursor(row_factory=dict_row) as cur:

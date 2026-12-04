@@ -167,7 +167,9 @@ P1 쪽 (구현됨)
   출력 스키마는 프롬프트 본문에 렌더되므로 클래스·필드·설명을 포크와 같게 둔다. 입력 칸만 `PseudoTextField`.
 
 - **D2a 과제 생성 (#266).** 코딩 템플릿은 직군 기본(`TEMPLATE_FOR_SUB`) 하나 — 포크처럼 세 템플릿 중 고르게 하면 TaskItem 에
-  template_id·feature_seed 를 더하고 빌더를 고쳐야 한다. 대신 기능형 재료(새 프롬프트 `interview_feature_seed`)를 사례의 `feature` 칸에 붙인
+  template_id·feature_seed 를 더하고 빌더를 고쳐야 한다. (2026-12-04 #374 D1: 두 번째 백엔드 템플릿(FastAPI)과 함께 스택 고르기를 넣어
+  `TaskItem.template_id` 를 더하고 빌더가 그것을 읽는다 — 인터뷰는 시작할 때 공고 언어로 추천, 사례 고르기 전에 `POST /interviews/{id}/stack`.
+  feature_seed 는 여전히 사례의 `feature` 칸.) 대신 기능형 재료(새 프롬프트 `interview_feature_seed`)를 사례의 `feature` 칸에 붙인
   `InterviewSpec.coding_incident` 를 두고, D2b 승인 때 이 사례를 `co:` 로 등록하면 빌더가 지금 방식(source_incident → DB)으로 재료를 찾는다.
   기준 답안 블록(`known_cases_block`)은 인터뷰 공고 자신의 기능형 생성 입력(`seed_block`)에만 넣고 이슈형 `incident_block` 에는 넣지 않는다 —
   회사 사례 모음으로 다른 공고가 써도 채점 근거가 생성 프롬프트로 가지 않게(`DraftContext.with_known_answers` 는 인터뷰 생성기만 켠다).

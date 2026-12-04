@@ -62,3 +62,5 @@ ignore = ["E501"]  # 줄 길이는 ruff format 이 맞춘다 (한글 docstring �
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["ASYNC240"]  # 테스트의 픽스처 파일 조작은 블로킹이어도 무방
 "eval/**" = ["ASYNC240"]
+# 손 예시에서 옮긴 손 구현 — (str, Enum) 을 StrEnum 으로 바꾸면 str() 결과가 달라져 손 예시 판정을 다시 확인해야 한다 (#374)
+"incidents/public_v1/references/**" = ["UP042"]

@@ -18,6 +18,7 @@ from task_spec.schemas import (
     CompetencyEvidence,
     PostingCompetency,
     PostingProfile,
+    PostingTool,
     TargetCompetency,
     TechEnv,
 )
@@ -131,10 +132,15 @@ def difficulty(plan: CommonPlan) -> str:
     return DIFFICULTY.get(plan.max_level, "low")
 
 
-def common_tech_env(profile: PostingProfile) -> tuple[TechEnv, list[str]]:
-    langs = sorted(
+def posting_languages(profile: PostingProfile) -> list[PostingTool]:
+    """공고 언어 — 담당업무 > 자격요건 > 우대 순, 같으면 이름 순. 기술 환경과 스택 추천(spec/stack.py)이 같은 순서를 쓴다."""
+    return sorted(
         (t for t in profile.tools if t.kind == "language"),
         key=lambda t: (min((SECTION_RANK[s] for s in t.sections), default=3), t.label),
     )
+
+
+def common_tech_env(profile: PostingProfile) -> tuple[TechEnv, list[str]]:
+    langs = posting_languages(profile)
     env = TechEnv(languages=[t.label for t in langs], basis="공고 언어")
     return env, ([] if langs else [FLAG_NO_LANGUAGE])

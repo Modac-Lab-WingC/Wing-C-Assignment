@@ -37,7 +37,7 @@ from task_spec.spec.material_rules import (
     content_flags,
     structure_flags,
 )
-from task_spec.starter.templates import select_template
+from task_spec.starter.templates import select_template, sub_templates
 
 Route = Literal["finalize_share", "reject_share", "__end__"]
 _END: Literal["__end__"] = "__end__"  # langgraph END (str 로만 알려져 있어 타입을 좁힌다)
@@ -81,8 +81,10 @@ def share_checks(incident: PublicIncident, source_kind: str | None = None) -> li
     """공유 대기 칸 점검 — 개수만 (quote=False). 기능형 재료는 그 직군 템플릿이 시험할 수 있을 때만 재료 칸·구조 점검(#352 M13)을
     본다 — 쓰지 않는 재료 칸에는 표시를 내지 않는다 (#352 M5). 구조는 원 재료로 본다 (함정 틀은 다시 쓸 때 공고마다 정한다).
     다시 쓸 때의 템플릿 맞춤(fit_seed_to_template) 판정도 싣는다 — 고칠 수 없으면 사유와 재료 다시 묻기, 고칠 수 있으면 개수만 (고친
-    내용은 재료 낱말이라 대기 내용에 싣지 않는다). 막지 않는다 — 기능형으로 못 쓰는 사례도 사례형 과제에는 쓴다."""
-    template = select_template(incident.sub)
+    내용은 재료 낱말이라 대기 내용에 싣지 않는다). 막지 않는다 — 기능형으로 못 쓰는 사례도 사례형 과제에는 쓴다.
+    템플릿은 재료가 적은 것(`templates`) 중 그 직군 스택의 첫째 (#374 D1 — FastAPI 인터뷰로 모은 재료는 FastAPI 로 본다), 없으면 직군 기본."""
+    listed = [t for t in sub_templates(incident.sub) if t in incident.templates]
+    template = select_template(incident.sub, template_id=listed[0] if listed else None)
     if (
         template is None
         or incident.feature is None

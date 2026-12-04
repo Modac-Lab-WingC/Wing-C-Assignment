@@ -463,6 +463,7 @@ FEATURE_FIELDS = (
     "background",
     "request_mentions",
     "facts",
+    "template_id",
 )
 
 
@@ -479,6 +480,9 @@ class TaskItem(Schema):
     track: Track
     # 공통 과제 유형 — 필드가 없는 예전 판은 incident 로 읽는다 (하위 호환). 슬롯·경험 검증 과제는 incident
     task_kind: TaskKind = "incident"
+    # 기능형 공통 과제의 코딩 템플릿(스택) `<직군>/<스택>` (#374 D1 [확정: 2026-12-04 사용자]) — 빌더가 이 템플릿으로 시작 코드를 만든다.
+    # 비면 직군 기본 템플릿 (필드가 없는 예전 판·코딩 템플릿 없는 직군). 그 직군 템플릿인지는 쓰는 쪽(starter.templates.chosen_template_id)이 본다
+    template_id: str | None = Field(default=None, pattern=r"^[a-z0-9-]+/[a-z0-9-]+$")
     target_competencies: list[TargetCompetency] = Field(min_length=1)
     ai_axes: list[AiAxis] = Field(default_factory=lambda: list(AI_AXES))
     claims_to_verify: list[str] = Field(default_factory=list)  # claim_verification 트랙일 때만

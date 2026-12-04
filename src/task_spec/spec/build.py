@@ -27,6 +27,8 @@ from task_spec.spec.common import (
 )
 from task_spec.spec.draft import DraftContext
 from task_spec.spec.incidents import feature_incident, interface_for
+from task_spec.spec.stack import stack_tech_env
+from task_spec.starter.templates import TEMPLATE_FOR_SUB, chosen_template_id, load_template
 
 KSA_PER_COMP = 3
 
@@ -39,12 +41,17 @@ class CommonDraft:
 
 
 def material_for(
-    incidents: dict[str, PublicIncident] | None, sub: str, posting_id: str, task_kind: TaskKind
+    incidents: dict[str, PublicIncident] | None,
+    sub: str,
+    posting_id: str,
+    task_kind: TaskKind,
+    template_id: str | None = None,
 ) -> tuple[PublicIncident | None, MaterialInterface | None]:
-    """명세 맥락의 사례와 재료 인터페이스. 기능형은 직군 템플릿이 시험할 수 있는 사례(spec/incidents.feature_incident)와 그 재료가
-    정한 공개 인터페이스(#256 — 명세가 계약과 같은 형식·칸 이름을 쓰게), 그 밖은 직군 기본 사례만."""
+    """명세 맥락의 사례와 재료 인터페이스. 기능형은 공고가 쓰는 템플릿(template_id, 비면 직군 기본)이 시험할 수 있는 사례
+    (spec/incidents.feature_incident)와 그 재료가 정한 공개 인터페이스(#256 — 명세가 계약과 같은 형식·칸 이름을 쓰게), 그 밖은 직군 기본
+    사례만."""
     if task_kind == "feature":
-        incident = feature_incident(incidents, sub, posting_id)
+        incident = feature_incident(incidents, sub, posting_id, template_id)
         return incident, interface_for(incidents, incident)
     return (incidents or {}).get(sub), None
 
@@ -59,8 +66,13 @@ async def build_common(
     rel: Relatedness | None = None,
     incidents: dict[str, PublicIncident] | None = None,
     task_kind: TaskKind = "incident",
+    template_id: str | None = None,
 ) -> CommonDraft:
-    """task_kind 는 부르는 쪽이 정한다 (spec/kind.py 규칙 · 승인된 판 · 승인자 지정 — nodes/spec.py)."""
+    """task_kind 는 부르는 쪽이 정한다 (spec/kind.py 규칙 · 승인된 판 · 승인자 지정 — nodes/spec.py).
+
+    template_id = 공고가 쓰는 코딩 템플릿(스택, spec/stack.py — 비면 직군 기본). 기능형 과제는 그 템플릿을 `template_id` 에 적고(코딩
+    템플릿이 있는 직군만), 그 템플릿이 시험할 수 있는 재료를 고른다. 직군 기본이 아닌 스택이면 기술 환경도 그 스택으로 바꾼다 — 공고
+    언어 그대로 두면 서술이 다른 언어로 쓰여도 '기술 환경 밖 언어' 검사가 잡지 못한다. 직군 기본은 예전처럼 공고 언어."""
     plan = plan_common(profile, evidence, rel)
     out = CommonDraft(flags=list(plan.flags))
     if not plan.competencies:
@@ -79,10 +91,15 @@ async def build_common(
             ksa_all += ksa[:KSA_PER_COMP]
         tcs = filled
     env, env_flags = common_tech_env(profile)
+    sub = profile.sub or ""
+    stack = chosen_template_id(sub, template_id) if task_kind == "feature" else None
+    if stack is not None and stack != TEMPLATE_FOR_SUB.get(sub):
+        env, env_flags = stack_tech_env(env, load_template(stack), sub), []
     out.task = TaskItem(
         task_id=task_id,
         track="common",
         task_kind=task_kind,
+        template_id=stack,
         target_competencies=tcs,
         tech_env=env,
         difficulty_target=difficulty(plan),  # type: ignore[arg-type]
@@ -91,9 +108,7 @@ async def build_common(
     )
     if ontology is not None and crit_all:
         sub_label, ind_label = await field_labels(ontology, profile.sub, profile.industry_id)
-        incident, interface = material_for(
-            incidents, profile.sub or "", profile.posting_id, task_kind
-        )
+        incident, interface = material_for(incidents, sub, profile.posting_id, task_kind, stack)
         out.ctx = DraftContext(
             sub_label=sub_label,
             industry_label=ind_label,

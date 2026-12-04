@@ -28,7 +28,7 @@ from task_spec.nodes.pseudonymize import InterviewPseudonymizer
 from task_spec.nodes.pseudonymize.dictionaries import load_dictionaries
 from task_spec.nodes.pseudonymize.engine import Detectors
 from task_spec.prompting import Message, PromptRegistry
-from task_spec.schemas import PostingCompetency, PostingProfile, PublicIncident
+from task_spec.schemas import PostingCompetency, PostingProfile, PostingTool, PublicIncident
 from task_spec.schemas.interview_answer import InterviewAnswerCheckOutput, InterviewAnswerOutput
 from task_spec.schemas.interview_incident import IncidentInterviewOutput
 from tests.api.conftest import make_settings
@@ -234,6 +234,7 @@ class FakePostings:
     company_name: str | None = "(주)가상테크"
     sub: str = "sw.backend"
     posting_lines: list[tuple[str, str]] = field(default_factory=lambda: [*JD_LINES, *TEAM_LINES])
+    tools: list[PostingTool] = field(default_factory=list)  # 공고 언어 — 코딩 스택 추천 (#374 D1)
 
     async def profile(self, posting_id: str) -> PostingProfile | None:
         if posting_id != POSTING_ID:
@@ -249,6 +250,7 @@ class FakePostings:
                 PostingCompetency(competency_id=cid, label=label, primary=True)
                 for cid, label in COMPETENCIES
             ],
+            tools=list(self.tools),
         )
 
     async def lines(self, posting_id: str) -> list[tuple[str, str]]:

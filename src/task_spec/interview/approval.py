@@ -23,7 +23,7 @@ from task_spec.interview.incident import incident_digest
 from task_spec.interview.store import MemoryInterviewStore, save_in
 from task_spec.interview.task import task_kind_for
 from task_spec.nodes.pseudonymize.detectors import detect_patterns
-from task_spec.schemas import PublicIncident
+from task_spec.schemas import PublicIncident, TaskItem
 from task_spec.schemas.interview_state import InterviewState
 from task_spec.spec.company_incidents import (
     Detect,
@@ -39,6 +39,7 @@ from task_spec.spec.store import (
     approve_interview_task,
     drop_interview_drafts,
 )
+from task_spec.starter.templates import chosen_template_id
 
 
 def interview_ref(interview_id: str) -> str:
@@ -54,6 +55,13 @@ def pattern_detect(text: str) -> list[str]:
 def blocked_findings(incident: PublicIncident, detect: Detect = pattern_detect) -> list[Finding]:
     """회사 사례 등록을 막는 내용 — LLM 입력으로 가는 칸의 연락처·링크 (`/incidents` 등록과 같은 규칙)."""
     return [f for f in scan_incident(incident, detect) if f.blocks]
+
+
+def _task_template(task: TaskItem, sub: str) -> str | None:
+    try:
+        return chosen_template_id(sub, task.template_id)
+    except ValueError:
+        return None
 
 
 def approval_problems(
@@ -79,6 +87,8 @@ def approval_problems(
             or not spec.template_id
             or spec.coding_incident.feature is None
             or task.source_incident != spec.coding_incident.incident_id
+            # 빌더는 과제의 template_id(비면 직군 기본)로 시작 코드를 만든다 — 재료를 맞춘 템플릿과 같아야 (#374 D1)
+            or _task_template(task, state.posting_context.sub) != spec.template_id
         ):
             problems.append(
                 "기능형 과제·템플릿·기능형 재료가 맞지 않습니다. 과제를 다시 생성해 주세요"

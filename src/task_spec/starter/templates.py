@@ -136,18 +136,50 @@ def available(root: Path = TEMPLATES_ROOT) -> list[str]:
     return sorted(p.parent.relative_to(root).as_posix() for p in root.glob("*/*/CURRENT"))
 
 
-# 직군(sub) → 첫 템플릿 (starter-templates §2). spec-to-code ② ① select_template — 결정적. 없는 직군은 None (문서 과제).
-TEMPLATE_FOR_SUB: dict[str, str] = {
-    "sw.backend": "backend/java-spring-boot3-jpa",
-    "sw.frontend": "frontend/react-vite-ts",
-    "data.eng": "data/python-duckdb",
+# 직군(sub) → 고를 수 있는 템플릿(스택) — 첫째가 직군 기본 (starter-templates §2). 스택 고르기(D1 #374 [확정: 2026-12-04 사용자])는
+# spec/stack.py 가 공고 언어로 추천하고, 인터뷰에서 담당자가 바꾼다. 없는 직군은 코딩 과제가 없다 (문서 과제).
+SUB_TEMPLATES: dict[str, tuple[str, ...]] = {
+    "sw.backend": ("backend/java-spring-boot3-jpa", "backend/python-fastapi-sqlalchemy"),
+    "sw.frontend": ("frontend/react-vite-ts",),
+    "data.eng": ("data/python-duckdb",),
+}
+# 직군(sub) → 기본 템플릿 — spec-to-code ② ① select_template, 결정적. 스택을 적지 않은 명세(예전 판)·인터뷰 행은 이것으로 읽는다
+TEMPLATE_FOR_SUB: dict[str, str] = {sub: ids[0] for sub, ids in SUB_TEMPLATES.items()}
+# 화면·검토 표시용 짧은 이름 (manifest 의 framework 칸은 버전·도구까지 적어 길다)
+TEMPLATE_LABELS: dict[str, str] = {
+    "backend/java-spring-boot3-jpa": "Java (Spring Boot)",
+    "backend/python-fastapi-sqlalchemy": "Python (FastAPI)",
+    "frontend/react-vite-ts": "TypeScript (React)",
+    "data/python-duckdb": "Python (DuckDB)",
 }
 
 
-def select_template(sub: str, root: Path = TEMPLATES_ROOT) -> Template | None:
-    """직군에 맞는 템플릿 (CURRENT 판). 템플릿이 없는 직군이면 None."""
-    template_id = TEMPLATE_FOR_SUB.get(sub)
-    return load_template(template_id, root=root) if template_id else None
+def sub_templates(sub: str) -> tuple[str, ...]:
+    """직군이 고를 수 있는 템플릿 id (기본 먼저). 코딩 템플릿이 없는 직군은 빈 튜플."""
+    return SUB_TEMPLATES.get(sub, ())
+
+
+def template_label(template_id: str) -> str:
+    return TEMPLATE_LABELS.get(template_id, template_id)
+
+
+def chosen_template_id(sub: str, template_id: str | None = None) -> str | None:
+    """명세·인터뷰가 고른 템플릿 id — 비면(예전 판·스택을 적지 않은 것) 직군 기본. 고른 것이 그 직군 템플릿이 아니면 ValueError
+    (다른 직군 템플릿으로 빌드하지 않는다). 템플릿이 없는 직군이면 None."""
+    if template_id is None:
+        return TEMPLATE_FOR_SUB.get(sub)
+    if template_id not in sub_templates(sub):
+        raise ValueError(f"직군 {sub} 의 코딩 템플릿이 아님: {template_id}")
+    return template_id
+
+
+def select_template(
+    sub: str, root: Path = TEMPLATES_ROOT, template_id: str | None = None
+) -> Template | None:
+    """직군에 맞는 템플릿 (CURRENT 판) — template_id 를 주면 그 직군의 고른 템플릿(chosen_template_id), 아니면 직군 기본.
+    템플릿이 없는 직군이면 None."""
+    tid = chosen_template_id(sub, template_id)
+    return load_template(tid, root=root) if tid else None
 
 
 def is_java(m: TemplateManifest) -> bool:
@@ -163,8 +195,21 @@ def supports_settings(m: TemplateManifest) -> bool:
 
 
 def is_python(m: TemplateManifest) -> bool:
-    """Python 템플릿(데이터 엔지니어 — contract.py·Python 검증기·Python 이미지)인가."""
+    """Python 언어 템플릿인가 — 런타임이 같은 곳(Python 검증기·채점 스크립트 image_grade_py·Python 이미지 층·pytest 건너뛰기 API)만 이것으로
+    가른다. 계약·도우미·검사의 뜻은 인터페이스로 가른다 (#374): 데이터 템플릿(명령·파일)은 is_python_cli, FastAPI(HTTP)는 is_python_http."""
     return m.stack is not None and m.stack.language.lower() == "python"
+
+
+def is_python_cli(m: TemplateManifest) -> bool:
+    """명령(CLI)·파일 계약의 Python 템플릿 (데이터 — data/python-duckdb): 계약 도우미가 명령 실행 run_…·파일 입출력 write_…·read_…
+    (starter/py_helpers.py), 명령 스크립트 import·자리 표시 테스트 검사가 이 갈래다. #374 전에는 is_python 이 이 뜻이었다."""
+    return is_python(m) and "cli" in m.interfaces
+
+
+def is_python_http(m: TemplateManifest) -> bool:
+    """HTTP 백엔드 Python 템플릿 (FastAPI — backend/python-fastapi-sqlalchemy, #374): 계약 도우미가 계약 API 호출·케이스 범위·peak
+    (starter/py_http_helpers.py — Java ContractCase 의 Python 판). 런타임(검증기·이미지)은 데이터 템플릿과 같은 Python 갈래다."""
+    return is_python(m) and "http" in m.interfaces
 
 
 def load_template(

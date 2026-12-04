@@ -227,7 +227,7 @@ def py_config(t: Template, item: TaskMaterial) -> dict[str, Any]:
         "locked": list(m.locked),
         "reserved": list(m.reserved),
         "python": f"{PY_VENV}/bin/python",
-        "compile_paths": list(python_verify.COMPILE_PATHS),
+        "compile_paths": python_verify.compile_paths(t),
         "grading_paths": python_verify.grading_paths(t),
         "collect_paths": python_verify.collect_paths(t),
         "grading_ini": python_verify.GRADING_INI,
