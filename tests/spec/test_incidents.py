@@ -306,3 +306,119 @@ def test_feature_incident_can_be_pinned_for_evaluation() -> None:
         pin_feature_incident(incs, "sw.frontend", "pub:sw.backend:list-query-per-row")
     with pytest.raises(ValueError, match="있는 추가 재료"):
         pin_feature_incident(incs, "sw.frontend", "pub:없음:x")
+
+
+# ── 인터뷰 전용 재료 (selection.yaml, 2026-12-04 사용자 — B안) ──────────────────────────
+# 평가를 마친 재료를 담당자가 인터뷰에서 고르게 열되, 공고 자동 배정·인터뷰 재료 예시는 그대로 둔다. 예전에는 templates 를 비워
+# 배정을 막았는데, 같은 칸을 보는 인터뷰 고르기까지 막혔다.
+DUMP = "pub:data.eng:dump-deleted-still-current"
+BATCH = "pub:data.eng:batch-rerun-late-partial"
+
+
+def _data_catalog(tmp_path: Path, selection: str | None) -> Path:
+    for name in ("data.eng", "data.eng.batch-rerun", "data.eng.dump-history"):
+        raw = json.loads((ROOT / f"{name}.json").read_text("utf-8"))
+        if name == "data.eng.dump-history":
+            raw["templates"] = ["data/python-duckdb"]  # 시험할 수 있는 템플릿 — 고를 수 있게
+        (tmp_path / f"{name}.json").write_text(json.dumps(raw, ensure_ascii=False), "utf-8")
+    if selection is not None:
+        (tmp_path / "selection.yaml").write_text(selection, "utf-8")
+    return tmp_path
+
+
+def test_interview_only_material_is_selectable_but_not_auto_assigned(tmp_path: Path) -> None:
+    from task_spec.interview.task import ready_coding_incident
+    from task_spec.spec.company_incidents import feature_unfit_reason
+    from task_spec.spec.incidents import (
+        feature_incident,
+        incident_by_id,
+        pin_feature_incident,
+        with_incident,
+    )
+    from task_spec.starter.templates import select_template
+
+    loaded = load_incidents(_data_catalog(tmp_path, f"interview_only:\n  - {DUMP}\n"))
+    assert loaded.interview_only == {DUMP}
+    posts = [f"posting#{n:03d}" for n in range(40)]
+    assert {feature_incident(loaded, "data.eng", p).incident_id for p in posts} == {BATCH}  # type: ignore[union-attr]
+    # 목록이 없으면 해시로 나뉜다 — 목록이 막는 것은 이것
+    (tmp_path / "selection.yaml").unlink()
+    open_all = load_incidents(tmp_path)
+    assert {feature_incident(open_all, "data.eng", p).incident_id for p in posts} == {BATCH, DUMP}  # type: ignore[union-attr]
+    # 인터뷰 고르기·과제 만들기는 열린다 — templates 기준 그대로
+    dump = incident_by_id(loaded, DUMP)
+    template = select_template("data.eng")
+    assert dump is not None and template is not None
+    assert feature_unfit_reason(dump, "data.eng") is None
+    assert ready_coding_incident(dump, template).incident_id == DUMP
+    # 평가로 고정하면 그 재료를 쓰고, 카탈로그를 바꿔 만드는 함수도 목록을 이어받는다
+    pinned = pin_feature_incident(loaded, "data.eng", DUMP)
+    assert feature_incident(pinned, "data.eng", posts[0]).incident_id == DUMP  # type: ignore[union-attr]
+    assert DUMP not in pinned.interview_only
+    assert with_incident(loaded, dump).interview_only == {DUMP}
+
+
+def test_interview_only_material_is_not_a_seed_example(tmp_path: Path) -> None:
+    from task_spec.interview.task import seed_example_incidents, seed_example_incidents_v3
+    from task_spec.starter.templates import select_template
+
+    template = select_template("data.eng")
+    assert template is not None
+    loaded = load_incidents(_data_catalog(tmp_path, f"interview_only:\n  - {DUMP}\n"))
+    assert [i.incident_id for i in seed_example_incidents(loaded, template)] == [BATCH]
+    assert DUMP not in [
+        i.incident_id for i in seed_example_incidents_v3(loaded, template, "가상 사례 글")
+    ]
+    (tmp_path / "selection.yaml").unlink()
+    assert DUMP in [
+        i.incident_id for i in seed_example_incidents(load_incidents(tmp_path), template)
+    ]
+
+
+@pytest.mark.parametrize(
+    ("text", "match"),
+    [
+        ("interview_only:\n  - pub:data.eng:없음\n", "공개 재료가 아님"),
+        ("interview_only:\n  - co:data.eng:abc\n", "공개 재료가 아님"),
+        ("interview_only:\n  - pub:data.eng:metadata-permission-artifact\n", "templates"),
+        ("assign: []\n", "interview_only 목록만"),
+        ("interview_only: pub:data.eng:x\n", "목록이어야"),
+    ],
+)
+def test_selection_file_rejects_bad_entries(tmp_path: Path, text: str, match: str) -> None:
+    with pytest.raises(ValueError, match=match):
+        load_incidents(_data_catalog(tmp_path, text))
+
+
+def test_repo_interview_only_materials_are_selectable_and_never_auto_assigned() -> None:
+    """저장소 selection.yaml 그대로 — 목록의 재료는 인터뷰에서 고를 수 있고, 어느 공고에도 자동 배정되지 않는다."""
+    from task_spec.spec.company_incidents import feature_unfit_reason
+    from task_spec.spec.incidents import feature_incident, incident_by_id
+
+    incs = load_incidents(ROOT)
+    assert incs.interview_only  # 지금 한 건 이상 (12-04 dump-history)
+    for iid in incs.interview_only:
+        inc = incident_by_id(incs, iid)
+        assert inc is not None and feature_unfit_reason(inc, inc.sub) is None, iid
+        picked = {feature_incident(incs, inc.sub, f"posting#{n}").incident_id for n in range(80)}  # type: ignore[union-attr]
+        assert iid not in picked, iid
+
+
+def test_selection_needs_the_sub_template_and_reads_extras_only_folders(tmp_path: Path) -> None:
+    """리뷰 W1·W2 — 고를 수 있는 기준(직군 템플릿이 templates 에)으로 거르고, 기본 사례 없이 추가 사례만 있는 폴더도 읽는다. 같은 id 두 번은 거부."""
+    raw = json.loads((ROOT / "data.eng.dump-history.json").read_text("utf-8"))
+    raw["templates"] = ["frontend/react-vite-ts"]  # 다른 직군의 템플릿 — 인터뷰에서 고를 수 없다
+    (tmp_path / "data.eng.dump-history.json").write_text(
+        json.dumps(raw, ensure_ascii=False), "utf-8"
+    )
+    (tmp_path / "selection.yaml").write_text(f"interview_only:\n  - {DUMP}\n", "utf-8")
+    with pytest.raises(ValueError, match="직군 템플릿"):
+        load_incidents(tmp_path)
+    raw["templates"] = ["data/python-duckdb"]
+    (tmp_path / "data.eng.dump-history.json").write_text(
+        json.dumps(raw, ensure_ascii=False), "utf-8"
+    )
+    assert load_incidents(tmp_path).interview_only == {DUMP}  # 기본 사례(data.eng.json) 없이도
+    (tmp_path / "selection.yaml").write_text(f"interview_only:\n  - {DUMP}\n  - {DUMP}\n", "utf-8")
+    with pytest.raises(ValueError, match="두 번"):
+        load_incidents(tmp_path)

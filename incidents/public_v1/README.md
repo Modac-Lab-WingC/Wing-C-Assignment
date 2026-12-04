@@ -7,6 +7,10 @@
 
 칸 규칙(아래 feature 블록·accepted_fixes 형식·낱말 목록)은 `src/task_spec/spec/material_rules.py` 가 판정한다 — 이 폴더의 테스트(`tests/spec/test_feature_seed.py`)와 인터뷰로 만든 회사 사례의 실행 중 점검·평가가 같은 함수를 쓴다 (#351).
 `templates` 가 빈 추가 사례는 공고 배정 후보가 아니다 — 재료를 고정한 평가(`pin_feature_incident`, `eval/starter/run_alpha.py --incident`)에만 쓰인다 [확정: 2026-11-24 사용자, #256 5단계 — 새 재료를 공고 배정과 떼어 평가, 배정은 운영 결정]. 기능형 재료(`feature`)가 없는 추가 사례는 거부한다.
+인터뷰 전용 재료 `selection.yaml` [확정: 2026-12-04 사용자 — 평가를 마친 재료를 인터뷰 선택으로 먼저 열고, 자동 배정은 운영 결정] — `interview_only` 목록의 재료는
+담당자가 인터뷰에서 고를 때만 쓴다. `templates` 를 채워 시험할 수 있음을 밝히되 공고 자동 배정(`feature_incident`)과 인터뷰 재료 예시(`seed_example_incidents`)에서 뺀다.
+예전처럼 `templates` 를 비워 배정을 막으면 같은 칸을 보는 인터뷰 고르기(`feature_unfit_reason`·`ready_coding_incident`)까지 막힌다. 목록의 재료는 이 폴더의
+기능형 재료이고 `templates` 가 있어야 한다 (로더가 확인). 자동 배정으로 열 때는 목록에서 지운다 — 그때 공고 해시 배정이 바뀌어 일부 공고의 공통 과제가 새 재료로 간다.
 기능형 과제는 직군 템플릿이 시험할 수 있는 추가 사례를, 디버깅형(이슈형) 과제는 기본 사례를 쓴다 [확정: 2026-11-09 사용자 — 2건 허용 + 템플릿별 선택].
 그런 추가 사례가 여럿이면 **공고 id 해시로 고정 배정**한다 — 같은 공고는 늘 같은 재료, 명세 `source_incident` 에 남아 승인자가 본다 [확정: 2026-11-09 사용자].
 이미 만든 명세로 다시 돌릴 때는 명세의 `source_incident` 그대로 쓴다. 사례를 더하면 일부 공고의 배정이 바뀐다 (재료가 바뀌면 기능형 판 지문도 바뀌어 새 판).
@@ -14,8 +18,9 @@
 (`sw.frontend.stale-response`·`double-submit`·`optimistic-rollback` — 검색 응답 경쟁·중복 제출·낙관적 갱신 되돌리기) 중 해시 배정.
 데이터 엔지니어 기본 사례(필터 없는 메타데이터 조회로 생성 파일 행이 중복돼 크기 상한을 넘고 전파 장애)는 배치 템플릿의 숨은 테스트 재료가 아니라, 기능형은 추가 사례
 `data.eng.batch-rerun`(늦게 온 데이터·재실행·부분 출력 — Airflow Best Practices, 2026-11-09)을 쓴다 (`data/python-duckdb`).
-평가 전용 추가 사례 `data.eng.dump-history`(전체 목록으로 변경 이력을 만들 때 목록에서 빠진 키가 계속 현재로 남음 — dbt `hard_deletes` 문서,
-2026-11-24 #256 5단계)와 `data.eng.rate-gap`(기준 데이터가 빈 날의 주문이 빠짐 — 기준환율 안내)은 공고 배정 전이다 (`templates` 비움 — 배정은 운영 결정).
+추가 사례 `data.eng.dump-history`(전체 목록으로 변경 이력을 만들 때 목록에서 빠진 키가 계속 현재로 남음 — dbt `hard_deletes` 문서,
+2026-11-24 #256 5단계)와 `data.eng.rate-gap`(기준 데이터가 빈 날의 주문이 빠짐 — 기준환율 안내)은 평가 전용으로 시작해 2026-12-04 인터뷰 선택만 열었다
+(`templates` 채움 + `selection.yaml` 인터뷰 전용 — 공고 자동 배정은 운영 결정, 근거 알파는 그 파일 주석).
 
 | 필드 | 뜻 |
 |---|---|

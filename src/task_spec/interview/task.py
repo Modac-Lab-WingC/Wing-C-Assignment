@@ -89,7 +89,13 @@ from task_spec.spec.feature import (
     without_public,
 )
 from task_spec.spec.fix_markers import marker_note, split_markers
-from task_spec.spec.incidents import IncidentCatalog, load_incidents, match_terms, mentions
+from task_spec.spec.incidents import (
+    IncidentCatalog,
+    interview_only_ids,
+    load_incidents,
+    match_terms,
+    mentions,
+)
 from task_spec.spec.material_rules import KindFix, has_cjk, leak_free_kinds
 from task_spec.spec.slots import build_slots
 from task_spec.starter.material_fit import (
@@ -234,6 +240,7 @@ def seed_example_incidents(
 ) -> list[PublicIncident]:
     """재료 생성 입력에 보이는 공개 재료 (seed_examples) — 재료가 예시를 옮겼는지 볼 때도 같은 목록을 쓴다 (#351)."""
     tid = template.manifest.template_id
+    held = interview_only_ids(incidents)
     pool = [  # 기본·추가 사례 모두 (spec.incidents.incident_by_id 와 같게 — 기능형 재료는 대부분 추가 사례)
         *incidents.values(),
         *(i for v in getattr(incidents, "alternates", {}).values() for i in v),
@@ -245,6 +252,7 @@ def seed_example_incidents(
         and i.feature is not None
         and tid in i.templates
         and i.feature.reasons
+        and i.incident_id not in held  # 인터뷰 전용 재료는 예시로 보이지 않는다 (selection.yaml)
     ]
     # 정답 장치 표지까지 적은 재료를 먼저 — 그런 재료가 없는 템플릿(데이터: 공개 재료 1건, 표지 없음)은 사유만 적은 재료로.
     # 예전에는 데이터 템플릿 예시가 0건이라 '(없음)'이 갔다 (#352 M8)
@@ -349,6 +357,7 @@ def seed_example_incidents_v3(
     (interview — 가명화 글)과 주제가 겹치는 것을 뺀다. 정답 장치 표지까지 적은 재료를 먼저, id 순으로 앞에서 limit 개. 남은 것이 없으면
     빈 목록 — 프롬프트의 칸 꼴 예시만 간다 (데이터 템플릿은 공개 재료가 재실행·늦은 데이터 한 건이라 같은 주제 사례면 대개 이 꼴)."""
     tid = template.manifest.template_id
+    held = interview_only_ids(incidents)
     pool = [
         *incidents.values(),
         *(i for v in getattr(incidents, "alternates", {}).values() for i in v),
@@ -360,6 +369,7 @@ def seed_example_incidents_v3(
         and i.feature is not None
         and tid in i.templates
         and i.feature.reasons
+        and i.incident_id not in held  # 인터뷰 전용 재료는 예시로 보이지 않는다 (selection.yaml)
     ]
     same = {i.incident_id for i in eligible if i.feature is not None and _same_topic(i, interview)}
     far = [i for i in eligible if i.incident_id not in same]

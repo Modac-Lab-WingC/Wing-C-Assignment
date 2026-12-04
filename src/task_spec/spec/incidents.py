@@ -26,16 +26,25 @@ class IncidentCatalog(dict[str, PublicIncident]):
         self,
         alternates: Mapping[str, list[PublicIncident]] | None = None,
         interfaces: Mapping[str, MaterialInterface] | None = None,
+        interview_only: Iterable[str] = (),
     ) -> None:
         super().__init__()
         self.alternates: dict[str, list[PublicIncident]] = dict(alternates or {})
         # 재료 id → 재료가 정한 공개 인터페이스 (#256) — 카탈로그와 함께 다녀 명세(build_common)·빌더가 같은 것을 본다
         self.interfaces: dict[str, MaterialInterface] = dict(interfaces or {})
+        # 담당자가 인터뷰에서 고를 때만 쓰는 재료 id (selection.yaml) — 공고 자동 배정·인터뷰 재료 예시에서 뺀다
+        self.interview_only: frozenset[str] = frozenset(interview_only)
+
+
+def interview_only_ids(incidents: Mapping[str, PublicIncident] | None) -> frozenset[str]:
+    """카탈로그의 인터뷰 전용 재료 id (load_selection) — 카탈로그가 아니면 빈 집합."""
+    return getattr(incidents, "interview_only", frozenset())
 
 
 def load_incidents(root: Path) -> IncidentCatalog:
     """직군 → 기본 사례(`<직군>.json`). 그 밖의 파일은 기능형 과제용 추가 사례. 추가 사례의 `templates` 가 비면 공고 배정 후보가
     아니다 — 재료를 고정한 평가(`pin_feature_incident`)에만 쓰인다 (#256 5단계: 새 재료를 공고 배정과 떼어 평가한다 — 배정은 운영 결정).
+    `selection.yaml` 의 인터뷰 전용 재료(load_selection)는 templates 가 있어도 자동 배정 후보가 아니다 (담당자가 인터뷰에서 고를 때만).
     폴더가 없으면 빈 카탈로그 (사례 없이 v1 처럼 생성)."""
     out = IncidentCatalog()
     if not root.is_dir():
@@ -53,7 +62,50 @@ def load_incidents(root: Path) -> IncidentCatalog:
             raise ValueError(f"직군 {inc.sub} 사례가 둘 이상입니다: {f.name}")
         out[inc.sub] = inc
     out.interfaces = load_interfaces(root)
+    out.interview_only = load_selection(root, out)
     return out
+
+
+SELECTION = "selection.yaml"
+
+
+def load_selection(root: Path, catalog: IncidentCatalog) -> frozenset[str]:
+    """공개 재료의 쓰임 제한 (`<root>/selection.yaml`) — `interview_only`: 담당자가 인터뷰에서 고를 때만 쓰는 재료 id.
+    공고 자동 배정(feature_incident)과 인터뷰 재료 예시(interview.task.seed_example_incidents)에서 뺀다 [확정: 2026-12-04 사용자 —
+    평가를 마친 재료를 인터뷰 선택으로 먼저 열고, 자동 배정은 운영 결정]. 예전에는 `templates` 를 비워 배정을 막았는데, 같은 칸을 보는
+    인터뷰 고르기까지 막혔다. 목록의 재료는 이 폴더의 기능형 재료여야 하고 `templates` 가 있어야 한다 (고를 수 있어야 뜻이 있다).
+    파일이 없으면 빈 집합."""
+    f = root / SELECTION
+    if not f.is_file():
+        return frozenset()
+    raw = yaml.safe_load(f.read_text("utf-8")) or {}
+    if not isinstance(raw, dict) or set(raw) - {"interview_only"}:
+        raise ValueError(
+            f"{SELECTION} 는 interview_only 목록만 둡니다: {sorted(raw) if isinstance(raw, dict) else type(raw).__name__}"
+        )
+    ids = raw.get("interview_only") or []
+    if not isinstance(ids, list) or not all(isinstance(i, str) for i in ids):
+        raise ValueError(f"{SELECTION} 의 interview_only 는 재료 id 목록이어야 합니다")
+    # incident_by_id 는 기본 사례가 없는 카탈로그를 빈 것으로 본다 — 추가 사례만 있는 폴더도 읽게 직접 훑는다 (리뷰 W1)
+    pool = {
+        i.incident_id: i
+        for i in [*catalog.values(), *(x for v in catalog.alternates.values() for x in v)]
+    }
+    for i in ids:
+        inc = pool.get(i)
+        if not i.startswith("pub:") or inc is None:
+            raise ValueError(f"{SELECTION}: 이 폴더의 공개 재료가 아님 — {i}")
+        # 고를 수 있는 기준과 같게 — 직군 템플릿이 templates 에 있어야 (feature_unfit_reason·ready_coding_incident, 리뷰 W2)
+        template = TEMPLATE_FOR_SUB.get(inc.sub)
+        if inc.feature is None or template is None or template not in inc.templates:
+            raise ValueError(
+                f"{SELECTION}: {i} 는 기능형 재료가 없거나 templates 에 직군 템플릿({template})이 없어 인터뷰에서 고를 수 없음"
+            )
+    if len(set(ids)) != len(ids):
+        raise ValueError(
+            f"{SELECTION}: 같은 재료가 두 번 — {sorted({i for i in ids if ids.count(i) > 1})}"
+        )
+    return frozenset(ids)
 
 
 def load_interfaces(root: Path) -> dict[str, MaterialInterface]:
@@ -92,11 +144,16 @@ def feature_incident(
         *getattr(incidents, "alternates", {}).get(sub, []),
         *([base] if base is not None else []),
     ]
+    # 인터뷰에서 고를 때만 쓰는 재료 — 자동 배정 후보가 아니다 (selection.yaml)
+    held = interview_only_ids(incidents)
     cands = sorted(
         (
             inc
             for inc in pool
-            if template is not None and template in inc.templates and inc.feature is not None
+            if template is not None
+            and template in inc.templates
+            and inc.feature is not None
+            and inc.incident_id not in held
         ),
         key=lambda inc: inc.incident_id,
     )
@@ -119,6 +176,8 @@ def pin_feature_incident(incidents: IncidentCatalog, sub: str, incident_id: str)
     out = IncidentCatalog(
         {**getattr(incidents, "alternates", {}), sub: [chosen]},
         getattr(incidents, "interfaces", {}),
+        interview_only_ids(incidents)
+        - {chosen.incident_id},  # 고정한 재료는 인터뷰 전용이어도 쓴다
     )
     out.update(incidents)
     out[sub] = chosen
@@ -132,7 +191,9 @@ def with_incident(
     다른 직군은 그대로. 기능형 재료가 있으면 추가 사례에도 넣어 feature_incident 가 고르게 한다."""
     alternates = dict(getattr(incidents, "alternates", {}) or {})
     alternates[inc.sub] = [inc] if inc.feature is not None else []
-    out = IncidentCatalog(alternates, getattr(incidents, "interfaces", {}))
+    out = IncidentCatalog(
+        alternates, getattr(incidents, "interfaces", {}), interview_only_ids(incidents)
+    )
     out.update(incidents or {})
     out[inc.sub] = inc
     return out
