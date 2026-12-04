@@ -88,8 +88,9 @@ def harness_roles(m: TemplateManifest) -> str:
 
 def supports_item_faults(m: TemplateManifest) -> bool:
     """항목별 실패 지정(숨은 케이스의 failHcN 도우미)을 걸 수 있는 템플릿 — 숨은 테스트 도우미를 그리는 갈래와 같게 판정한다
-    (starter/hidden_helpers.render_contract_case: Python → contract.py, Java → Java 도우미, 그 밖 → TypeScript 도우미에만 실패 지정).
-    Java 의 실패 주입은 DB 문장 실패(사유 injected_failure_ignored)라 요청 항목별 실패와 다르고, 데이터(Python)는 파일 입출력만 다룬다.
+    (starter/hidden_helpers.render_contract_case: Python → contract.py(데이터 명령·파일 판, FastAPI HTTP 판 #374), Java → Java 도우미,
+    그 밖 → TypeScript 도우미에만 실패 지정). Java·FastAPI 의 실패 주입은 DB 문장·커밋 실패(사유 injected_failure_ignored 등)라 요청 항목별
+    실패와 다르고, 데이터(Python)는 파일 입출력만 다룬다.
     새 언어 템플릿을 더하면 그 갈래와 함께 고친다."""
     return not is_java(m) and not is_python(m)
 

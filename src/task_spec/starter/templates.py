@@ -163,8 +163,21 @@ def supports_settings(m: TemplateManifest) -> bool:
 
 
 def is_python(m: TemplateManifest) -> bool:
-    """Python 템플릿(데이터 엔지니어 — contract.py·Python 검증기·Python 이미지)인가."""
+    """Python 언어 템플릿인가 — 런타임이 같은 곳(Python 검증기·채점 스크립트 image_grade_py·Python 이미지 층·pytest 건너뛰기 API)만 이것으로
+    가른다. 계약·도우미·검사의 뜻은 인터페이스로 가른다 (#374): 데이터 템플릿(명령·파일)은 is_python_cli, FastAPI(HTTP)는 is_python_http."""
     return m.stack is not None and m.stack.language.lower() == "python"
+
+
+def is_python_cli(m: TemplateManifest) -> bool:
+    """명령(CLI)·파일 계약의 Python 템플릿 (데이터 — data/python-duckdb): 계약 도우미가 명령 실행 run_…·파일 입출력 write_…·read_…
+    (starter/py_helpers.py), 명령 스크립트 import·자리 표시 테스트 검사가 이 갈래다. #374 전에는 is_python 이 이 뜻이었다."""
+    return is_python(m) and "cli" in m.interfaces
+
+
+def is_python_http(m: TemplateManifest) -> bool:
+    """HTTP 백엔드 Python 템플릿 (FastAPI — backend/python-fastapi-sqlalchemy, #374): 계약 도우미가 계약 API 호출·케이스 범위·peak
+    (starter/py_http_helpers.py — Java ContractCase 의 Python 판). 런타임(검증기·이미지)은 데이터 템플릿과 같은 Python 갈래다."""
+    return is_python(m) and "http" in m.interfaces
 
 
 def load_template(

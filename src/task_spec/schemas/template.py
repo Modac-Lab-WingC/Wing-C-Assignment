@@ -493,6 +493,14 @@ class TemplateManifest(Schema):
     # 시작 코드의 기존 기능 테스트가 HTTP API 를 부르는 곳 (정규식, 그룹 method, 매치 끝 = 경로 인자 시작) — 새 API 를 부르면
     # 새 기능을 구현한 것 (static_check._starter_new_api_tests). 2026-11-07 알파 4회차: 배송 감사 시작 코드가 감사 기록 조회 API 와 그 테스트까지 구현.
     starter_test_calls: list[str] = Field(default_factory=list)
+    # 시작 코드의 기존 기능 테스트 파일 (glob, 프로젝트 기준) — 새 API·발급 값이 필요한 API 를 부르는지 보는 파일 (static_check
+    # _starter_new_api_tests·_starter_issued_calls). 비면 경로에 `/test/` 가 든 파일 (Java src/test/… — 예전 규칙 그대로).
+    # #374: FastAPI 템플릿의 테스트는 tests/ 라 `/test/` 로는 하나도 보지 못했다
+    starter_tests: list[str] = Field(default_factory=list)
+    # 설정 파일 중 yml·yaml·properties 가 아닌 것 — Python 설정 모듈 (glob). 클래스·모듈 수준의 `이름[: 형식] = 값`(값이 글자·수 리터럴)을
+    # 설정 키 `이름` 으로 읽는다 — 운영 값 검사(harness_params[].config_keys)·하네스가 덮는 설정 검사가 yml 처럼 본다 (static_check).
+    # #374: FastAPI 템플릿의 운영 설정은 app/config.py 의 pydantic Settings 필드(db_pool_size: int = 5)라 yml 만 읽는 검사가 비어 있었다
+    settings_files: list[str] = Field(default_factory=list)
     # 템플릿 클래스패스에 없는 패키지를 import 하는 줄 (정규식, 줄 단위) — 시작 코드·참조 구현이 쓰면 컴파일 전에 재요청.
     # 2026-11-08 재평가: 시작 코드가 검증 애노테이션(jakarta.validation)을 써 컴파일 실패 (그 뒤 템플릿에 검증 스타터를 넣음 — 지금 목록은 Lombok 등).
     unavailable_imports: list[str] = Field(default_factory=list)

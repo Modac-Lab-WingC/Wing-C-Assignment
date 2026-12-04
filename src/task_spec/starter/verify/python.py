@@ -43,12 +43,14 @@ from task_spec.starter.verify.workspace import (
 
 GRADING_INI = "grading/harness/grader-pytest.ini"
 GRADING_ROOTDIR = "grading/harness"
-COMPILE_PATHS = (
-    "pipeline",
-    "app",
-    "tests",
-    "scripts",
-)  # 문법 확인 대상 (있는 것만 — app 은 FastAPI 템플릿, #374)
+COMPILE_PATHS = ("pipeline", "tests", "scripts")  # 문법 확인 대상 (있는 것만)
+
+
+def compile_paths(t: Template) -> list[str]:
+    """문법 확인 대상 폴더 (조립에 있는 것만 돈다) — COMPILE_PATHS 에, 템플릿 project/ 에 app/ 이 있으면 그것도 (FastAPI 템플릿, #374).
+    데이터 템플릿은 예전 목록 그대로 — 채점 설정(config.json)이 바뀌지 않고, 데이터 과제 제출물의 app/ 폴더는 예전처럼 보지 않는다."""
+    head, *rest = COMPILE_PATHS
+    return [head, *(["app"] if (t.project / "app").is_dir() else []), *rest]
 
 
 def python_for(t: Template, timeout: int = 1800) -> Path:
@@ -154,7 +156,7 @@ class PythonVerifier:
     def _compile_check(self, dest: Path, log: Path) -> tuple[int | None, list[CompileError]]:
         py = self._py()
         start = log.stat().st_size if log.exists() else 0
-        code_paths = [p for p in COMPILE_PATHS if (dest / p).exists()]
+        code_paths = [p for p in compile_paths(self.template) if (dest / p).exists()]
         codes = [self._run([py, "-m", "compileall", "-q", *code_paths], dest, log)]
         collect = [w for w in collect_paths(self.template) if (dest / w).exists()]
         if collect:

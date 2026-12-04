@@ -17,7 +17,7 @@ LLM 이 만든 것이 아니고 지원자 데이터도 없다 — 가상 회사(
 | `naive/` · `naive-late/` · `accepted/` | 참고 구현 — 시작 코드와 다른 파일만 (+ `DESIGN.md`). `_shared/` 위에 얹는다 |
 | `experiments/<이름>/` | 손 예시 실험 10개 — 시작 코드와 다른 파일만 (+ `NOTE.md`) |
 | `hidden-tests/original/` | 손 예시 숨은 테스트 원본 (손 예시 하네스 `grader_harness.py`·`grader_support.py` 포함) |
-| `hidden-tests/template/` | 원본을 템플릿 하네스(`from harness.grader import …`)로 옮긴 판 — 판정·순서·상수(30ms 간격·5초 감사 대기·30초 요청 한도·지연 20ms·짝홀·397~399·id 예약)는 원본 그대로, 하네스 호출과 단언 메시지의 실패 사유만 다르다. `cases/` → 채점 `grading/cases/`: `hc1`=t2 규칙 위반 롤백 · `hc2`=t2-commit(`db.fail_commit`) · `hc3`=t1 동시 32×3(사유 `pool_acquire_timeout`). `public_tests/` → `public_tests/`: `pt1`=공개 기준 1~3 · `pt2`=기존 API 회귀. 계약 도우미(`contract.py`) 렌더러가 아직 없어(#374 2단계) HTTP 호출은 하네스 `send`·`get` 으로 직접 쓴다. 관문 실행기 `eval/starter/run_fastapi_hand_gate.py` 가 이 폴더를 쓴다 |
+| `hidden-tests/template/` | 원본을 템플릿 하네스(`from harness.grader import …`)로 옮긴 판 — 판정·순서·상수(30ms 간격·5초 감사 대기·30초 요청 한도·지연 20ms·짝홀·397~399·id 예약)는 원본 그대로, 하네스 호출과 단언 메시지의 실패 사유만 다르다. `cases/` → 채점 `grading/cases/`: `hc1`=t2 규칙 위반 롤백 · `hc2`=t2-commit(`db.fail_commit`) · `hc3`=t1 동시 32×3(사유 `pool_acquire_timeout`). `public_tests/` → `public_tests/`: `pt1`=공개 기준 1~3 · `pt2`=기존 API 회귀. 손 예시 판정을 그대로 옮기려고 HTTP 호출은 하네스 `send`·`get` 으로 직접 쓴다 (계약 도우미 `contract.py` 는 2단계에 생겼다 — 렌더한 도우미를 쓰는 확인 케이스 hc4·pt3 는 `eval/starter/run_fastapi_image_gate.py` 가 더한다). 관문 실행기 `eval/starter/run_fastapi_hand_gate.py` 가 이 폴더를 쓴다 |
 | `REPORT-2026-11-06.md` | 손 예시 보고서 원문 (판정 표·하네스 차이·실험·검증 관문·시사점) |
 
 ## 기대 판정 (손 예시 REPORT §2 표는 5회·지연 0 5회·CPU 2개 1회 모두 같음 · 실험 아래 넷은 원자료 `results/async-and-raise.txt`·`threads32-naive-late-close.txt` 1회)

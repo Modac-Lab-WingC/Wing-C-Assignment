@@ -28,7 +28,7 @@ import functools
 import posixpath
 import re
 from collections import Counter
-from collections.abc import Collection, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -56,6 +56,8 @@ from task_spec.starter.hidden_helpers import (
 )
 from task_spec.starter.hygiene import hygiene_hits
 from task_spec.starter.py_helpers import command_name, py_ident
+from task_spec.starter.py_http_helpers import api_functions as py_api_functions
+from task_spec.starter.py_http_helpers import key_function
 from task_spec.starter.render import README, render_params
 from task_spec.starter.seed_rows import peak_reasons
 from task_spec.starter.seed_sql import (
@@ -91,7 +93,8 @@ from task_spec.starter.templates import (
     blocked_reason,
     glob_match,
     is_java,
-    is_python,
+    is_python_cli,
+    is_python_http,
 )
 from task_spec.starter.ts_helpers import (
     TESTING_LIBRARY,
@@ -187,8 +190,53 @@ def _flatten(node: Any, prefix: str = "") -> dict[str, Any]:
     return out
 
 
+# 파이썬 소스를 읽다 날 수 있는 예외 — 생성 코드가 입력이다 (NUL 바이트는 Python 3.11 에서 ValueError, 깊은 식은 RecursionError)
+_PARSE_ERRORS = (SyntaxError, ValueError, RecursionError, MemoryError)
+
+
+def _py_http_file(m: TemplateManifest | None, path: str) -> bool:
+    """파이썬 HTTP 템플릿(FastAPI)의 파이썬 파일인가 — 파이썬 문법으로 읽는 검사 갈래 (#374). 데이터 템플릿(Python 명령·파일)은 예전
+    경로 그대로 둔다 (그 케이스는 Java 꼴 규칙이 비어 있어 걸리는 것이 없었다)."""
+    return m is not None and is_python_http(m) and path.endswith(".py")
+
+
+def _is_config(path: str, settings: Sequence[str] = ()) -> bool:
+    """설정 파일인가 — yml·yaml·properties, 그리고 템플릿이 정한 Python 설정 모듈 (manifest settings_files, #374)."""
+    return path.endswith(_CONFIG_SUFFIX) or (
+        bool(settings) and path.endswith(".py") and glob_match(path, list(settings))
+    )
+
+
+def _py_settings(content: str) -> dict[str, str]:
+    """Python 설정 모듈의 모듈·클래스 수준 `이름[: 형식] = 리터럴`(글자·수·참거짓) → 이름 → 값 글 (pydantic Settings 필드 기본값 —
+    FastAPI 템플릿 app/config.py `db_pool_size: int = 5`). 식(settings.x 등)·문법 오류는 읽지 않는다."""
+    try:
+        tree = ast.parse(content)
+    except _PARSE_ERRORS:
+        return {}
+    out: dict[str, str] = {}
+    bodies = [tree.body, *(n.body for n in tree.body if isinstance(n, ast.ClassDef))]
+    for body in bodies:
+        for n in body:
+            if isinstance(n, ast.AnnAssign) and isinstance(n.target, ast.Name) and n.value:
+                names, value = [n.target.id], n.value
+            elif isinstance(n, ast.Assign):
+                names, value = [t.id for t in n.targets if isinstance(t, ast.Name)], n.value
+            else:
+                continue
+            try:
+                v = ast.literal_eval(value)
+            except (ValueError, TypeError, SyntaxError, MemoryError, RecursionError):
+                continue
+            if isinstance(v, str | int | float | bool):
+                out |= dict.fromkeys(names, str(v))
+    return out
+
+
 def config_values(path: str, content: str) -> dict[str, str]:
-    """설정 파일(yml·yaml·properties)의 점 표기 키 → 값 문자열. 읽지 못하면 빈 dict."""
+    """설정 파일(yml·yaml·properties · Python 설정 모듈)의 점 표기 키 → 값 문자열. 읽지 못하면 빈 dict."""
+    if path.endswith(".py"):
+        return _py_settings(content)
     if path.endswith(".properties"):
         out: dict[str, str] = {}
         for line in content.splitlines():
@@ -337,16 +385,17 @@ def _operating_values(
     ]
     if not keyed:
         return problems, flags
+    settings = t.manifest.settings_files
     base = {
         k: v
         for rel in t.files("project")
-        if rel.endswith(_CONFIG_SUFFIX)
+        if _is_config(rel, settings)
         for k, v in config_values(
             rel, (t.project / rel).read_text("utf-8", errors="ignore")
         ).items()
     }
     for f in o.files:
-        if not f.path.endswith(_CONFIG_SUFFIX):
+        if not _is_config(f.path, settings):
             continue
         cfg = config_values(f.path, f.content)
         for p, key in keyed:
@@ -367,11 +416,11 @@ def _operating_values(
 HARNESS_OVERRIDE = "채점 때 하네스가 덮어쓰는 설정"
 
 
-def _config_map(files: Iterable[tuple[str, str]]) -> dict[str, str]:
+def _config_map(files: Iterable[tuple[str, str]], settings: Sequence[str] = ()) -> dict[str, str]:
     return {
         k: v
         for path, content in files
-        if path.endswith(_CONFIG_SUFFIX)
+        if _is_config(path, settings)
         for k, v in config_values(path, content).items()
     }
 
@@ -384,16 +433,20 @@ def _harness_overrides(
     keys = {k for p in t.manifest.harness_params if p.name in plan.harness for k in p.config_keys}
     if not keys:
         return []
+    settings = t.manifest.settings_files
     base = _config_map(
-        (rel, (t.project / rel).read_text("utf-8", errors="ignore"))
-        for rel in t.files("project")
-        if rel.endswith(_CONFIG_SUFFIX)
+        (
+            (rel, (t.project / rel).read_text("utf-8", errors="ignore"))
+            for rel in t.files("project")
+            if _is_config(rel, settings)
+        ),
+        settings,
     )
     if starter is not None:
-        base |= _config_map((f.path, f.content) for f in starter.files)
+        base |= _config_map(((f.path, f.content) for f in starter.files), settings)
     out: list[StaticProblem] = []
     for f in o.files:
-        cfg = _config_map([(f.path, f.content)])
+        cfg = _config_map([(f.path, f.content)], settings)
         for key in sorted(keys & cfg.keys()):
             if key in base and str(base[key]).strip() == str(cfg[key]).strip():
                 continue  # 시작 코드 값 그대로 — 바꾸지 않음
@@ -656,25 +709,48 @@ def _split_plus(expr: str) -> list[str]:
 
 
 _LITERAL = re.compile(r'^"((?:[^"\\]|\\.)*)"$')
+# 파이썬 글자 — 작은따옴표 글자와 f-글자 (#374: FastAPI 템플릿 테스트는 client.get(f"/items/{item_id}") 꼴이다)
+_PY_LITERAL = re.compile(r"^'((?:[^'\\]|\\.)*)'$")
+_PY_FSTRING = re.compile(r"""^[fF](?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)')$""")
+_FSTRING_SLOT = re.compile(r"\{[^{}]*\}")
 
 
-def path_template(expr: str) -> str | None:
-    """`"/orders/" + id + "/status"` → `/orders/{}/status`. 첫 조각이 "/…" 문자열이 아니면 None (판단 안 함). 쿼리는 뺀다."""
+def _py_literal(part: str) -> str | None:
+    """파이썬 글자 조각의 내용 — f-글자의 `{…}` 자리는 `{}` 로 (`{{`·`}}` 는 글자 그대로). 글자가 아니면 None."""
+    if (lit := _LITERAL.match(part) or _PY_LITERAL.match(part)) is not None:
+        return lit.group(1)
+    if (fs := _PY_FSTRING.match(part)) is not None:
+        text = (
+            (fs.group(1) if fs.group(1) is not None else fs.group(2))
+            .replace("{{", "\0")
+            .replace("}}", "\1")
+        )
+        return _FSTRING_SLOT.sub("{}", text).replace("\0", "{").replace("\1", "}")
+    return None
+
+
+def path_template(expr: str, py: bool = False) -> str | None:
+    """`"/orders/" + id + "/status"` → `/orders/{}/status`. 첫 조각이 "/…" 문자열이 아니면 None (판단 안 함). 쿼리는 뺀다.
+    py: 파이썬 테스트 — 작은따옴표 글자와 f-글자(`f"/orders/{order_id}/status"`, 자리는 `{}`)도 글자로 읽는다 (#374)."""
     out: list[str] = []
     for n, part in enumerate(_split_plus(expr)):
-        lit = _LITERAL.match(part)
-        if n == 0 and not (lit and lit.group(1).startswith("/")):
+        if py:
+            text = _py_literal(part.strip())
+        else:
+            lit = _LITERAL.match(part)
+            text = lit.group(1) if lit else None
+        if n == 0 and not (text is not None and text.startswith("/")):
             return None
-        out.append(lit.group(1) if lit else "{}")
+        out.append(text if text is not None else "{}")
     return "".join(out).split("?", 1)[0]
 
 
-def http_calls(content: str, patterns: Sequence[str]) -> list[tuple[str, str]]:
-    """(메서드, 경로 틀) — 경로를 판단할 수 없는 호출은 뺀다."""
+def http_calls(content: str, patterns: Sequence[str], py: bool = False) -> list[tuple[str, str]]:
+    """(메서드, 경로 틀) — 경로를 판단할 수 없는 호출은 뺀다. py: 파이썬 글자 꼴도 (path_template)."""
     found: list[tuple[str, str]] = []
     for pat in patterns:
         for m in re.finditer(pat, content):
-            path = path_template(_call_arg(content, m.end()))
+            path = path_template(_call_arg(content, m.end()), py=py)
             if path is not None:
                 method = (m.groupdict().get("method") or "GET").upper()
                 found.append((method, path))
@@ -982,6 +1058,13 @@ def _starter_schema(o: Overlay, t: Template, contract: TaskContract | None) -> l
     return [StaticProblem("gen_starter", p) for p in schema_problems(schema, contract, t.manifest)]
 
 
+def _is_starter_test(path: str, m: TemplateManifest | None) -> bool:
+    """시작 코드의 기존 기능 테스트 파일인가 — 템플릿 manifest starter_tests (glob), 없으면 경로에 `/test/` (Java src/test/…)."""
+    if m is not None and m.starter_tests:
+        return glob_match(path, m.starter_tests)
+    return "/test/" in f"/{path}"
+
+
 def _starter_new_api_tests(
     o: Overlay, t: Template, contract: TaskContract | None, spec: SpecView
 ) -> list[StaticProblem]:
@@ -997,12 +1080,14 @@ def _starter_new_api_tests(
     new_rx = _endpoint_rx(new)
     out: list[StaticProblem] = []
     for f in o.files:
-        if "/test/" not in f"/{f.path}":
+        if not _is_starter_test(f.path, t.manifest):
             continue
         calls = sorted(
             {
                 f"{method} {path}"
-                for method, path in http_calls(f.content, patterns)
+                for method, path in http_calls(
+                    f.content, patterns, py=_py_http_file(t.manifest, f.path)
+                )
                 if any(method == m and rx.match(path) for m, rx in new_rx)
             }
         )
@@ -1023,7 +1108,7 @@ _STRING = re.compile(r'"((?:[^"\\\n]|\\.)*)"')
 
 
 def _starter_issued_calls(
-    o: Overlay, contract: TaskContract | None, spec: SpecView
+    o: Overlay, contract: TaskContract | None, spec: SpecView, m: TemplateManifest | None = None
 ) -> list[StaticProblem]:
     """시작 코드의 기존 기능 테스트가, 새로 만드는 발급 API(로그인)가 주는 값이 필요한 기존 API 를 부름 — 시작 코드에는 발급 API 가
     없어 통과하는 값을 만들 수 없고, 새 기능을 구현하면 그 요청은 거절된다 (기존 기능 테스트가 구현마다 깨진다). 새 API 를 부르는
@@ -1041,9 +1126,9 @@ def _starter_issued_calls(
         return []
     out: list[StaticProblem] = []
     for f in o.files:
-        if "/test/" not in f"/{f.path}":
+        if not _is_starter_test(f.path, m):
             continue
-        literals = [m.group(1).split("?", 1)[0] for m in _STRING.finditer(f.content)]
+        literals = [x.group(1).split("?", 1)[0] for x in _STRING.finditer(f.content)]
         hits = sorted(
             {
                 f"{e.method} {e.path}"
@@ -1158,7 +1243,10 @@ def seed_literal_misses(
 
 
 def _unknown_calls(
-    files: Iterable[GeneratedFile], contract: TaskContract, patterns: Sequence[str]
+    files: Iterable[GeneratedFile],
+    contract: TaskContract,
+    patterns: Sequence[str],
+    m: TemplateManifest | None = None,
 ) -> list[str]:
     api = _contract_api(contract)
     out: list[str] = []
@@ -1166,8 +1254,8 @@ def _unknown_calls(
         bad = sorted(
             {
                 f"{method} {path}"
-                for method, path in http_calls(f.content, patterns)
-                if not any(method == m and rx.match(path) for m, rx in api)
+                for method, path in http_calls(f.content, patterns, py=_py_http_file(m, f.path))
+                if not any(method == x and rx.match(path) for x, rx in api)
             }
         )
         if bad:
@@ -1178,41 +1266,61 @@ def _unknown_calls(
     return out
 
 
-def _query_overloads(contract: TaskContract) -> str:
-    """재요청 문구용 — 쿼리 매개변수 오버로드의 모양 (예: getOrders(after, size))."""
+def _query_overloads(contract: TaskContract, py: bool = False) -> str:
+    """재요청 문구용 — 쿼리 매개변수 오버로드의 모양 (예: getOrders(after, size)). py: 파이썬 도우미 꼴 (get_orders(after=…, size=…))."""
     shapes: list[str] = []
-    for e, name in api_functions(contract):
+    for e, name in py_api_functions(contract) if py else api_functions(contract):
         if e.query:
-            args = [*_PATH_VAR.findall(e.path), *(f.name for f in e.query)]
+            if py:
+                args = [*_PATH_VAR.findall(e.path), *(f"{f.name}=…" for f in e.query)]
+            else:
+                args = [*_PATH_VAR.findall(e.path), *(f.name for f in e.query)]
             shapes.append(f"{name}({', '.join(args)})")
     return ", ".join(shapes)
+
+
+def _literal_text(part: str, py: bool) -> str | None:
+    """글자 조각의 내용 — Java 는 큰따옴표 글자만, 파이썬은 작은따옴표·f-글자도 (_py_literal)."""
+    if py:
+        return _py_literal(part.strip())
+    lit = _LITERAL.match(part)
+    return lit.group(1) if lit else None
 
 
 _PATH_VAR = re.compile(r"\{(\w+)\}")
 
 
 def _hand_built_query(
-    files: Iterable[GeneratedFile], contract: TaskContract, patterns: Sequence[str], who: str
+    files: Iterable[GeneratedFile],
+    contract: TaskContract,
+    patterns: Sequence[str],
+    who: str,
+    manifest: TemplateManifest | None = None,
 ) -> list[str]:
     """테스트가 경로 문자열에 쿼리(`?…`)를 손으로 붙임 — 도우미의 쿼리 매개변수 오버로드를 쓰게 한다 (값 인코딩·빠진 칸을 도우미가 맡음).
     2026-11-12 행마다 조회 알파: `send("GET", "/orders?size=100", …)` 를 기본 크기 호출 `getOrders()` 와 섞어 허용 구현까지 떨어짐."""
-    shapes = _query_overloads(contract)
     out: list[str] = []
     for f in files:
+        py = _py_http_file(manifest, f.path)
         bad = sorted(
             {
                 _call_arg(f.content, m.end()).strip()[:80]
                 for pat in patterns
                 for m in re.finditer(pat, f.content)
                 if any(
-                    (lit := _LITERAL.match(p)) is not None and "?" in lit.group(1)
+                    (text := _literal_text(p, py)) is not None and "?" in text
                     for p in _split_plus(_call_arg(f.content, m.end()))
                 )
             }
         )
+        shapes = _query_overloads(contract, py)
         if bad:
             how = (
-                f"계약 API 함수의 쿼리 매개변수 오버로드({shapes})를 쓴다 — 계약 순서, 보내지 않을 칸은 null"
+                (
+                    f"계약 API 함수의 쿼리 매개변수 키워드 인자({shapes})를 쓴다 — 보내지 않을 칸은 넘기지 않는다(None)"
+                    if py
+                    else f"계약 API 함수의 쿼리 매개변수 오버로드({shapes})를 쓴다 — 계약 순서, 보내지 않을 칸은 null"
+                )
                 if shapes
                 else "계약에 쿼리 매개변수가 없는 API 다 — 계약에 없는 칸을 보내지 않는다"
             )
@@ -1222,6 +1330,7 @@ def _hand_built_query(
 
 _TIMED_CALL = re.compile(r"\bBurst\.(?:fire|rounds)\s*\(|(?<![\w.])peak\s*\(")
 _BRANCH = re.compile(r"\bif\s*\(|\bswitch\s*\(|\s\?\s")
+_PY_BRANCH = re.compile(r"\bif\b[^\n]*\belse\b|\bif\s*\(")  # 파이썬 조건식 `a if c else b`
 
 
 def _paren_body(text: str, open_idx: int) -> str:
@@ -1247,7 +1356,10 @@ def _paren_body(text: str, open_idx: int) -> str:
 
 
 def _timed_requests(
-    files: Iterable[GeneratedFile], contract: TaskContract, patterns: Sequence[str]
+    files: Iterable[GeneratedFile],
+    contract: TaskContract,
+    patterns: Sequence[str],
+    manifest: TemplateManifest | None = None,
 ) -> list[str]:
     """시간을 재는 요청(Burst.fire·Burst.rounds·peak) 안에서 요청을 둘 이상 보냄 — 무엇을 쟀는지 알 수 없다 (분기로 하나만 보내는 것은 둔다).
     세는 것: 템플릿 http_calls(send·get) + 도우미의 계약 API 함수 (2026-11-12 행마다 조회 알파: 한 lambda 안에서 getOrders() 와
@@ -1256,13 +1368,22 @@ def _timed_requests(
         re.compile(rf"(?<![\w.])(?:this\.)?{re.escape(name)}\s*\(")
         for _, name in api_functions(contract)
     ]
+    # 파이썬 도우미의 계약 API 함수 (snake_case — py_http_helpers) · 파이썬 조건식 (#374)
+    py_calls = [re.compile(p) for p in patterns] + [
+        re.compile(rf"(?<![\w.]){re.escape(name)}\s*\(") for _, name in py_api_functions(contract)
+    ]
     out: list[str] = []
     for f in files:
+        py = _py_http_file(manifest, f.path)
         for m in _TIMED_CALL.finditer(f.content):
             inner = _paren_body(f.content, m.end() - 1)
-            if _BRANCH.search(inner):
+            if (_PY_BRANCH if py else _BRANCH).search(inner):
                 continue
-            hits = [h.group(0).split("(")[0].strip() for rx in calls for h in rx.finditer(inner)]
+            hits = [
+                h.group(0).split("(")[0].strip()
+                for rx in (py_calls if py else calls)
+                for h in rx.finditer(inner)
+            ]
             if len(hits) > 1:
                 timed = m.group(0).rstrip("( ").strip()
                 out.append(
@@ -1525,6 +1646,89 @@ def _assigned_before(content: str, var: str, end: int) -> str | None:
     return last
 
 
+def _statements(
+    f: GeneratedFile, m: TemplateManifest | None = None
+) -> list[tuple[str, Callable[[], list[str]]]]:
+    """케이스 파일의 문장마다 (글, 그 단언이 보는 변수에 앞서 넣은 식들을 주는 함수) — 사유가 붙은 단언을 문장 단위로 본다.
+    Java 는 `;` 로 나누고 `assertThat(변수)` 의 변수에 단언 바로 앞에서 마지막으로 넣은 식 (#339). 파이썬은 `;` 가 없어 파일 전체가 한
+    문장이 되었다 (#374 — 한 파일의 모든 사유가 서로의 단언에 붙은 것으로 보였다) — ast 의 단순 문장마다, `assert` 가 보는 이름에 같은
+    함수 안에서 앞서 넣은 식 전부 (`failures += Burst.failures(…)` 처럼 쌓는 꼴도) — 파이썬 HTTP 템플릿만 (_py_http_file). 문법 오류면
+    Java 판 (컴파일 확인이 알린다)."""
+    if _py_http_file(m, f.path):
+        py = _py_statements(f.content)
+        if py is not None:
+            return py
+    out: list[tuple[str, Callable[[], list[str]]]] = []
+    start = 0
+    for stmt in f.content.split(";"):
+        at, start = start, start + len(stmt) + 1  # 이 문장이 파일에서 시작하는 자리
+
+        def assigned(stmt: str = stmt, at: int = at) -> list[str]:
+            return [
+                expr
+                for var in _ASSERTED_VAR.findall(stmt)
+                if (expr := _assigned_before(f.content, var, at)) is not None
+            ]
+
+        out.append((stmt, assigned))
+    return out
+
+
+_PY_COMPOUND = (
+    ast.ClassDef,
+    ast.If,
+    ast.For,
+    ast.AsyncFor,
+    ast.While,
+    ast.With,
+    ast.AsyncWith,
+    ast.Try,
+    ast.TryStar,
+    ast.Match,
+)
+
+
+def _py_statements(content: str) -> list[tuple[str, Callable[[], list[str]]]] | None:
+    try:
+        tree = ast.parse(content)
+    except _PARSE_ERRORS:
+        return None
+    out: list[tuple[str, Callable[[], list[str]]]] = []
+
+    def assigned_in(fn: ast.AST | None, node: ast.stmt) -> list[str]:
+        if fn is None or not isinstance(node, ast.Assert):
+            return []
+        names = {n.id for n in ast.walk(node.test) if isinstance(n, ast.Name)}
+        exprs: list[str] = []
+        for a in ast.walk(fn):
+            if not isinstance(a, ast.Assign | ast.AugAssign | ast.AnnAssign) or a.value is None:
+                continue
+            targets = a.targets if isinstance(a, ast.Assign) else [a.target]
+            if a.lineno < node.lineno and any(
+                isinstance(t, ast.Name) and t.id in names for t in targets
+            ):
+                exprs.append(ast.get_source_segment(content, a.value) or "")
+        return exprs
+
+    def visit(body: Iterable[ast.stmt], fn: ast.AST | None) -> None:
+        for node in body:
+            if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+                visit(node.body, node)
+            elif isinstance(node, _PY_COMPOUND):
+                for name in ("body", "orelse", "finalbody"):
+                    visit(getattr(node, name, None) or [], fn)
+                for h in getattr(node, "handlers", None) or []:
+                    visit(h.body, fn)
+                for c in getattr(node, "cases", None) or []:
+                    visit(c.body, fn)
+            else:
+                text = ast.get_source_segment(content, node) or ""
+                out.append((text, functools.partial(assigned_in, fn, node)))
+
+    visit(tree.body, None)
+    return out
+
+
 def _reason_rules(
     cases: Iterable[GeneratedFile],
     m: TemplateManifest,
@@ -1545,9 +1749,7 @@ def _reason_rules(
     common_not = [re.compile(p) for p in m.hidden_rules.reason_not_on]
     out: list[str] = []
     for f in cases:
-        start = 0
-        for stmt in f.content.split(";"):
-            at, start = start, start + len(stmt) + 1  # 이 문장이 파일에서 시작하는 자리
+        for stmt, assigned in _statements(f, m):
             codes = {mt.group(1) for rx in reason_rx for mt in rx.finditer(stmt) if mt.groups()}
             for code in sorted(codes):
                 r = reasons.get(code)
@@ -1567,12 +1769,7 @@ def _reason_rules(
                     # 결과를 변수에 담아 단언하는 꼴 — 그 변수를 같은 파일에서 사유가 보는 식으로 대입했으면 그 단언이다 (#339 알파:
                     # `long n = sessionPathStatements(…); assertThat(n).as(Reasons.as(…))` 를 숨은 테스트까지 간 두 회차 모두 첫 답으로 써
                     # 막혔고 한 회차는 재요청에도 같은 꼴이라 생성 실패). 붙이면 안 되는 단언(not_on)은 위에서 문장 그대로 본다
-                    if any(
-                        rx.search(expr)
-                        for var in _ASSERTED_VAR.findall(stmt)
-                        if (expr := _assigned_before(f.content, var, at)) is not None
-                        for rx in on
-                    ):
+                    if any(rx.search(expr) for expr in assigned() for rx in on):
                         continue
                     out.append(
                         f"숨은 테스트 {f.path} 가 사유 {code} 를 그 사유를 보는 단언이 아닌 곳에 붙임: {shown}"
@@ -1589,7 +1786,8 @@ def _reason_rules(
                     + (f". {how}" if how else "")
                 )
             for name in applied.get(code or "", []):
-                if f'"{name}"' not in f.content:
+                quoted = (f'"{name}"', f"'{name}'") if _py_http_file(m, f.path) else (f'"{name}"',)
+                if not any(q in f.content for q in quoted):
                     # 2026-11-25 #308 팩트체크: 케이스가 지연을 켜지 않으면 보정이 지연을 바꿔도 부하가 그대로라 '보정 불가 → 흔한 구현 재생성'
                     out.append(
                         f"숨은 케이스 {cid} (의도한 사유 {code}) 가 조절값 {name} 을 읽지 않음 — 빌드가 이 값을 바꿔 흔한 구현과 "
@@ -1711,7 +1909,10 @@ def _call_args(text: str, start: int) -> list[str]:
 
 
 def _hand_built_login(
-    cases: Sequence[GeneratedFile], contract: TaskContract, label: str
+    cases: Sequence[GeneratedFile],
+    contract: TaskContract,
+    label: str,
+    manifest: TemplateManifest | None = None,
 ) -> list[str]:
     """발급 API(로그인) 요청 본문을 손으로 만듦 — 자격 증명은 시드 값이라 짐작하면 모든 구현에서 거절된다. 도우미가 loginBody(row) 를 준다.
     2026-11-24 세션 알파: 공개 4개·숨은 1개 테스트가 모두 "user-"+id·"pass-"+id 로 지어 401. 계약이 선언한 발급 API 요청 칸 이름이
@@ -1728,18 +1929,33 @@ def _hand_built_login(
     rxs = [re.compile(r'\\?"' + re.escape(n) + r'\\?"') for n in names]
     out: list[str] = []
     for f in cases:
-        text = "\n".join(line for line in f.content.splitlines() if "loginBody(" not in line)
+        text = "\n".join(
+            line
+            for line in f.content.splitlines()
+            if "loginBody(" not in line
+            and not (
+                _py_http_file(manifest, f.path) and "login_body(" in line
+            )  # 파이썬 도우미 (#374)
+        )
         if all(rx.search(text) for rx in rxs):
+            body, session = (
+                ("login_body", "new_session")
+                if _py_http_file(manifest, f.path)
+                else ("loginBody", "newSession")
+            )
             out.append(
                 f"{label} {f.path} 가 {src.method} {src.path} 요청 본문({', '.join(names)})을 손으로 만듦 — 자격 증명은 시드 값이라 "
-                "짐작하면 모든 구현에서 거절된다. 도우미의 loginBody(row)(그 행의 자격 증명)·newSession(row)(그 행으로 로그인한 세션)을 "
-                f'쓰고, 틀린 자격 증명은 loginBody(row, "{names[-1]}", "wrong") 로'
+                f"짐작하면 모든 구현에서 거절된다. 도우미의 {body}(row)(그 행의 자격 증명)·{session}(row)(그 행으로 로그인한 세션)을 "
+                f'쓰고, 틀린 자격 증명은 {body}(row, "{names[-1]}", "wrong") 로'
             )
     return out
 
 
 def _hand_built_keys(
-    cases: Sequence[GeneratedFile], contract: TaskContract, label: str
+    cases: Sequence[GeneratedFile],
+    contract: TaskContract,
+    label: str,
+    manifest: TemplateManifest | None = None,
 ) -> list[str]:
     """도우미가 경로 키 값 함수(<필드>Of)를 주는데 계약 API 호출의 그 경로 변수 인자를 글자로 직접 만듦 — 시드 값 형식을 짐작한다.
     2026-11-09 v16-be2: 시드 'memberId-191', 테스트 "member-" + HC2_FIRST → 모든 구현에서 대상 없음.
@@ -1748,16 +1964,26 @@ def _hand_built_keys(
     keys = {name for name, _, numeric in key_fields(contract) if not numeric}
     if not keys:
         return []
-    calls: list[tuple[str, list[tuple[int, str]]]] = []
-    for e, fn in api_functions(contract):
-        vars_ = re.findall(r"\{([A-Za-z_]\w*)\}", e.path)
-        slots = [(i, v) for i, v in enumerate(vars_) if v in keys]
-        if slots:
-            calls.append((fn, slots))
+
+    def slots_of(
+        fns: Iterable[tuple[Endpoint, str]],
+    ) -> list[tuple[str, list[tuple[int, str]]]]:
+        calls: list[tuple[str, list[tuple[int, str]]]] = []
+        for e, fn in fns:
+            vars_ = re.findall(r"\{([A-Za-z_]\w*)\}", e.path)
+            slots = [(i, v) for i, v in enumerate(vars_) if v in keys]
+            if slots:
+                calls.append((fn, slots))
+        return calls
+
+    java_calls = slots_of(api_functions(contract))
+    # 파이썬 도우미 — 키 값 함수 <칸>_of, 대입은 줄 끝까지 (#374)
+    py_calls = slots_of(py_api_functions(contract))
     out: list[str] = []
     for f in cases:
+        py = _py_http_file(manifest, f.path)
         bad: list[str] = []
-        for fn, slots in calls:
+        for fn, slots in py_calls if py else java_calls:
             for m in re.finditer(rf"(?<![\w.]){re.escape(fn)}\s*\(", f.content):
                 args = _call_args(f.content, m.end())
                 for i, v in slots:
@@ -1765,14 +1991,22 @@ def _hand_built_keys(
                         continue
                     arg = args[i]
                     if re.fullmatch(r"[A-Za-z_]\w*", arg):
-                        given = re.findall(rf"\b{re.escape(arg)}\s*=(?!=)\s*([^;]+);", f.content)
+                        end = r"([^\n;]+)" if py else r"([^;]+);"
+                        given = re.findall(rf"\b{re.escape(arg)}\s*=(?!=)\s*{end}", f.content)
                         arg = given[-1] if given else arg
-                    if f"{v}Of(" not in arg and ('"' in arg or "String.format" in arg):
+                    made = f"{key_function(v)}(" in arg if py else f"{v}Of(" in arg
+                    literal = ("'" in arg or ".format(" in arg) if py else "String.format" in arg
+                    if not made and ('"' in arg or literal):
                         bad.append(f"{fn} 의 {v} 자리 `{' '.join(args[i].split())[:40]}`")
         if bad:
+            shown = (
+                (key_function(k) + "(행 번호)" for k in keys)
+                if py
+                else (k + "Of(행 번호)" for k in keys)
+            )
             out.append(
                 f"{label} {f.path} 가 경로 키 값을 직접 만듦 ({'; '.join(dict.fromkeys(bad))}) — "
-                f"도우미의 {', '.join(sorted(k + 'Of(행 번호)' for k in keys))} 를 쓴다 (시드 값 형식을 짐작하지 않는다)"
+                f"도우미의 {', '.join(sorted(shown))} 를 쓴다 (시드 값 형식을 짐작하지 않는다)"
             )
     return out
 
@@ -1803,7 +2037,11 @@ def _literal_value(arg: str, text: str) -> str | None:
 
 
 def _literal_request_keys(
-    cases: Sequence[GeneratedFile], contract: TaskContract, name: str, label: str
+    cases: Sequence[GeneratedFile],
+    contract: TaskContract,
+    name: str,
+    label: str,
+    manifest: TemplateManifest | None = None,
 ) -> list[str]:
     """요청마다 새 값인 헤더(요청 번호·멱등 키)에 글자 값을 씀 — `okHeaders("req-001")`·`"X-Request-Id", "…"`·`"X-Request-Id": "…"`.
     케이스마다 따로 만든 테스트가 같은 글자를 쓰면 서로의 기록을 돌려받는다 (2026-11-12 백엔드 중복 처리: hc1·hc2 가 모두
@@ -1819,16 +2057,24 @@ def _literal_request_keys(
         vals = sorted({v for a in args if (v := _literal_value(a, f.content)) is not None})
         if vals:
             shown = ", ".join(f'"{v}"' for v in vals[:3])
+            how = (
+                "`key = new_request_id()` 처럼 도우미로 만든 변수를 ok_headers(key) 에"
+                if _py_http_file(manifest, f.path)  # 파이썬 도우미 이름 (#374)
+                else "`String key = newRequestId();` 처럼 도우미로 만든 변수를 okHeaders(key) 에"
+            )
             out.append(
-                f"{label} {f.path} 가 요청마다 새 값인 헤더 {name} 에 글자 값을 씀 ({shown}) — `String key = newRequestId();` 처럼 "
-                "도우미로 만든 변수를 okHeaders(key) 에 넘긴다 (같은 요청의 재시도는 그 변수를 다시 넘긴다). 계획에 적힌 요청 번호 "
+                f"{label} {f.path} 가 요청마다 새 값인 헤더 {name} 에 글자 값을 씀 ({shown}) — {how} "
+                "넘긴다 (같은 요청의 재시도는 그 변수를 다시 넘긴다). 계획에 적힌 요청 번호 "
                 "글자도 쓰지 않는다 — 다른 케이스·공개 테스트와 같은 값이 되면 서로의 기록을 돌려받는다"
             )
     return out
 
 
 def _literal_headers(
-    cases: Sequence[GeneratedFile], contract: TaskContract, label: str
+    cases: Sequence[GeneratedFile],
+    contract: TaskContract,
+    label: str,
+    manifest: TemplateManifest | None = None,
 ) -> list[str]:
     """도우미에 헤더 값 상수가 있는데 테스트가 계약에 없는 값을 직접 씀 (`"X-Requester-Id", "grader"`) — 통과하는 값도
     거절되는 값도 아니면 그 요청의 결과를 계약이 정하지 않는다 (2026-11-08 알파: 지어낸 값으로 모든 요청이 403).
@@ -1836,20 +2082,24 @@ def _literal_headers(
     out: list[str] = []
     for h in header_values(contract):
         if h.source == PER_REQUEST:
-            out += _literal_request_keys(cases, contract, h.name, label)
+            out += _literal_request_keys(cases, contract, h.name, label, manifest)
             continue
         if h.ok is None or h.denied is None:
             continue
         key = re.sub(r"[^A-Za-z0-9]+", "_", h.name).strip("_").upper()
         rx = re.compile(r'"' + re.escape(h.name) + r'"\s*,\s*"([^"]*)"', re.I)
+        # 파이썬 dict 꼴 `{"X-Actor": "grader"}` (작은따옴표도) — Java Map.of 의 자리 (#374)
+        py_rx = re.compile(r"[\"']" + re.escape(h.name) + r"[\"']\s*:\s*[\"']([^\"']*)[\"']", re.I)
         for f in cases:
-            for mt in rx.finditer(f.content):
+            py = _py_http_file(manifest, f.path)
+            for mt in (py_rx if py else rx).finditer(f.content):
                 v = mt.group(1)
                 if v in (h.ok, h.denied):
                     continue
+                ok_fn = "ok_headers()" if py else "okHeaders()"
                 out.append(
                     f'{label} {f.path} 가 헤더 {h.name} 값을 직접 씀 ("{v}") — 도우미의 HEADER_{key}_OK'
-                    + f"·HEADER_{key}_DENIED 상수나 okHeaders() 를 쓴다 (계약이 정한 값)"
+                    + f"·HEADER_{key}_DENIED 상수나 {ok_fn} 를 쓴다 (계약이 정한 값)"
                 )
     return out
 
@@ -1973,14 +2223,14 @@ def _hidden_cases(
     out += option_guesses(cases, contract, "숨은 테스트")
     out += _reason_rules(cases, m, plan, case_rx, reason_rx)
     if contract is not None and rules.http_calls:
-        out += _unknown_calls(cases, contract, rules.http_calls)
-        out += _hand_built_query(cases, contract, rules.http_calls, "숨은 테스트")
-        out += _timed_requests(cases, contract, rules.http_calls)
+        out += _unknown_calls(cases, contract, rules.http_calls, m)
+        out += _hand_built_query(cases, contract, rules.http_calls, "숨은 테스트", m)
+        out += _timed_requests(cases, contract, rules.http_calls, m)
     if contract is not None:
         out += _hidden_tables(cases, t, contract)
-        out += _literal_headers(cases, contract, "숨은 테스트")
-        out += _hand_built_keys(cases, contract, "숨은 테스트")
-        out += _hand_built_login(cases, contract, "숨은 테스트")
+        out += _literal_headers(cases, contract, "숨은 테스트", m)
+        out += _hand_built_keys(cases, contract, "숨은 테스트", m)
+        out += _hand_built_login(cases, contract, "숨은 테스트", m)
         out += _injected_status_asserts(cases, m, contract)
     if contract is not None and rules.raw_number_asserts:
         out += _raw_number_asserts(cases, rules.raw_number_asserts, contract)
@@ -2825,6 +3075,36 @@ def unknown_harness_members(
 
 
 _HIDDEN_ONLY = re.compile(r"\b(?:Burst|GraderJdbcHarness|GraderParams)\.|\bpeak\(")
+# 파이썬 하네스(harness.grader)에서 숨은 테스트만 쓰는 이름 — 공개 테스트가 import 하면 숨은 요구 영역 (FastAPI PUBLIC.md, #374)
+_PY_HIDDEN_ONLY = frozenset(
+    {
+        "Burst",
+        "db",
+        "params",
+        "reason",
+        "tag",
+        "count_statements",
+        "statements_not_touching",
+        "settle",
+    }
+)
+
+
+def _py_hidden_only(content: str) -> list[str]:
+    """공개 테스트가 하네스에서 import 한 숨은 전용 이름 (정렬). 문법 오류면 빈 목록 (컴파일 확인이 알린다)."""
+    try:
+        tree = ast.parse(content)
+    except _PARSE_ERRORS:
+        return []
+    return sorted(
+        {
+            al.name
+            for node in ast.walk(tree)
+            if isinstance(node, ast.ImportFrom) and node.module == "harness.grader"
+            for al in node.names
+            if al.name in _PY_HIDDEN_ONLY
+        }
+    )
 
 
 def _starter_settings(o: Overlay, contract: TaskContract | None) -> list[StaticProblem]:
@@ -2852,7 +3132,10 @@ def _starter_settings(o: Overlay, contract: TaskContract | None) -> list[StaticP
 
 
 def _public_row_uses(
-    o: Overlay, contract: TaskContract | None, plan: HiddenPlan | None = None
+    o: Overlay,
+    contract: TaskContract | None,
+    plan: HiddenPlan | None = None,
+    m: TemplateManifest | None = None,
 ) -> list[StaticProblem]:
     """계약이 공개 테스트(pt)마다 정한 쓸 행(rows)을 그 pt 의 테스트가 쓰는가 — 도우미의 공개 몫 상수(PUBLIC_…)로.
     #164: 경계 행·걸러질 행을 계약에 두어도 테스트가 다른 행(남은 20·요청 30 만)을 쓰면 규칙을 가르지 못한다.
@@ -2864,7 +3147,14 @@ def _public_row_uses(
         if not t.rows:
             continue
         mark = re.compile(rf'@DisplayName\(\s*"{re.escape(t.test_id)}\b')
-        files = [f for f in o.files if mark.search(f.content)]
+        # 파이썬 공개 테스트는 파일 이름 test_<pt id>_<이름>.py (FastAPI PUBLIC.md, #374)
+        py_name = f"test_{t.test_id}_"
+        files = [
+            f
+            for f in o.files
+            if mark.search(f.content)
+            or (_py_http_file(m, f.path) and PurePosixPath(f.path).name.startswith(py_name))
+        ]
         if not files:
             continue
         text = "\n".join(f.content for f in files)
@@ -2933,6 +3223,14 @@ def _public_cases(
                 )
             continue
         cases.append(f)
+        # 파이썬 HTTP — 상속 대신 하네스 import 로 숨은 전용 이름을 본다 (#374)
+        if is_python_http(m):
+            if used := _py_hidden_only(f.content):
+                out.append(
+                    f"공개 테스트 {f.path} 가 숨은 요구 영역의 하네스 이름을 import 함: {', '.join(used)} — 동시 요청(Burst)·오류 주입·"
+                    "조절값(params)·실패 사유(reason)는 숨은 테스트 몫이다. 공개 수용 기준(응답·기록)만 확인한다"
+                )
+            continue
         # 상속·숨은 전용 이름 검사는 Java 하네스 기준 — TypeScript 는 tsc 컴파일 루프와 import 규칙으로
         if not is_java(m):
             continue
@@ -2944,9 +3242,9 @@ def _public_cases(
             out.append(
                 f"공개 테스트 {f.path} 가 동시 요청·오류 주입·조절값을 씀 — 숨은 요구 영역이다. 공개 수용 기준(응답·기록)만 확인한다"
             )
-    out += _literal_headers(cases, contract, "공개 테스트")
-    out += _hand_built_keys(cases, contract, "공개 테스트")
-    out += _hand_built_login(cases, contract, "공개 테스트")
+    out += _literal_headers(cases, contract, "공개 테스트", m)
+    out += _hand_built_keys(cases, contract, "공개 테스트", m)
+    out += _hand_built_login(cases, contract, "공개 테스트", m)
     imports = [re.compile(p, re.M) for p in m.hidden_rules.forbidden_imports]
     for f in cases:
         bad = [
@@ -2961,9 +3259,9 @@ def _public_cases(
     if m.hidden_rules.http_calls:
         out += [
             msg.replace("숨은 테스트", "공개 테스트")
-            for msg in _unknown_calls(cases, contract, m.hidden_rules.http_calls)
+            for msg in _unknown_calls(cases, contract, m.hidden_rules.http_calls, m)
         ]
-        out += _hand_built_query(cases, contract, m.hidden_rules.http_calls, "공개 테스트")
+        out += _hand_built_query(cases, contract, m.hidden_rules.http_calls, "공개 테스트", m)
     helper = written.get(rule.path)
     if helper is not None:
         out += unknown_helper_names(cases, helper, "공개 테스트")
@@ -2979,13 +3277,25 @@ def _public_cases(
     out += misplaced_test_imports(cases, "공개 테스트")
     out += option_guesses(cases, contract, "공개 테스트")
     text = "\n".join(f.content for f in cases)
-    missing = [
-        pt.test_id for pt in contract.public_tests if not re.search(rf"\b{pt.test_id}\b", text)
-    ]
-    if missing:
-        out.append(
-            f"계약의 공개 테스트 {', '.join(missing)} 가 공개 테스트에 없음 — pt 마다 클래스 하나, @DisplayName 에 pt id"
+    if is_python_http(m):
+        # 파이썬 HTTP: 파일 이름·함수 이름의 test_<pt id>_ 도 (밑줄은 \b 경계가 아니다) — PUBLIC.md 규칙 (#374)
+        text += "\n" + "\n".join(f.path for f in cases)
+        found = [
+            pt.test_id
+            for pt in contract.public_tests
+            if re.search(rf"(?<![A-Za-z0-9]){pt.test_id}(?![A-Za-z0-9])", text)
+        ]
+        where = (
+            "pt 마다 파일 하나(test_<pt id>_<이름>.py), 모듈 설명 첫 줄·테스트 함수 이름에 pt id"
         )
+    else:
+        found = [
+            pt.test_id for pt in contract.public_tests if re.search(rf"\b{pt.test_id}\b", text)
+        ]
+        where = "pt 마다 클래스 하나, @DisplayName 에 pt id"
+    missing = [pt.test_id for pt in contract.public_tests if pt.test_id not in found]
+    if missing:
+        out.append(f"계약의 공개 테스트 {', '.join(missing)} 가 공개 테스트에 없음 — {where}")
     return [StaticProblem("gen_public", msg) for msg in out]
 
 
@@ -3076,7 +3386,7 @@ def static_check(
             res.problems += _starter_forbidden_storage(o, forbidden_storage)
             res.problems += _starter_foreign_keys(o, template, contract)
             res.problems += _starter_new_api_tests(o, template, contract, spec)
-            res.problems += _starter_issued_calls(o, contract, spec)
+            res.problems += _starter_issued_calls(o, contract, spec, template.manifest)
             res.problems += _starter_stub_tests(o, template, contract, spec)
             res.problems += _starter_schema(o, template, contract)
             res.problems += _existing_test_isolation(o, template)  # #340
@@ -3089,7 +3399,7 @@ def static_check(
             res.problems += _skipped_tests(o, template)
         if o.kind == "public_test":
             res.problems += _public_cases(o, template, plan, contract)
-            res.problems += _public_row_uses(o, contract, plan)
+            res.problems += _public_row_uses(o, contract, plan, template.manifest)
             if is_java(template.manifest):
                 res.problems += _public_settings(o, contract)
         if o.kind == "hidden":
@@ -3205,7 +3515,7 @@ def _touches_sys_path(stmt: ast.stmt) -> bool:
 def _script_imports(o: Overlay, t: Template, contract: TaskContract | None) -> list[StaticProblem]:
     """Python 명령 스크립트가 저장소 루트를 sys.path 에 넣기 전에 자기 패키지(pipeline)를 import — `python pipeline/x.py` 로 실행하면
     sys.path[0] 이 pipeline/ 라 ModuleNotFoundError. 2026-11-10 데이터 알파 14회차: 허용 구현이 입력 도우미를 맨 위에서 import 해 두 번 다 실패."""
-    if contract is None or not is_python(t.manifest):
+    if contract is None or not is_python_cli(t.manifest):
         return []
     commands = {e.path for e in contract.endpoints if e.method is None}
     out: list[StaticProblem] = []
@@ -3384,7 +3694,7 @@ def _starter_stub_tests(
     확인하면 기능을 채운 구현(참조 구현·지원자)에서 반드시 깨진다. 새 명령은 `--help`(계약 옵션이 보이는지)와 인자 오류(종료 코드 2)까지만.
     2026-11-15 g187c-de-kb002 · 2026-11-24 #256 재료 C 알파 2회: '옵션을 주면 종료 코드 1 · stderr 에 NotImplementedError' 를 단언해 참조 구현이
     모두 깼다 — 저장된 데이터 시작 코드 32개 중 3개, 셋 다 빌드 실패. Java 의 새 API 호출 검사(_starter_new_api_tests)는 HTTP 만 본다."""
-    if contract is None or not is_python(t.manifest):
+    if contract is None or not is_python_cli(t.manifest):
         return []
     existing = existing_endpoints(contract, spec)
     commands = [e.path for e in contract.endpoints if e.method is None and e not in existing]

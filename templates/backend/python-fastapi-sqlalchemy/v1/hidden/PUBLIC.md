@@ -9,9 +9,11 @@ P1 내부 문서다 (`gen_public` 입력에 들어감). 채점용 이미지에�
 
 - 위치 `public_tests/test_<pt id>_<이름>.py`. **계약의 공개 테스트(pt\*) 하나 = 파일 하나**, 테스트 함수 이름·모듈 설명(docstring) 첫 줄에 pt id(`pt1` …)와 확인할 내용.
 - import 는 하네스(`from harness.grader import send, get, parse_time, await_until`), **이 과제의 공개 도우미(`from public_tests.contract import …`)**,
-  pytest·표준 라이브러리만. 공개 도우미는 빌드 파이프라인이 계약에서 만든다 (이 문서 끝에 소스가 붙는다 — `contract.py` 는 쓰지 않는다): 공개 테스트 몫 행 상수
-  (`PUBLIC_<엔티티>_<처음 값>` — id 목록), 처음 값별 다음 상태(`NEXT_OK_<엔티티>_<처음 값>` 허용 · `NEXT_BAD_…` 거절 — 계약 state 칸에서),
-  계약 API 호출 함수와 200 본문을 계약 모양대로 읽는 함수, 요청 헤더 값(`HEADER_…_OK`·`ok_headers()`). **id·경로·응답 파싱·헤더 값을 손으로 쓰지 않는다.**
+  pytest·표준 라이브러리만. 공개 도우미는 빌드 파이프라인이 계약에서 만든다 (이 문서 끝에 소스가 붙는다 — 이름은 그 소스가 기준, `contract.py` 는 쓰지 않는다):
+  공개 테스트 몫 행 상수(`PUBLIC_<엔티티>_<처음 값>` — id 튜플), 맞춘 시드 행 수(`SEED_<엔티티>_ALL` 등 — 목록 전체 건수는 계약 글의 개수 대신 이 값),
+  처음 값별 다음 상태(`NEXT_OK_<엔티티>_<처음 값>` 허용 · `NEXT_BAD_…` 거절 — 계약 state 칸에서), 계약 API 호출 함수(snake_case — 경로 변수 → `headers` →
+  `body`, 쿼리는 키워드)와 200 본문을 계약 모양대로 읽는 `<함수>_body(응답)`, 요청 헤더 값(`HEADER_…_OK`·`ok_headers()`), 경로 키 값 `<칸>_of(row)`,
+  공개 몫 행의 날짜·시각 실제 값 `<엔티티>_<칸>_of(row)`. **id·경로·응답 파싱·헤더 값을 손으로 쓰지 않는다.**
 - 지원자 구현(`app…`)·지원자 테스트(`tests…`)를 import 하지 않고 DB 를 직접 읽지 않는다 — 공개 계약(HTTP)으로만 판정한다.
 - 테스트 함수는 보통 함수(`def test_…`)로 쓴다.
 
@@ -39,17 +41,18 @@ from __future__ import annotations
 from public_tests.contract import (
     NEXT_OK_ITEM_READY,
     PUBLIC_ITEM_READY,
-    get_items_id_history_body,
+    get_items_item_id_history,
+    get_items_item_id_history_body,
     ok_headers,
-    patch_items_id_status,
+    patch_items_item_id_status,
 )
 
 
 def test_pt1_successful_change_is_recorded() -> None:
     item_id = PUBLIC_ITEM_READY[0]
-    r = patch_items_id_status(item_id, ok_headers(), {"status": NEXT_OK_ITEM_READY})
+    r = patch_items_item_id_status(item_id, ok_headers(), {"status": NEXT_OK_ITEM_READY})
     assert r.status_code == 200
-    rows = get_items_id_history_body(item_id)
+    rows = get_items_item_id_history_body(get_items_item_id_history(item_id))
     assert rows and rows[0]["item_id"] == item_id
     assert rows[0]["result"] == "SUCCESS"
 ```

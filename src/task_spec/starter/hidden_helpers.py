@@ -24,6 +24,7 @@ from typing import Literal
 from task_spec.schemas.build import (
     AppSetting,
     AuthRule,
+    ContractField,
     Endpoint,
     Entity,
     GeneratedFile,
@@ -54,7 +55,7 @@ from task_spec.starter.seed_rows import (
 from task_spec.starter.seed_sql import TEXT_MAX, default_value, text_default, time_kind
 from task_spec.starter.state_rule import next_states, sentence
 from task_spec.starter.tables import contract_tables, spring_snake
-from task_spec.starter.templates import is_java, is_python
+from task_spec.starter.templates import is_java, is_python, is_python_http
 
 _SEG = re.compile(r"\{([A-Za-z][A-Za-z0-9]*)\}")
 
@@ -349,16 +350,17 @@ def key_fields(contract: TaskContract) -> list[tuple[str, str, bool]]:
     return list(out.values())
 
 
-def time_values(contract: TaskContract, plan: HiddenPlan) -> dict[str, dict[int, str]]:
-    """공개 몫 행의 날짜·시각 칸 실제 값 — 함수 이름(<엔티티><칸>Of) → 행 → 시드에 들어간 값 (그룹 값, 없으면 seed_sql 기본값).
-    2026-11-13 #164 N+1 알파: 공개 테스트가 시각을 그룹 값으로 짐작해 '최신순 100건 안에 05-09 행이 있다'(나올 수 없음)·
-    '같은 시각 행 중 이 행이 앞'(정해지지 않음)을 단언했다 — 기준 시각·순서를 실제 값으로 정하게 도우미가 값을 준다."""
+def time_columns(
+    contract: TaskContract, plan: HiddenPlan
+) -> list[tuple[Entity, ContractField, dict[int, str]]]:
+    """공개 몫 행의 날짜·시각 칸 실제 값 — (엔티티, 칸, 행 → 시드에 들어간 값 (그룹 값, 없으면 seed_sql 기본값)). Java·Python 도우미가 같이 쓴다
+    (이름만 스택 꼴 — time_values · py_http_helpers)."""
     names = {m.entity_id: m for m in contract.entities}
     seeds = {x.entity_id: x for x in contract.seed if x.rows > 0}
     rows_by_entity: dict[str, list[int]] = {}
     for eid, _, ids in public_free(contract, plan):
         rows_by_entity.setdefault(eid, []).extend(ids)
-    out: dict[str, dict[int, str]] = {}
+    out: list[tuple[Entity, ContractField, dict[int, str]]] = []
     for eid, ids in rows_by_entity.items():
         m, seed = names.get(eid), seeds.get(eid)
         if m is None or seed is None or not ids:
@@ -366,7 +368,6 @@ def time_values(contract: TaskContract, plan: HiddenPlan) -> dict[str, dict[int,
         for f in m.fields:
             if time_kind(f) is None:
                 continue
-            fn = f"{m.name[:1].lower()}{m.name[1:]}{f.name[:1].upper()}{f.name[1:]}Of"
             values: dict[int, str] = {}
             for row in sorted(set(ids)):
                 g = next((g for g in seed.groups if g.first <= row <= g.last), None)
@@ -376,8 +377,18 @@ def time_values(contract: TaskContract, plan: HiddenPlan) -> dict[str, dict[int,
                     else default_value(f, row)
                 )
                 values[row] = str(v)
-            out[fn] = values
+            out.append((m, f, values))
     return out
+
+
+def time_values(contract: TaskContract, plan: HiddenPlan) -> dict[str, dict[int, str]]:
+    """공개 몫 행의 날짜·시각 칸 실제 값 — 함수 이름(<엔티티><칸>Of) → 행 → 시드에 들어간 값 (그룹 값, 없으면 seed_sql 기본값).
+    2026-11-13 #164 N+1 알파: 공개 테스트가 시각을 그룹 값으로 짐작해 '최신순 100건 안에 05-09 행이 있다'(나올 수 없음)·
+    '같은 시각 행 중 이 행이 앞'(정해지지 않음)을 단언했다 — 기준 시각·순서를 실제 값으로 정하게 도우미가 값을 준다."""
+    return {
+        f"{m.name[:1].lower()}{m.name[1:]}{f.name[:1].upper()}{f.name[1:]}Of": values
+        for m, f, values in time_columns(contract, plan)
+    }
 
 
 def _time_lines(contract: TaskContract, plan: HiddenPlan) -> list[str]:
@@ -862,7 +873,8 @@ def count_targets(contract: TaskContract) -> list[tuple[Endpoint, str, list[str]
             or a.kind != "issued"
             or a.header != rule.header
             or not e.headers  # 도우미 함수가 headers 를 받는 것만
-            or _path_expr(e.path)[1]
+            # 경로 변수 — snake_case 변수({item_id}, FastAPI 템플릿 이름 규칙)까지 (_SEG 는 Java 이름 규칙의 변수만 본다)
+            or _PATH_PARAM.search(e.path)
             or any(q.required for q in e.query)
         ):
             continue
@@ -949,7 +961,12 @@ def render_contract_case(
 ) -> GeneratedFile | None:
     """audience=hidden: 숨은 케이스 도우미(ContractCase — 케이스 범위·테이블·peak). public: 공개 테스트 도우미(PublicCase —
     공개 테스트 몫 행, 동시 요청·오류 주입 없음 — 공개 테스트는 숨은 요구를 시험하지 않는다)."""
-    if is_python(manifest):  # 데이터 템플릿 — contract.py (starter/py_helpers.py)
+    # FastAPI 템플릿 — HTTP contract.py (starter/py_http_helpers.py, #374)
+    if is_python_http(manifest):
+        from task_spec.starter.py_http_helpers import render_py_http_contract
+
+        return render_py_http_contract(contract, plan, manifest, audience)
+    if is_python(manifest):  # 데이터 템플릿 — 명령·파일 contract.py (starter/py_helpers.py)
         from task_spec.starter.py_helpers import render_py_contract
 
         return render_py_contract(contract, manifest, audience)
@@ -1109,6 +1126,12 @@ def render_contract_case(
         "",
     ]
     return GeneratedFile(path=rule.path, content="\n".join(lines))
+
+
+def renders_seed_counts(m: TemplateManifest) -> bool:
+    """공개 도우미가 맞춘 시드 행 수 상수(SEED_… — seed_counts)를 내는 템플릿 — Java PublicCase 와 Python HTTP contract.py (#374).
+    공개 테스트 입력의 pt 줄(generate.public_test_line)이 이 상수 이름을 싣는다 — 도우미에 없는 이름을 싣지 않게 같은 판정을 쓴다."""
+    return is_java(m) or is_python_http(m)
 
 
 def persistence_check_path(public_helper_path: str) -> str:

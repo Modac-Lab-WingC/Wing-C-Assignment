@@ -17,14 +17,23 @@ P1 내부 문서다 (`gen_hidden` 입력에 들어감). 채점용 이미지에�
 
 ## 계약 도우미 (`from cases.contract import …`)
 
-빌드 파이프라인이 이 과제의 계약에서 만든다 (이 문서 끝에 소스가 붙는다 — 이름은 그 소스가 기준). **id·경로·요청 헤더 값·상태 전이·응답 파싱·
-동시 요청 시간 한도를 손으로 쓰지 말고 이것을 쓴다** — 계약과 어긋날 수 없게.
-- 케이스별 id 범위 `HC1_FIRST`·`HC1_LAST`·`HC1_ROWS`, 계약 테이블 이름 `TABLE_<엔티티>`, 처음 값별 다음 상태 `NEXT_OK_<엔티티>_<처음 값>`(허용)·`NEXT_BAD_…`(거절).
-- 계약 API 호출 함수(경로 변수·헤더·본문을 받아 `httpx.Response`)와 200 본문을 계약 모양(목록·객체)대로 읽는 함수.
-- 요청 헤더 값 `HEADER_<헤더>_OK`(규칙·권한을 통과) · `HEADER_<헤더>_DENIED`(권한 거절) · 통과 값 묶음 `ok_headers()`.
+빌드 파이프라인이 이 과제의 계약에서 만든다 (이 문서 끝에 소스가 붙는다 — 이름은 그 소스가 기준, 없는 이름을 짐작하지 않는다). **id·경로·요청 헤더 값·
+상태 전이·응답 파싱·동시 요청 시간 한도를 손으로 쓰지 말고 이것을 쓴다** — 계약과 어긋날 수 없게.
+- 케이스별 id 범위 `HC1_FIRST`·`HC1_LAST`·`HC1_ROWS` (케이스가 엔티티 여럿의 행을 받으면 `HC1_<엔티티>_FIRST` …), 계약 테이블 이름 `TABLE_<엔티티>`,
+  처음 값별 다음 상태 `NEXT_OK_<엔티티>_<처음 값>`(허용)·`NEXT_BAD_…`(거절).
+- 계약 API 호출 함수 — 이름은 메서드 + 경로 낱말 snake_case (`PATCH /items/{item_id}/status` → `patch_items_item_id_status`). 매개변수는 경로 변수 →
+  `headers`(계약에 요청 헤더가 있거나 본문을 보내는 API) → `body`(dict·list 면 JSON 으로) 순서, 쿼리 매개변수는 키워드(`size=100`, None 이면 보내지 않음).
+  `httpx.Response` 를 돌려준다. 200 본문은 `<함수>_body(응답)` 으로 계약 모양대로 읽는다 — 목록이면 `list[dict]`, 객체면 `dict` (모양이 다르면 AssertionError).
+  예: `rows = get_items_item_id_history_body(get_items_item_id_history(HC1_FIRST))`.
+- 요청 헤더 값 `HEADER_<헤더>_OK`(규칙·권한을 통과) · `HEADER_<헤더>_DENIED`(권한 거절) · 통과 값 묶음 `ok_headers()`(dict). 요청마다 새 값인 헤더(요청 번호)가
+  있으면 `ok_headers()` 가 부를 때마다 새 키를 넣고, 같은 요청을 다시 보낼 때는 `key = new_request_id()` 를 `ok_headers(key)` 로 넘긴다.
   **요청 헤더 값을 지어내지 않는다** — 지어낸 값은 권한에서 거절돼 요청이 기능에 닿지 못하고, 기능 없는 시작 코드도 케이스를 통과한다.
-- 운영 피크 `peak(expected, call)` — 동시 요청 수만큼씩 버스트 수만큼, 시간 한도 `REQUEST_TIMEOUT`. 오류 주입 `inject_commit_failure(verb, TABLE_…)`·
-  `inject_statement_failure(verb, TABLE_…)` 이 있으면 아래 `db.fail_commit`·`db.fail_statement` 대신 그것을 쓴다.
+- 로그인으로 받는 헤더(계약 권한 칸 issued)면 `new_session(row)`(그 시드 행 사용자로 로그인한 세션 값, row 를 빼면 로그인 행 `SESSION_USER_ID`)·
+  `session_headers(session)`·`login_body(row)`(그 행의 자격 증명 본문 — 틀린 값 시험은 `login_body(row, "password", "wrong")`). 세션은 `peak` 전에 받아 둔다.
+- 경로 키·고유 칸 값 `<칸>_of(row)` — 시드 행 번호(`HC1_FIRST + i`)로 그 행의 값을 받는다 (형식을 짐작하지 않는다).
+- 운영 피크 `peak(expected, call)` — 동시 요청 수만큼씩 버스트 수만큼, 시간 한도 `REQUEST_TIMEOUT` (아래 `Burst.rounds` 를 조절값으로 부른다).
+- 요청당 DB 사용 세기 `session_path_statements(session, n)` — 사유 `db_per_request` 가 있는 과제에만 있다 (아래).
+- 오류 주입 함수는 따로 없다 — 하네스 `db.fail_commit(verb, TABLE_…)`·`db.fail_statement(verb, TABLE_…)` 에 테이블 상수를 넘긴다.
 
 ## 하네스 (`from harness.grader import …`)
 
@@ -34,7 +43,7 @@ P1 내부 문서다 (`gen_hidden` 입력에 들어감). 채점용 이미지에�
 - `get(path, headers=None) -> httpx.Response` · `base_url()` (앱 주소).
 - 시간 초과·연결 오류는 httpx 예외다 — 시간 한도를 잴 요청은 `Burst` 로 보낸다 (클라이언트는 최소 30초 기다린다).
 - `await_until(poll, done)` — `done(값)` 이 참이 될 때까지 최대 `AWAIT_TIMEOUT` 초 `poll()` 을 다시 부르고 마지막 값을 돌려준다 (비동기 설계를 공정하게 —
-  기록이 나타날 때까지 기다리는 확인은 이것으로). 예: `rows = await_until(lambda: get_items_id_history_body(…), lambda rs: len(rs) >= 1)`.
+  기록이 나타날 때까지 기다리는 확인은 이것으로). 예: `rows = await_until(lambda: get_items_item_id_history_body(get_items_item_id_history(HC1_FIRST)), lambda rs: len(rs) >= 1)`.
 - `parse_time(값) -> datetime | None` — ISO 8601(끝의 Z·오프셋 허용, 시간대 없으면 UTC). 형식이 틀리면 **None**(예외 아님).
 - 상수(초, float): `REQUEST_TIMEOUT`(`request_timeout_s`, 없으면 30초와 연결 대기 한도 × 2 + 5초 중 긴 쪽) · `AWAIT_TIMEOUT`(`await_timeout_ms`, 기본 5초).
 - `diag(메시지, *args)` — 진단 한 줄 (판정에 쓰지 않음). `server_errors()` — 이 케이스에서 응답 뒤 앱이 다시 던진 예외 종류별 수 (진단).
@@ -115,10 +124,11 @@ from __future__ import annotations
 
 from cases.contract import (
     HC1_FIRST,
-    NEXT_OK_ITEM_A,
-    get_items_id_history_body,
+    NEXT_OK_ITEM_READY,
+    get_items_item_id_history,
+    get_items_item_id_history_body,
     ok_headers,
-    patch_items_id,
+    patch_items_item_id_status,
     peak,
 )
 from harness.grader import Burst, db, diag, params, reason
@@ -129,19 +139,26 @@ def test_hc1_peak_all_requests_answered() -> None:
     try:
         outcomes = peak(
             lambda i: 200,
-            lambda i: patch_items_id(HC1_FIRST + i, ok_headers(), {"state": NEXT_OK_ITEM_A}),
+            lambda i: patch_items_item_id_status(HC1_FIRST + i, ok_headers(), {"status": NEXT_OK_ITEM_READY}),
         )
         diag(Burst.summary("hc1", 1, outcomes))
-        assert Burst.failures(outcomes) == 0, reason(
-            "pool_acquire_timeout", "시간 초과·서버 오류 수"
-        )
+        assert Burst.failures(outcomes) == 0, reason("pool_acquire_timeout", "시간 초과·서버 오류 수")
         assert Burst.mismatches(outcomes) == 0, "그 밖의 기대와 다른 응답 수"
     finally:
         db.reset()
     for o in outcomes:
-        rows = get_items_id_history_body(HC1_FIRST + o.index)
+        rows = get_items_item_id_history_body(get_items_item_id_history(HC1_FIRST + o.index))
         assert len(rows) == 1, reason("record_missing", f"기록 1건 {o.index}")
-        assert rows[0]["item_id"] == HC1_FIRST + o.index, reason(
-            "record_mismatch", f"기록 대상 {o.index}"
-        )
+        assert rows[0]["item_id"] == HC1_FIRST + o.index, reason("record_mismatch", f"기록 대상 {o.index}")
+```
+
+저장 단계 실패(롤백) 케이스는 규칙을 통과하는 요청을 주입 블록 **안에서** 보내고, 확인은 블록 밖에서 한다 — 주입한 요청의 응답 코드는 단정하지 않는다:
+
+```python
+with db.fail_commit("update", TABLE_ITEM, where=f"NEW.id = {HC2_FIRST}"):
+    patch_items_item_id_status(HC2_FIRST, ok_headers(), {"status": NEXT_OK_ITEM_READY})
+rows = await_until(
+    lambda: get_items_item_id_history_body(get_items_item_id_history(HC2_FIRST)), lambda rs: len(rs) >= 1
+)
+assert not any(r["result"] == "SUCCESS" for r in rows), reason("rollback_left_success", "롤백된 변경의 SUCCESS 기록")
 ```
