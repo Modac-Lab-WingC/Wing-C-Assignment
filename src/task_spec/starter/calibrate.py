@@ -405,7 +405,7 @@ def judge(
         run = runs.get(target)
         if run is None or run.setup != "ok":
             return False
-        t = next((x for x in run.tests if x.group == "hidden" and x.name == case), None)
+        t = run.case(case)  # 함수가 여럿이면 가장 나쁜 결과 (repair._gate3 와 같은 기준)
         want = intended.get(case)
         if t is None or t.result != "ASSERT" or want is None:
             return False

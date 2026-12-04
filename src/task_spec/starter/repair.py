@@ -274,7 +274,9 @@ def _gen_for(run: TargetRun) -> GeneratorName:
 
 def _hidden_failures(run: TargetRun) -> list[str]:
     """그 구현이 단언에서 떨어진 숨은 케이스 (실행 오류·하네스 오류는 빼고)."""
-    return [t.name for t in run.results("hidden") if t.result == "ASSERT"]
+    return [
+        t.name for t in run.merged("hidden") if t.result == "ASSERT"
+    ]  # 케이스마다 가장 나쁜 결과
 
 
 _GATE = re.compile(r"[①-⑳]'?|[a-z]+")
@@ -459,7 +461,7 @@ def _starter_public(
 ) -> tuple[list[RepairAction], list[str]]:
     """시작 코드 + 공개 테스트 — 저장 확인은 통과해야 하고, 새 기능 공개 테스트는 실패해야 한다 (지원자 몫).
     2026-11-08 알파 4케이스: 시작 코드의 새 엔티티에 id 생성 전략이 없어 참조 구현 둘이 같은 오류로 깨졌다 — 저장 확인이 여기서 잡는다."""
-    tests = run.results("public")
+    tests = run.merged("public")  # 공개 테스트마다 하나 — 함수가 여럿이면 모두 통과해야 통과
     if not tests:
         return [], []
     acts: list[RepairAction] = []
@@ -544,7 +546,7 @@ def _public_refs(
     # 테스트를 의심하지 않고 멈출 구현 → (실행, 틀린 공개 테스트)
     held: dict[str, tuple[TargetRun, list[str]]] = {}
     for name in names:
-        res = [(r, next((t for t in r.results("public") if t.name == name), None)) for r in runs]
+        res = [(r, r.result("public", name)) for r in runs]  # 함수가 여럿이면 가장 나쁜 결과
         bad = [(r, t) for r, t in res if t is None or t.result != "PASS"]
         if not bad:
             continue
@@ -710,7 +712,7 @@ def _shared_cause(
         return []
     msgs: list[str] = []
     for r in runs:
-        tests = [*r.results("public"), *r.results("hidden")]
+        tests = [*r.merged("public"), *r.merged("hidden")]  # 테스트·케이스마다 가장 나쁜 결과
         if (
             not r.results("public")
             or not r.results("hidden")
@@ -1870,10 +1872,7 @@ def contract_signals(report: VerifyReport, plan: HiddenPlan) -> list[ContractSig
             }
         )
         for group, name in names:
-            got = [
-                next((t for t in r.tests if t.group == group and t.name == name), None)
-                for r in refs
-            ]
+            got = [r.result(group, name) for r in refs]
             bad = [t for t in got if t is not None and t.result != "PASS"]
             if (
                 len(bad) == len(refs)

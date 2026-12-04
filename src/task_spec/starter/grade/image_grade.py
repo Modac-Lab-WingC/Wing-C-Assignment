@@ -18,7 +18,9 @@ import subprocess
 import sys
 import time
 import xml.etree.ElementTree as ET
+from collections.abc import Mapping, Sequence
 from pathlib import Path
+from typing import Any
 
 CONFIG = Path(os.environ.get("GRADE_CONFIG", "/grader/config.json"))
 OVERLAY = Path(os.environ.get("GRADE_OVERLAY", "/grader/overlay"))
@@ -185,6 +187,24 @@ def junit(
     return out
 
 
+# 한 케이스 아래 결과가 여럿일 때 고를 순서 (worst_by_name) — 작을수록 나쁘다
+_SEVERITY = {"HARNESS_ERR": 0, "ASSERT": 1, "PASS": 2}
+
+
+def worst_by_name(tests: Sequence[Mapping[str, Any]]) -> dict[tuple[str, str], Mapping[str, Any]]:
+    """(group, name) → 결과 하나. 한 케이스(pt·hc) 아래 파일·클래스가 여럿이면 가장 나쁜 것 — 채점 오류 > 단언 실패 > 통과, 같으면 먼저 것.
+    하나라도 떨어지면 그 케이스는 떨어진 것이다 (과제 생성 검증 TargetRun.result 와 같은 기준). 예전에는 마지막 것이 남아, 2026-12-04 rate-gap
+    알파처럼 공개 pt2 가 파일 둘이면 앞 파일의 실패가 뒤 파일의 통과에 가려질 수 있었다."""
+    out: dict[tuple[str, str], Mapping[str, Any]] = {}
+    for t in tests:
+        key = (str(t["group"]), str(t["name"]))
+        if key not in out or _SEVERITY.get(str(t["result"]), 0) < _SEVERITY.get(
+            str(out[key]["result"]), 0
+        ):
+            out[key] = t
+    return out
+
+
 def main() -> int:
     cfg = json.loads(CONFIG.read_text("utf-8"))
     OUT.mkdir(parents=True, exist_ok=True)
@@ -205,7 +225,7 @@ def main() -> int:
         setup = "boot_error"
     else:
         setup = "ok"
-    by_name = {(t["group"], t["name"]): t for t in tests}
+    by_name = worst_by_name(tests)
     cases = []
     for c in cfg["cases"]:
         t = by_name.get((c["kind"], c["id"]))

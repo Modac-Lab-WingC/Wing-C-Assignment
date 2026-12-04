@@ -20,14 +20,14 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Literal
+from typing import Literal, cast
 
 import yaml
 
 from task_spec.schemas import GeneratedFile, MaterialInterface, ReferenceManifest, VerifyReport
 from task_spec.schemas.build import HiddenPlan
 from task_spec.schemas.incident import HandReference
-from task_spec.schemas.verify_report import TargetRun, TestResult
+from task_spec.schemas.verify_report import TargetRun, TestGroup, TestResult
 from task_spec.starter.interface import interface_ref
 from task_spec.starter.static_check import Overlay
 
@@ -146,7 +146,7 @@ class HandGate:
 
 
 def _result(run: TargetRun, group: str, name: str) -> TestResult | None:
-    return next((t for t in run.tests if t.group == group and t.name == name), None)
+    return run.result(cast(TestGroup, group), name)  # 함수가 여럿이면 가장 나쁜 결과
 
 
 def _failed(run: TargetRun, group: str, name: str) -> TestResult | None:

@@ -20,6 +20,8 @@ SetupResult = Literal["ok", "compile_error", "boot_error", "timeout"]
 # starter_hidden = 시작 코드 그대로 + 숨은 테스트 — 지원자가 아무것도 안 하고 내면? (숨은 케이스를 모두 통과하면 과제가 이미 풀린 것)
 # ref_variant — 공개 테스트 변별 관문: 시작 코드 + 변형 + 공개 테스트 (숨은 테스트 없음, #164)
 TargetKind = Literal["starter", "starter_hidden", "ref_naive", "ref_accepted", "ref_variant"]
+# 한 이름 아래 결과가 여럿일 때 고를 순서 (TargetRun.result) — 작을수록 나쁘다
+_SEVERITY: dict[str, int] = {"HARNESS_ERR": 0, "ASSERT": 1, "PASS": 2}
 
 
 class TestResult(Schema):
@@ -55,8 +57,20 @@ class TargetRun(Schema):
     def results(self, group: TestGroup) -> list[TestResult]:
         return [t for t in self.tests if t.group == group]
 
+    def result(self, group: TestGroup, name: str) -> TestResult | None:
+        """그 테스트(공개 pt·숨은 케이스·기존 테스트 클래스) 하나의 결과. 한 이름 아래 테스트 함수가 여럿이면 가장 나쁜 것 — 채점 오류 >
+        단언 실패 > 통과, 같으면 먼저 돈 것. 함수 하나라도 떨어지면 그 테스트는 떨어진 것이다. 2026-12-04 rate-gap 알파: 공개 pt2 가 파일
+        둘·함수 셋이었고 먼저 돈 두 함수가 통과해, 첫 결과만 본 수리 배정이 모든 구현의 pt2 실패(계약의 틀린 기대값)를 놓치고 review 로 끝냈다."""
+        got = [t for t in self.tests if t.group == group and t.name == name]
+        return min(got, key=lambda t: _SEVERITY[t.result]) if got else None
+
+    def merged(self, group: TestGroup) -> list[TestResult]:
+        """이름마다 결과 하나 (result) — 처음 나온 순서."""
+        names = dict.fromkeys(t.name for t in self.tests if t.group == group)
+        return [r for n in names if (r := self.result(group, n)) is not None]
+
     def case(self, case_id: str) -> TestResult | None:
-        return next((t for t in self.tests if t.group == "hidden" and t.name == case_id), None)
+        return self.result("hidden", case_id)
 
 
 class VerifyReport(Schema):

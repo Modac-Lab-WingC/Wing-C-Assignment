@@ -17,7 +17,7 @@ from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field, replace
 from functools import partial
 from pathlib import PurePosixPath
-from typing import Any, Literal, Protocol
+from typing import Any, Literal, Protocol, cast
 
 from task_spec.llm import LLMClient
 from task_spec.nodes.starter.generate import (
@@ -43,6 +43,7 @@ from task_spec.schemas import (
 )
 from task_spec.schemas.build import HiddenPlan, RepairRecord, TaskContract
 from task_spec.schemas.package import NOT_A_TRAP
+from task_spec.schemas.verify_report import TestGroup
 from task_spec.spec.company_incidents import reask_hint
 from task_spec.spec.fix_markers import usable_markers
 from task_spec.starter import calibrate as calib
@@ -402,7 +403,11 @@ def _note_passed(out: BuildOutcome, report: VerifyReport) -> None:
     for run in report.runs:
         if run.kind in ("ref_naive", "ref_accepted") and run.setup == "ok":
             out.passed_before.setdefault(run.target, set()).update(
-                t.name for t in run.results("hidden") if t.result == "PASS"
+                t.name
+                for t in run.merged(
+                    "hidden"
+                )  # 케이스마다 하나 — 함수가 여럿이면 모두 통과해야 통과
+                if t.result == "PASS"
             )
 
 
@@ -1299,12 +1304,7 @@ async def _hand_evidence(
     runs = [r for r in report.runs if r.setup == "ok"]
     evidence: dict[tuple[str, str], str] = {}
     for s in signals:
-        got = [
-            t
-            for r in runs
-            if (t := next((x for x in r.tests if x.group == s.group and x.name == s.name), None))
-            is not None
-        ]
+        got = [t for r in runs if (t := r.result(cast(TestGroup, s.group), s.name)) is not None]
         if not got:
             continue
         if all(t.result == "PASS" for t in got):

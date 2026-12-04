@@ -266,10 +266,12 @@ def build_all(
 
 
 def _run_row(r: Any) -> dict[str, Any]:
+    # 한 이름 아래 함수가 여럿이면 가장 나쁜 결과 (TargetRun.result — 수리 배정과 같은 기준, 예전에는 마지막 결과)
+    keys = dict.fromkeys((t.group, t.name) for t in r.tests if t.group != "selftest")
     tests = {
-        f"{t.group}:{t.name}": t.result + (f"[{t.reason}]" if t.reason else "")
-        for t in r.tests
-        if t.group != "selftest"
+        f"{g}:{n}": t.result + (f"[{t.reason}]" if t.reason else "")
+        for g, n in keys
+        if (t := r.result(g, n)) is not None
     }
     return {"target": r.target, "setup": r.setup, "seconds": r.seconds, "tests": tests}
 
