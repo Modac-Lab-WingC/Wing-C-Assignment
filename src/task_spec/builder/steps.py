@@ -1,6 +1,6 @@
 """builder 의 실제 단계 — 알파(`eval/starter/run_alpha.py`)와 같은 순서·같은 함수를 승인된 공통 과제에서 시작한다.
 
-① 계약: 명세의 재료(source_incident) → 직군 템플릿(CURRENT) → `plan_contract`
+① 계약: 명세의 재료(source_incident) → 명세의 코딩 템플릿(template_id — 스택, 비면 직군 기본, CURRENT) → `plan_contract`
 ② 빌드: `build_and_repair` (생성기 4종 + 수리 루프, 검증기는 격리 컨테이너 #127) → README 렌더 (시작 코드가 정해진 뒤)
 ③ 이미지: 템플릿 층·채점 기반 층 → 응시용·채점용 → 응시용 오프라인 테스트·제출물 채점 → 응시용 레이어 금지 경로 검사
 ④ 등록: 역할별 저장(zstd)·descriptor(승인 전 approval=pending)·SHA256SUMS → 빌드 저장소 (`starter/loader.py`)
@@ -200,7 +200,18 @@ class RealSteps:
     async def contract(self, job: Job) -> ContractResult:
         task = job.task
         sub = (task.source_incident or "").split(":")[1] if task.source_incident else ""
-        template = select_template(sub) if sub else None
+        try:
+            # 명세가 적은 스택 (#374 D1) — 스택을 적지 않은 예전 명세는 직군 기본 (예전과 같음)
+            template = select_template(sub, template_id=task.template_id) if sub else None
+        except OSError as exc:  # 템플릿 폴더·CURRENT 없음 — 이미지의 templates/ (TEMPLATES_DIR)
+            raise StepFailed(
+                f"contract: 코딩 템플릿 {task.template_id or f'(직군 {sub} 기본)'} 을 읽지 못함 "
+                f"({type(exc).__name__}) — builder 이미지의 templates/ 확인"
+            ) from None
+        except ValueError:  # 다른 직군 템플릿·CURRENT·manifest 형식 오류
+            raise StepFailed(
+                f"contract: 명세의 코딩 템플릿 {task.template_id} 가 직군 {sub} 템플릿이 아니거나 읽을 수 없음"
+            ) from None
         if template is None:
             raise StepFailed(f"contract: 템플릿이 없는 직군 ({sub or '재료 없음'})")
         inc = await self.incident_for(task)

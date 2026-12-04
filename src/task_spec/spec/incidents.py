@@ -14,7 +14,7 @@ from pathlib import Path
 import yaml
 
 from task_spec.schemas import MaterialInterface, PublicIncident
-from task_spec.starter.templates import TEMPLATE_FOR_SUB
+from task_spec.starter.templates import chosen_template_id, sub_templates
 
 NONE = "(없음)"
 
@@ -95,11 +95,13 @@ def load_selection(root: Path, catalog: IncidentCatalog) -> frozenset[str]:
         inc = pool.get(i)
         if not i.startswith("pub:") or inc is None:
             raise ValueError(f"{SELECTION}: 이 폴더의 공개 재료가 아님 — {i}")
-        # 고를 수 있는 기준과 같게 — 직군 템플릿이 templates 에 있어야 (feature_unfit_reason·ready_coding_incident, 리뷰 W2)
-        template = TEMPLATE_FOR_SUB.get(inc.sub)
-        if inc.feature is None or template is None or template not in inc.templates:
+        # 고를 수 있는 기준과 같게 — 직군 템플릿(고를 수 있는 스택 중 하나, #374 D1)이 templates 에 있어야
+        # (feature_unfit_reason·ready_coding_incident, 리뷰 W2)
+        allowed = sub_templates(inc.sub)
+        if inc.feature is None or not set(allowed) & set(inc.templates):
             raise ValueError(
-                f"{SELECTION}: {i} 는 기능형 재료가 없거나 templates 에 직군 템플릿({template})이 없어 인터뷰에서 고를 수 없음"
+                f"{SELECTION}: {i} 는 기능형 재료가 없거나 templates 에 직군 템플릿({', '.join(allowed) or '없음'})이 없어"
+                " 인터뷰에서 고를 수 없음"
             )
     if len(set(ids)) != len(ids):
         raise ValueError(
@@ -128,15 +130,19 @@ def load_interfaces(root: Path) -> dict[str, MaterialInterface]:
     return out
 
 
-def feature_incident(
-    incidents: Mapping[str, PublicIncident] | None, sub: str, posting_id: str = ""
-) -> PublicIncident | None:
-    """기능형 과제의 사례 — 직군 템플릿(TEMPLATE_FOR_SUB)이 시험할 수 있는 추가 사례가 있으면 그것, 없으면 기본 사례.
-    그런 추가 사례가 여럿이면 공고 id 해시로 고정 배정한다 — 같은 공고는 늘 같은 재료 (2026-11-09 사용자 결정, 명세 source_incident 로
-    승인자가 본다). 사례를 더하면 일부 공고의 배정이 바뀐다 (재료가 바뀌면 기능형 판 지문도 바뀌어 새 판)."""
+def feature_candidates(
+    incidents: Mapping[str, PublicIncident] | None,
+    sub: str,
+    template_id: str | None = None,
+    *,
+    interview: bool = False,
+) -> list[PublicIncident]:
+    """그 템플릿(비면 직군 기본)이 시험할 수 있는 공개 기능형 재료 — 재료 `templates` 에 그 템플릿이 있는 기본·추가 사례 (id 순).
+    공고 자동 배정(feature_incident)과 스택 추천의 재료 수(spec/stack.py)가 같은 기준을 쓴다. interview=True 면 인터뷰 전용 재료
+    (selection.yaml)도 — 담당자가 인터뷰에서 고를 수 있는 재료."""
     if not incidents:
-        return None
-    template = TEMPLATE_FOR_SUB.get(sub)
+        return []
+    template = chosen_template_id(sub, template_id)
     # 기본 사례도 templates 에 그 템플릿을 적었으면 후보에 든다 — 2026-11-10 백엔드 추가 사례 3건: 기본 사례(풀 교착)가 빠지면
     # 검증한 재료가 새 공고에 배정되지 않는다 (프론트 기본 사례는 jsdom 으로 시험할 수 없어 templates 가 비어 그대로 빠짐)
     base = incidents.get(sub)
@@ -145,8 +151,8 @@ def feature_incident(
         *([base] if base is not None else []),
     ]
     # 인터뷰에서 고를 때만 쓰는 재료 — 자동 배정 후보가 아니다 (selection.yaml)
-    held = interview_only_ids(incidents)
-    cands = sorted(
+    held = frozenset() if interview else interview_only_ids(incidents)
+    return sorted(
         (
             inc
             for inc in pool
@@ -157,6 +163,21 @@ def feature_incident(
         ),
         key=lambda inc: inc.incident_id,
     )
+
+
+def feature_incident(
+    incidents: Mapping[str, PublicIncident] | None,
+    sub: str,
+    posting_id: str = "",
+    template_id: str | None = None,
+) -> PublicIncident | None:
+    """기능형 과제의 사례 — 공고가 쓰는 템플릿(template_id, 비면 직군 기본 TEMPLATE_FOR_SUB)이 시험할 수 있는 추가 사례가 있으면
+    그것, 없으면 기본 사례. 그런 추가 사례가 여럿이면 공고 id 해시로 고정 배정한다 — 같은 공고는 늘 같은 재료 (2026-11-09 사용자 결정,
+    명세 source_incident 로 승인자가 본다). 사례를 더하면 일부 공고의 배정이 바뀐다 (재료가 바뀌면 기능형 판 지문도 바뀌어 새 판)."""
+    if not incidents:
+        return None
+    base = incidents.get(sub)
+    cands = feature_candidates(incidents, sub, template_id)
     if not cands:
         return incidents.get(sub)
     if len(cands) == 1 or not posting_id:

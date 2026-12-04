@@ -93,6 +93,40 @@ async def test_store_approved_kind_follows_latest_approval() -> None:
         await store.close()
 
 
+async def test_store_latest_feature_prefers_approved_then_newest_draft() -> None:
+    """코딩 스택 이어받기 (#374 D1) — 승인된 기능형 판 먼저, 없으면 가장 최근 초안. 인터뷰 초안·이슈형·다른 온톨로지 판은 보지 않는다."""
+    u = _Urls().test_database_url
+    if u is None:
+        pytest.skip("TEST_DATABASE_URL 없음")
+    store = await CommonTaskStore.open(u.get_secret_value())
+    posting = f"test-{uuid.uuid4().hex[:8]}"
+    feature = _task().model_copy(
+        update={"task_kind": "feature", "template_id": "backend/java-spring-boot3-jpa"}
+    )
+    try:
+        assert await store.latest_feature(posting, "onto-test") is None
+        await store.save_draft(CommonKey(posting, "onto-test", "interview:int-가상"), feature, [])
+        await store.save_draft(CommonKey(posting, "onto-test", "draft_task@3"), _task(), [])
+        await store.save_draft(CommonKey(posting, "onto-other", "skeleton+feature"), feature, [])
+        assert await store.latest_feature(posting, "onto-test") is None
+        old = await store.save_draft(CommonKey(posting, "onto-test", "a+feature"), feature, [])
+        newer = await store.save_draft(
+            CommonKey(posting, "onto-test", "b+feature"),
+            feature.model_copy(update={"template_id": "backend/python-fastapi-sqlalchemy"}),
+            [],
+        )
+        got = await store.latest_feature(posting, "onto-test")
+        assert got is not None and got.id == newer.id and got.status == "draft"
+        assert got.task.template_id == "backend/python-fastapi-sqlalchemy"
+        await store.approve(old.id, "reviewer-fake", datetime(2026, 12, 4, tzinfo=UTC))
+        got = await store.latest_feature(posting, "onto-test")
+        assert got is not None and got.id == old.id and got.status == "approved"
+    finally:
+        async with store._pool.connection() as conn:
+            await conn.execute("DELETE FROM public.common_task WHERE posting_id = %s", (posting,))
+        await store.close()
+
+
 async def test_store_interview_task_one_per_posting_and_explicit_replacement() -> None:
     """인터뷰 과제 [확정: 2026-11-19 사용자] — 공고(같은 판)마다 승인된 것 하나(부분 유일 색인), 교체는 replaces 로 명시,
     지원자 명세 승인용 approve() 는 인터뷰 과제를 거절, 판마다 따로."""

@@ -354,6 +354,29 @@ async def confirm_incident(
     )
 
 
+class StackRequest(BaseModel):
+    revision: int = Field(ge=1)
+    # 직군의 코딩 템플릿 id (GET /interviews/{id}/stack 의 options[].template_id)
+    template_id: str = Field(min_length=1, max_length=120, pattern=r"^[a-z0-9-]+/[a-z0-9-]+$")
+
+
+@router.get("/{interview_id}/stack")
+async def stack_options(interview_id: str, interviews: InterviewsDep) -> dict[str, Any]:
+    """고를 수 있는 코딩 스택 — 공고 언어 추천·근거, 스택마다 쓸 수 있는 재료 수·고를 수 있는지 (#374 D1). 사례 고르기 전에 본다."""
+    return await interviews.stack_options(interview_id)
+
+
+@router.post("/{interview_id}/stack")
+async def select_stack(
+    interview_id: str, body: StackRequest, interviews: InterviewsDep
+) -> dict[str, Any]:
+    """코딩 스택 고르기 — 사례 고르기 전에 정하는 단계지만, 고른 사례가 새 스택에 맞으면 뒤에서도 바꿀 수 있고 그때 만든 과제·보강 문답을
+    버리고 ⑦로 돌아간다. 고를 수 없는 스택·고른 사례를 쓸 수 없는 스택은 422."""
+    return await interviews.select_stack(
+        interview_id, revision=body.revision, template_id=body.template_id
+    )
+
+
 class IncidentSourceRequest(BaseModel):
     revision: int = Field(ge=1)
     source: (
@@ -397,7 +420,7 @@ async def revise(
 
 @router.get("/{interview_id}/competencies")
 async def competency_preview(interview_id: str, interviews: InterviewsDep) -> dict[str, Any]:
-    """고를 수 있는 공고 역량(수행준거 근거 있음)·권하는 역량·직군 기본 코딩 템플릿 (#266 D2a)."""
+    """고를 수 있는 공고 역량(수행준거 근거 있음)·권하는 역량·고른 코딩 템플릿 (#266 D2a, 스택은 #374 D1)."""
     return await interviews.competency_preview(interview_id)
 
 

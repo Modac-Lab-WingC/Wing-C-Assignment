@@ -520,9 +520,10 @@ async def test_a_shared_company_case_goes_through_the_trap_frame(
         }
     )
 
-    async def framer(incident: PublicIncident, profile: Any) -> CaseFrame:
+    async def framer(incident: PublicIncident, profile: Any, template_id: str | None) -> CaseFrame:
         seen["framer"] += 1
         seen["framed_id"] = incident.incident_id
+        seen["framed_template"] = template_id  # 공고가 쓰는 스택 (#374 D1) — 백엔드 기본 Java
         assert incident.feature is not None
         # 진짜 apply_frame 처럼 재료 사유와 다른 틀 사유를 [틀 사유] 로 (가상 재료는 사유 0개)
         seed = incident.feature.model_copy(
@@ -579,6 +580,7 @@ async def test_a_shared_company_case_goes_through_the_trap_frame(
     task = out["spec"].common_tasks[0]
     assert task.task_kind == "feature", task.task_kind
     assert seen["framer"] == 1 and seen["framed_id"] == rec.incident_id
+    assert seen["framed_template"] == "backend/java-spring-boot3-jpa"
     assert seen["draft_hidden"] == "가상 틀 숨은 요구" and seen["draft_frame"] == frame
     assert "함정 틀: 가상 표시" in task.review_flags
     # #352 M13: 구조 점검은 빌드할 재료(틀 적용본)로 — 틀이 사유를 정했으니 '사유 없음' 표시는 없다
@@ -612,7 +614,7 @@ async def test_a_failing_case_framer_does_not_stop_the_applicant_run(
     rec = await _shared(store, "nnnn00000001")
     seen: dict[str, Any] = {}
 
-    async def framer(incident: PublicIncident, profile: Any) -> Any:
+    async def framer(incident: PublicIncident, profile: Any, template_id: str | None) -> Any:
         raise RuntimeError("가상 장애")
 
     async def draft_feature_task(ctx: Any, **kw: Any) -> Any:

@@ -1,8 +1,9 @@
 """확인된 사례 → 공고의 기능형 공통 과제 (#266 D2a). 포크 interview_coding.py·generate·questions_for 를 옮겼다.
 
 포크와 다른 점:
-- 코딩 템플릿은 직군 기본 템플릿(TEMPLATE_FOR_SUB) 하나 — TaskItem 에 template_id·feature_seed 를 더하지 않고, 기능형 재료는
-  사례의 feature 칸에 둔다(coding_incident). D2b 승인 때 이 사례를 co: 로 등록하면 빌더가 지금 방식대로 DB 에서 재료를 찾는다.
+- 코딩 템플릿은 인터뷰가 고른 스택 하나 (#374 D1 — 시작할 때 공고 언어로 추천, 담당자가 사례를 고르기 전에 바꾼다. 예전 행은 직군 기본
+  TEMPLATE_FOR_SUB). 과제의 TaskItem.template_id 에 남기고, 기능형 재료(feature_seed)는 TaskItem 에 더하지 않고 사례의 feature 칸에
+  둔다(coding_incident). D2b 승인 때 이 사례를 co: 로 등록하면 빌더가 지금 방식대로 DB 에서 재료를 찾는다.
 - 기준 답안은 인터뷰 공고 자신의 기능형 생성 입력(seed_block — DraftContext.with_known_answers)에만 들어가고,
   지원자에게 보이는 글(확장 슬롯·짚은 질문의 답 포함)로 새는지 결정적으로 검사한다. 보이는 글에 남은 가명화 토큰도 표시한다.
 - 무거운 생성기(build_common → draft_feature_task → 요청 글 → 슬롯)는 TaskMaker 로 묶어 테스트에서 갈아 끼운다.
@@ -98,6 +99,7 @@ from task_spec.spec.incidents import (
 )
 from task_spec.spec.material_rules import KindFix, has_cjk, leak_free_kinds
 from task_spec.spec.slots import build_slots
+from task_spec.spec.stack import stack_tech_env
 from task_spec.starter.material_fit import (
     FLAG_MATERIAL_FIT,
     fit_capability,
@@ -105,7 +107,12 @@ from task_spec.starter.material_fit import (
     no_interface_flags,
     unknown_rule_terms,
 )
-from task_spec.starter.templates import TEMPLATE_FOR_SUB, Template, load_template
+from task_spec.starter.templates import (
+    TEMPLATE_FOR_SUB,
+    Template,
+    chosen_template_id,
+    load_template,
+)
 from task_spec.starter.traps import design_trap
 
 logger = logging.getLogger(__name__)
@@ -164,7 +171,7 @@ _HIDDEN_KEYS = frozenset(
     (
         # 과제 뼈대 (결정적 값·id·열거값)
         "task_id parent_task_id slot_id track task_kind target_competencies ai_axes claims_to_verify"
-        " tech_env difficulty_target constraints source_incident provenance_id review_flags request_mentions"
+        " template_id tech_env difficulty_target constraints source_incident provenance_id review_flags request_mentions"
         # 채점·승인용 (숨은 요구와 그 답)
         " invariant variable traps observables behavioral_anchors acceptance_hidden accepted_designs"
         # 항목 안의 id·참조
@@ -197,15 +204,18 @@ def task_kind_for(sub: str) -> TaskKind:
     return "feature" if sub in TEMPLATE_FOR_SUB else "incident"
 
 
-def interview_template(kind: TaskKind, sub: str) -> Template | None:
-    """과제 종류의 템플릿 — 기능형은 직군 기본 코딩 템플릿(읽지 못하면 TaskGenerationFailed), 사례형은 없다."""
-    return coding_template(sub) if kind == "feature" else None
+def interview_template(kind: TaskKind, sub: str, template_id: str | None = None) -> Template | None:
+    """과제 종류의 템플릿 — 기능형은 고른 코딩 템플릿(비면 직군 기본, 읽지 못하면 TaskGenerationFailed), 사례형은 없다."""
+    return coding_template(sub, template_id) if kind == "feature" else None
 
 
-def coding_template(sub: str) -> Template:
-    """기능형 과제의 직군 기본 코딩 템플릿 (포크는 세 템플릿 중 고르게 했다). 없는 직군은 task_kind_for 가 사례형으로 정하므로
-    여기까지 오지 않는다 — 오면 기능형으로는 만들 수 없다는 뜻이다."""
-    template_id = TEMPLATE_FOR_SUB.get(sub)
+def coding_template(sub: str, template_id: str | None = None) -> Template:
+    """기능형 과제의 코딩 템플릿 — 고른 스택(template_id, #374 D1), 비면 직군 기본. 없는 직군은 task_kind_for 가 사례형으로 정하므로
+    여기까지 오지 않는다 — 오면 기능형으로는 만들 수 없다는 뜻이다. 그 직군 템플릿이 아니면 읽지 못한 것과 같이 본다."""
+    try:
+        template_id = chosen_template_id(sub, template_id)
+    except ValueError:
+        template_id = None
     if template_id is None:
         raise TaskGenerationFailed(
             "이 직군에는 코딩 과제 템플릿이 없어 인터뷰 과제를 만들 수 없습니다"
@@ -1178,12 +1188,19 @@ def mark_stale(flags: Iterable[str]) -> list[str]:
 
 def with_server_flags(task: TaskItem, old: TaskItem) -> TaskItem:
     """담당자가 보낸 과제의 표시를 옛 판 것으로 — 표시는 서버가 정한다 (화면이 표시를 지우거나 바꿔 보내도 남는다).
+    코딩 템플릿(template_id — 스택, #374 D1)도 서버가 정한다 — 화면이 이 칸을 모르고 빼거나 바꿔 보내도 옛 판 것 (스택은 스택 고르기로만).
     슬롯은 task_id 로 짝짓는다 (확장 슬롯 구성은 task_frame 이 고정)."""
     before = {s.task_id: s.review_flags for s in old.slots}
     slots = [
         s.model_copy(update={"review_flags": list(before.get(s.task_id, []))}) for s in task.slots
     ]
-    return task.model_copy(update={"review_flags": list(old.review_flags), "slots": slots})
+    return task.model_copy(
+        update={
+            "review_flags": list(old.review_flags),
+            "slots": slots,
+            "template_id": old.template_id,
+        }
+    )
 
 
 def _text(task: TaskItem) -> dict[str, Any]:
@@ -1391,19 +1408,15 @@ class OntologyTaskMaker:
             ontology=self.ontology,
             incidents=catalog,
             task_kind=req.task_kind,
+            # 고른 스택 (#374 D1) — 과제의 template_id 로 남는다 (빌더가 이 템플릿으로 시작 코드를 만든다)
+            template_id=req.template.manifest.template_id if req.template is not None else None,
         )
         task, ctx = built.task, built.ctx
         if task is None or ctx is None:
             raise TaskGenerationFailed("선택 역량의 과제 근거가 부족합니다")
-        stack = req.template.manifest.stack if req.template is not None else None
-        if stack is not None:
-            env = task.tech_env.model_copy(
-                update={
-                    "languages": ["Java" if stack.language.lower() == "java" else stack.language],
-                    "frameworks": [stack.framework] if stack.framework else [],
-                    "basis": "직군 기본 코딩 템플릿",
-                }
-            )
+        if req.template is not None and req.template.manifest.stack is not None:
+            # 인터뷰 과제의 기술 환경은 고른 템플릿의 스택 (직군 기본이면 예전과 같은 '직군 기본 코딩 템플릿')
+            env = stack_tech_env(task.tech_env, req.template, req.profile.sub or "")
             task = task.model_copy(update={"tech_env": env})
             ctx.env = env
         # 인터뷰 공고 자신의 생성 — 확인된 기준 답안을 기능형 재료 블록에 넣는다 (다른 공고가 이 사례를 쓸 때는 넣지 않는다)

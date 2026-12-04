@@ -233,6 +233,7 @@ from task_spec.schemas.pseudo_text import PseudonymizedText
 from task_spec.spec.case_frame import CaseFrame
 from task_spec.spec.company_incidents import (
     FLAG_COMPANY_REUSED,
+    CompanyIncident,
     CompanyIncidentRepo,
     Detect,
     feature_unfit_reason,
@@ -248,10 +249,18 @@ from task_spec.spec.material_rules import (
     structure_flags,
     task_side_flags,
 )
+from task_spec.spec.stack import (
+    FLAG_STACK_REPLACES,
+    StackChoice,
+    company_material_counts,
+    material_counts,
+    public_material_counts,
+    recommend_stack,
+)
 from task_spec.spec.store import CommonKey, CommonTaskRepo, InterviewTaskConflict, StoredCommon
 from task_spec.starter.interface import FLAG_NO_INTERFACE
 from task_spec.starter.store import BuildRepo, BuildRuleError
-from task_spec.starter.templates import Template
+from task_spec.starter.templates import Template, chosen_template_id, template_label
 
 logger = logging.getLogger(__name__)
 
@@ -704,6 +713,9 @@ class InterviewService:
         if not profile.sub:
             raise InterviewInvalid("직군이 확인된 공고를 선택해 주세요")
         company = (await self.postings.company(posting_id)) or profile.company or "공고 등록 조직"
+        kind = task_kind_for(profile.sub)
+        # 코딩 스택 (#374 D1) — 시작할 때 공고 언어 추천으로 정해 두고, 담당자가 사례를 고르기 전에 바꾼다 (POST /stack)
+        stack = (await self._stack_choice(profile))[0].template_id if kind == "feature" else None
         interview_id = f"int-{uuid.uuid4().hex}"
         async with self._lock(interview_id):
             mapping = self.pseudo.new_mapping(interview_id, company)
@@ -731,7 +743,8 @@ class InterviewService:
                     ontology_version=profile.ontology_version,
                 ),
                 incident_sub=profile.sub,
-                task_kind=task_kind_for(profile.sub),
+                task_kind=kind,
+                template_id=stack,
                 jd_text="\n".join(jd_lines)[:40000],
                 team_context=scope,
                 scope_fields=fields,
@@ -1465,11 +1478,11 @@ class InterviewService:
 
     @classmethod
     def _unusable_reason(cls, incident: PublicIncident, state: InterviewState) -> str | None:
-        """이 인터뷰가 고를 수 없는 공개·회사 사례의 사유 — 고를 수 있으면 None. 기능형은 직군 템플릿이 시험할 기능형 재료가 있고 회사 재료는
-        템플릿에 맞출 수 있어야 하고(feature_unfit_reason), 사례형(명세가 곧 과제)은 그 직군 사례면 된다."""
+        """이 인터뷰가 고를 수 없는 공개·회사 사례의 사유 — 고를 수 있으면 None. 기능형은 고른 스택의 템플릿(#374 D1, 비면 직군 기본)이
+        시험할 기능형 재료가 있고 회사 재료는 템플릿에 맞출 수 있어야 하고(feature_unfit_reason), 사례형(명세가 곧 과제)은 그 직군 사례면 된다."""
         if cls._task_kind(state) == "incident":
             return None
-        return feature_unfit_reason(incident, state.incident_sub)
+        return feature_unfit_reason(incident, state.incident_sub, state.template_id)
 
     @classmethod
     def _usable_view(
@@ -1486,14 +1499,118 @@ class InterviewService:
         }
 
     def _template(self, state: InterviewState) -> Template | None:
-        """과제 종류의 템플릿 — 기능형은 직군 기본 코딩 템플릿, 사례형은 없음. 읽지 못하면 InterviewInvalid(422)."""
+        """과제 종류의 템플릿 — 기능형은 고른 스택의 코딩 템플릿(#374 D1 — 스택을 정하기 전에 만든 행은 직군 기본), 사례형은 없음.
+        읽지 못하면 InterviewInvalid(422)."""
         try:
-            return interview_template(self._task_kind(state), state.posting_context.sub)
+            return interview_template(
+                self._task_kind(state), state.posting_context.sub, state.template_id
+            )
         except TaskGenerationFailed as exc:
             raise InterviewInvalid(str(exc)) from None
 
+    # ================================================================ ⓪ 코딩 스택 (#374 D1) — 사례 고르기 전에
+    async def _stack_choice(self, profile: PostingProfile) -> tuple[StackChoice, bool]:
+        """(공고 언어 추천 (spec/stack.py), 회사 공유 사례를 셌는가). 재료 수는 인터뷰가 고를 수 있는 공개 재료(인터뷰 전용 포함)와 이
+        공고 회사의 맞출 수 있는 공유 사례. 기본이 아닌 스택은 재료가 하나 이상 있어야 추천하고 고를 수 있다.
+        회사 사례 저장소를 읽지 못하면 공개 재료만으로 계산한다 — 추천 하나 때문에 인터뷰 시작·스택 조회가 막히지 않게 (로그는 예외 종류만)."""
+        sub = profile.sub or ""
+        company = company_key(await self.postings.company(profile.posting_id))
+        shared: list[CompanyIncident] = []
+        counted = True
+        if self.company_incidents is not None and company is not None and sub:
+            try:
+                shared = await self.company_incidents.shared(company, sub)
+            except Exception as exc:  # noqa: BLE001 — 추천은 막지 않는다: 공개 재료만으로
+                logger.warning("interview_stack_company_unavailable type=%s", type(exc).__name__)
+                counted = False
+        counts = material_counts(
+            public_material_counts(self.public_incidents, sub, interview=True),
+            company_material_counts(shared, sub),
+        )
+        return recommend_stack(profile, counts), counted
+
+    @staticmethod
+    def _stack_of(state: InterviewState) -> str | None:
+        """이 인터뷰의 코딩 템플릿 id — 사례형은 None, 스택을 정하기 전에 만든 행은 직군 기본."""
+        if InterviewService._task_kind(state) != "feature":
+            return None
+        try:
+            return chosen_template_id(state.posting_context.sub, state.template_id)
+        except ValueError:
+            return None
+
+    async def stack_options(self, interview_id: str) -> dict[str, Any]:
+        """고를 수 있는 코딩 스택 — 직군 템플릿마다 추천 여부·근거, 고를 수 있는지(재료 수·사유). 지금 고른 것은 template_id.
+        사례형(코딩 템플릿 없는 직군)은 options 가 비어 있다."""
+        row = await self._load(interview_id)
+        state = row.state
+        profile = await self._profile(state.posting_id)
+        choice, counted = await self._stack_choice(profile)
+        feature = self._task_kind(state) == "feature"
+        return {
+            "interview_id": interview_id,
+            "revision": row.revision,
+            "sub": state.incident_sub,
+            "task_kind": self._task_kind(state),
+            "template_id": self._stack_of(state),
+            "recommended_id": choice.template_id if feature else None,
+            "recommendation_reason": choice.reason if feature else None,
+            # 회사 공유 사례 저장소를 읽지 못해 재료 수(materials)에 회사 사례를 빼고 계산했으면 false
+            "company_counted": counted,
+            "options": [
+                {
+                    "template_id": o.template_id,
+                    "label": o.label,
+                    "recommended": o.template_id == choice.template_id,
+                    "default": o.default,
+                    "materials": o.materials,
+                    "usable": o.usable,
+                    **({} if o.usable else {"unusable_reason": o.unusable_reason}),
+                }
+                for o in (choice.options if feature else ())
+            ],
+        }
+
+    async def select_stack(
+        self, interview_id: str, *, revision: int, template_id: str
+    ) -> dict[str, Any]:
+        """코딩 스택 고르기 — 사례를 고르기 전에 정하는 단계다 (고를 수 있는 사례가 스택에 달려 있다). 다만 고른 사례가 새 스택에 맞으면
+        뒤에서도 바꿀 수 있고, 그때 만든 과제·보강 문답을 버리고 과제 검토 중이었으면 ⑦ 역량 고르기로 돌아간다. 고른 공개·회사 사례를 새
+        스택으로 쓸 수 없으면 422 — 사례를 먼저 바꾼다. 같은 스택을 다시 보내면 그대로. 승인한 인터뷰는 바꾸지 않는다 (새 인터뷰로 교체 —
+        공고 과제의 새 판, 불변식 3)."""
+        async with self._lock(interview_id):
+            row = await self._load(interview_id)
+            self._expect_revision(row, revision)
+            state = row.state.model_copy(deep=True)
+            if self._task_kind(state) != "feature":
+                raise InterviewInvalid("이 직군은 코딩 템플릿이 없어 스택을 고르지 않습니다")
+            if template_id == self._stack_of(state):
+                return self.view(row)
+            profile = await self._profile(state.posting_id)
+            option = (await self._stack_choice(profile))[0].option(template_id)
+            if option is None:
+                raise InterviewInvalid("이 직군에서 고를 수 있는 스택이 아닙니다")
+            if not option.usable:
+                raise InterviewInvalid(
+                    f"이 스택은 고를 수 없습니다 ({option.unusable_reason}). 다른 스택을 골라 주세요"
+                )
+            chosen = state.incident_confirmed or state.incident_draft
+            if state.incident_source != "known_problem" and chosen is not None:
+                why = feature_unfit_reason(chosen, state.incident_sub, template_id)
+                if why is not None:
+                    raise InterviewInvalid(
+                        f"고른 사례를 이 스택으로 쓸 수 없습니다 ({why}). 사례를 먼저 바꿔 주세요"
+                    )
+            state.template_id = template_id
+            # 만든 과제·보강 문답은 이전 스택의 재료로 만든 것이다 — 사례·답안 확인·역량 선택은 스택과 상관없어 그대로
+            state.spec = None
+            state.reinforce_answers = []
+            if state.stage == "task_review":
+                state.stage = "competencies"
+            return await self._save(row, revision, state, None)
+
     async def competency_preview(self, interview_id: str) -> dict[str, Any]:
-        """고를 수 있는 공고 역량(수행준거 근거가 있는 것)과 규칙이 권하는 역량, 과제 종류와 직군 기본 코딩 템플릿(사례형은 없음)."""
+        """고를 수 있는 공고 역량(수행준거 근거가 있는 것)과 규칙이 권하는 역량, 과제 종류와 고른 코딩 템플릿(사례형은 없음)."""
         row = await self._load(interview_id)
         self._require(row.state, "competencies", "task_review")
         tasks, _ = self._require_tasks()
@@ -1838,14 +1955,16 @@ class InterviewService:
         )
         return _MaterialCheck(flags, [provenance], gaps, analysis)
 
-    async def frame_shared_case(self, coding: PublicIncident, profile: PostingProfile) -> CaseFrame:
+    async def frame_shared_case(
+        self, coding: PublicIncident, profile: PostingProfile, template_id: str | None = None
+    ) -> CaseFrame:
         """공유 회사 사례(co:) 기능형 재료의 함정 틀 — 일반 파이프라인(지원자 실행)이 그 재료로 공통 과제를 만들 때 (설계 검사 #332 S-F8,
         사용자 결정 2026-11-26). 인터뷰의 공유 재료와 같은 길: 등록 규칙으로 다시 보고(blocked_findings) 그 재료의 토큰만 허용하는
         shared_json — 이 공고에는 인터뷰가 없어 대응표는 비어 있다. 재료 분석·틀이 실패하거나 건너뛰어도 막지 않고 원 재료와 표시로."""
         if self.llm is None or self.prompts is None or coding.feature is None:
             return CaseFrame(incident=coding)
         try:
-            template = coding_template(profile.sub or "")
+            template = coding_template(profile.sub or "", template_id)  # 공고가 쓰는 스택 (#374 D1)
         except TaskGenerationFailed:
             return CaseFrame(incident=coding)
         inp = _GenerationInputs(
@@ -2165,6 +2284,9 @@ class InterviewService:
             made = self._drafted(g)
             # 인터뷰 사례만 '공유 승인 전' 표시로 바꾼다 — 고른 회사 사례는 공유 승인된 것이라 생성기 표시가 맞다
             task = with_interview_flag(made.task, coding_incident) if inp.interview else made.task
+            if inp.template is not None and task.task_kind == "feature":
+                # 고른 스택을 과제에 (#374 D1) — 빌더가 이 템플릿으로 시작 코드를 만든다. 생성기(build_common)도 적지만 서비스가 정한다
+                task = task.model_copy(update={"template_id": inp.template.manifest.template_id})
             general, targeted = questions_for(task)
             if not general or not targeted:
                 logger.warning("interview_generate_rejected type=no_questions")
@@ -2673,6 +2795,7 @@ class InterviewService:
             "revision": row.revision,
             "incident_source": state.incident_source,
             "sub": sub,
+            "template_id": self._stack_of(state),  # 고를 수 있는지(usable)를 판정한 스택 (#374 D1)
             "company_id": company,
             "public": [
                 {
@@ -2852,6 +2975,7 @@ class InterviewService:
             return None
         problems, current, company = await self._approval_check(row)
         spec = row.state.spec
+        notices = await self._stack_notices(row.state)
         return {
             "interview_id": interview_id,
             "revision": revision,
@@ -2870,7 +2994,33 @@ class InterviewService:
             if current is not None
             else None,
             "problems": problems,
+            # 막지 않는 알림 — 그 공고의 승인된 기능형 과제와 코딩 스택이 다르면 (#374 D1)
+            "notices": notices,
         }
+
+    async def _stack_notices(self, state: InterviewState) -> list[str]:
+        """이 인터뷰 과제의 스택이 그 공고(같은 온톨로지 판)에 가장 최근 승인된 기능형 과제의 스택과 다르면 알림 — 승인하면 그 공고
+        지원자가 받는 과제의 스택이 바뀐다 (불변식 3, 교체는 명시). 읽기만."""
+        spec = state.spec
+        if spec is None or spec.template_id is None or self.common_store is None:
+            return []
+        for _, c in await self.common_store.approved_tasks(
+            [spec.posting_id], spec.ontology_version
+        ):
+            if c.task.task_kind != "feature":
+                continue
+            try:
+                before = chosen_template_id(state.posting_context.sub, c.task.template_id)
+            except ValueError:
+                before = c.task.template_id
+            if before is None or before == spec.template_id:
+                return []
+            return [
+                FLAG_STACK_REPLACES.format(
+                    before=template_label(before), after=template_label(spec.template_id)
+                )
+            ]
+        return []
 
     async def finalize_approval(
         self, interview_id: str, revision: int, decision: InterviewApprovalDecision

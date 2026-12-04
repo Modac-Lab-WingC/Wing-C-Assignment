@@ -278,7 +278,9 @@ class InterviewState(_State):
     answer_validation_provenance: list[dict] = Field(default_factory=list)
     review_note: str | None = None  # 앞 단계로 돌아갈 때 남긴 수정 요청 (가명화) — 과제 생성이 쓴다
     competency_ids: list[str] = Field(default_factory=list)  # ⑦ 고른 역량 (2~3)
-    template_id: str | None = None  # 직군 기본 코딩 템플릿
+    # 코딩 템플릿(스택, #374 D1) — 기능형은 시작할 때 공고 언어 추천으로 정하고 담당자가 사례를 고르기 전에 바꾼다 (POST /stack).
+    # None 은 사례형이거나 이 칸을 정하기 전에 만든 행 — 직군 기본으로 읽는다
+    template_id: str | None = None
     spec: InterviewSpec | None = None  # ⑧ 생성한 과제와 평가 맥락
     generation: InterviewGeneration | None = None  # ⑧ 과제 만들기 진행 (#280)
     # ⑧ 보강 질문에 준 답 (#308, 가명화) — 다시 만들 때 기능형 재료·재료 분석 입력에 넣고, 있으면 다시 묻지 않는다 (한 번만)

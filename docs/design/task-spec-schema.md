@@ -42,6 +42,8 @@ task:                                  # common_tasks·verification_tasks·slots
   task_id: ...
   track: common | claim_verification | extension_slot
   task_kind: incident | feature        # 공통 과제 유형. feature는 track=common에만 (슬롯·경험 검증 과제는 incident)
+  template_id: <직군>/<스택>            # 기능형 공통 과제의 코딩 템플릿(스택) — builder 가 이 템플릿으로 시작 코드를 만든다. 비면 직군 기본
+                                       # (칸이 없는 예전 판). feature 일 때만, 그 직군 템플릿이어야 한다 (쓰는 쪽이 검사)
   parent_task_id: ...                  # 경험 검증 문항이 이어 쓰는 공통 과제
   slots: [task, ...]                   # 확장 슬롯 (최대 6, 각 항목 track=extension_slot). 공통 과제에만 둔다 [확정] — 스키마 검증은 아직 없음 [제안]
   slot_id: ...                         # 지원자별 확장 문항이 가리키는 슬롯
@@ -59,7 +61,7 @@ task:                                  # common_tasks·verification_tasks·slots
   claims_to_verify: [...]              # claim_verification 트랙일 때만
 
   # Task model: 어떤 조건에서 측정하나
-  tech_env: {languages, frameworks, basis}
+  tech_env: {languages, frameworks, basis}   # 공고 언어. 기능형이고 직군 기본이 아닌 스택이면 그 스택의 언어·프레임워크
   difficulty_target: high|medium|low
   time_limit_min: 10~240
   constraints: [no_pii, ...]
@@ -146,6 +148,7 @@ task:                                  # common_tasks·verification_tasks·slots
 | 숨김 수용 기준의 실패 지정(`acceptance_hidden[].faults`) — 순번(처음 N건)이 아니라 항목 내용으로 정해 명세에 두고 사람이 승인한다. 과제 코드 단계는 계약 API·요청 칸에 옮기기만 하고 코드가 같은 값인지 대조 | [확정: 2026-11-11 사용자] | 재측정 오프라인: 순번 지정이 보내는 방식(하나씩/한꺼번에)마다 다르게 소비됨. 재료 `FeatureSeed.fault_by="item"` 이면 필수 |
 | 실패 지정이 있는 숨김 수용 기준은 테스트가 만들 항목(`items`, 2개 이상)을 나열하고, 실패 항목은 그중 하나 — 실패하지 않는 항목이 남아야 한다 | [확정: 2026-11-11 사용자] | 재배정 명세(오프라인): item 을 '대기 중인 점검 메모'(항목 전체)로 적어 '그 항목만 실패'가 성립하지 않음 |
 | 자료 `role` 이 빠진 LLM 답은 support 로 받는다 — 답 전체를 버리지 않고, 핵심·방해 자료 수는 자료 목록 검사가 판정 | [제안] | 명세 알파: 자료 하나의 role 누락으로 답 전체가 스키마 위반, 하루 5번 재요청 기회를 날림 |
+| 기능형 공통 과제의 코딩 스택 `template_id` — 공고 언어로 추천(코드, 그 템플릿으로 시험할 재료가 있을 때만), 채용담당자가 인터뷰에서 사례를 고르기 전에 바꿈, 정하면 공고에 고정(승인한 기능형 과제의 스택을 따름). 비면 직군 기본(예전 판). 직군 기본이 아닌 스택은 공통 과제 저장 키에 붙고(`+stack:<템플릿>`) 기술 환경도 그 스택. 지원자는 고르지 않음 | [확정: 2026-12-04 사용자] | P1 이슈 #374 D1 댓글, `spec/stack.py` |
 | 공고(같은 온톨로지 판)에 채용담당자 인터뷰로 승인된 공통 과제가 있으면 지원자 명세는 그 과제를 그대로 쓴다 — `common_refs[].prompt_ref` = `interview:{인터뷰 id}`(`reused`=true, `status`=approved). 지원자 명세 승인은 그 과제를 다시 승인하지 않고, `revise_target` common·all(유형 바꾸기 포함)은 받지 않는다 (경험 검증만 다시) | [확정: 2026-11-19 사용자] | `docs/design/recruiter-interview.md` — 공고당 하나·교체는 명시, 다른 판에만 있으면 실행을 멈춤 |
 | 연결 문구(`link_text`)에 숫자·가명화 토큰·원문 베끼기·정답 개념 없음                                        | [제안]                 | P1 생성 단계 검사 `spec/questions.py` (스키마 검증 아님), 실패 시 1회 재요청 후 기본 문구                         |
 | 기능형의 자료·질문 한도 없음 — 새로 만드는 기능형은 `max_requests`·`max_clarifications`·`debug_stage.max_requests` 가 null, 상황 글에 한도 안내를 붙이지 않고 README 는 "제한이 없다"고 적음. 생성기 출력의 한도 칸은 예전 판 출력 스키마라 남기되 명세에 넣지 않음 | [확정: 2026-11-16 사용자] | `analysis-stage.md` §4.4 — 한도는 정보를 막지 못하고 묻는 형식만 벌함. 상한은 제한 시간 |
@@ -164,7 +167,7 @@ task:                                  # common_tasks·verification_tasks·slots
 ## 온톨로지 `context.md` §6 초안(2026-10-28) 대비 바뀐 점
 
 - **구조**: 명세 = 과제 1개(평평한 필드) → 명세 안에 공통 과제·경험 검증 과제 목록 + 공통 과제 판 참조 + 슬롯 배정.
-- **새 필드**: `run_id`, `revision`, `track: extension_slot`, `task_kind`, `parent_task_id`, `slots`, `slot_id`, `link_text`, `tech_env`, `time_limit_min`, `title`, `scenario`, `deliverables`, `artifacts`, `max_requests`, `follow_up_questions`, 기능형 7개(`requirements`·`acceptance_public`·`acceptance_hidden`·`clarifications`·`max_clarifications`·`accepted_designs`·`debug_stage`), `review_flags`, `provenance_id`.
+- **새 필드**: `run_id`, `revision`, `track: extension_slot`, `task_kind`, `template_id`, `parent_task_id`, `slots`, `slot_id`, `link_text`, `tech_env`, `time_limit_min`, `title`, `scenario`, `deliverables`, `artifacts`, `max_requests`, `follow_up_questions`, 기능형 7개(`requirements`·`acceptance_public`·`acceptance_hidden`·`clarifications`·`max_clarifications`·`accepted_designs`·`debug_stage`), `review_flags`, `provenance_id`.
 - **형식이 바뀐 필드**: `target_competencies`(+`label`·`level`, `ncs_element_ids` → `ncs_criterion_ids`), `traps`(id·설명·AI가 틀리는 이유), `observables`(`{kind, value}`, 종류 4개), `behavioral_anchors`(수준마다 근거 수행준거), `approval`(`pending` → `revise`, +`at`·`revise_target`·`reassign`·`downgrade_overlap`·`restore_overlap`·`promote_overlap`·`task_kind`).
 - **이 절 밖으로 명시**: `HiddenPlan`·`TaskContract`·`FeatureSeed`(P1 빌드용).
 

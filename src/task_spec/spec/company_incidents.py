@@ -36,7 +36,7 @@ from task_spec.nodes.pseudonymize.engine import Detectors
 from task_spec.schemas import PublicIncident, TaskKind
 from task_spec.schemas.template import TemplateManifest
 from task_spec.spec.store import CommonTaskRepo
-from task_spec.starter.templates import TEMPLATE_FOR_SUB, select_template
+from task_spec.starter.templates import chosen_template_id, load_template
 
 COMPANY_PREFIX = "co:"
 CompanyResolver = Callable[
@@ -218,34 +218,36 @@ NO_FEATURE_REASON = "직군 코딩 템플릿으로 시험할 기능형 재료가
 
 
 @lru_cache(maxsize=32)
-def _template_manifest(sub: str) -> TemplateManifest | None:
-    """직군 템플릿 CURRENT 의 manifest — 프로세스마다 직군당 한 번 읽는다. 템플릿은 이미지에 넣는 배포 산출물이라 실행 중에 바뀌지 않는다
-    (docker/api/Dockerfile). 사례 목록·자동 고르기가 async 경로에서 사례마다 CURRENT·manifest 를 디스크에서 다시 읽지 않게."""
-    template = select_template(sub)
-    return template.manifest if template is not None else None
+def _template_manifest(template_id: str) -> TemplateManifest:
+    """템플릿 CURRENT 의 manifest — 프로세스마다 템플릿당 한 번 읽는다. 템플릿은 이미지에 넣는 배포 산출물이라 실행 중에 바뀌지 않는다
+    (docker/api/Dockerfile). 사례 목록·자동 고르기가 async 경로에서 사례마다 CURRENT·manifest 를 디스크에서 다시 읽지 않게.
+    키는 템플릿 id — 한 직군에 스택이 여럿이면(#374 D1) 직군 키는 다른 스택의 맞춤 판정을 섞는다."""
+    return load_template(template_id).manifest
 
 
-def feature_unfit_reason(incident: PublicIncident, sub: str) -> str | None:
-    """기능형 과제에 쓸 수 없는 사유 — 쓸 수 있으면 None. 직군 템플릿이 시험할 수 있는 기능형 재료여야 하고(spec/incidents.feature_incident
-    와 같은 기준), 회사 사례는 템플릿 맞춤(interview.task.fit_seed_to_template)이 고칠 수 없는 재료(빈 실패 사유·남는 사유 없음·실행 조건
-    없음 등)도 뺀다 — 2026-11-27 운영 회사 재료 2건이 빈 실패 사유로 빌드 10번이 모두 실패했다. 공개 사례는 손으로 쓴 재료라 보지 않는다
-    (실행 조건 없음 = 템플릿 기본값, 빈 사유 = 템플릿 사유 전체 — 맞춤은 LLM 재료의 출력 계약이다). 저장하지 않고 쓸 때마다 계산한다 —
-    사례 JSON 에 쓰면 공유 승인이 묶은 내용 지문이 바뀌고, 템플릿 판이 바뀌면 판정도 바뀐다."""
-    template_id = TEMPLATE_FOR_SUB.get(sub)
-    if incident.feature is None or template_id is None or template_id not in incident.templates:
+def feature_unfit_reason(
+    incident: PublicIncident, sub: str, template_id: str | None = None
+) -> str | None:
+    """기능형 과제에 쓸 수 없는 사유 — 쓸 수 있으면 None. 공고가 쓰는 템플릿(template_id, 비면 직군 기본)이 시험할 수 있는 기능형
+    재료여야 하고(spec/incidents.feature_incident 와 같은 기준), 회사 사례는 템플릿 맞춤(interview.task.fit_seed_to_template)이 고칠 수
+    없는 재료(빈 실패 사유·남는 사유 없음·실행 조건 없음 등)도 뺀다 — 2026-11-27 운영 회사 재료 2건이 빈 실패 사유로 빌드 10번이 모두
+    실패했다. 공개 사례는 손으로 쓴 재료라 보지 않는다 (실행 조건 없음 = 템플릿 기본값, 빈 사유 = 템플릿 사유 전체 — 맞춤은 LLM 재료의
+    출력 계약이다). 저장하지 않고 쓸 때마다 계산한다 — 사례 JSON 에 쓰면 공유 승인이 묶은 내용 지문이 바뀌고, 템플릿 판이 바뀌면 판정도
+    바뀐다."""
+    tid = chosen_template_id(sub, template_id)
+    if incident.feature is None or tid is None or tid not in incident.templates:
         return NO_FEATURE_REASON
     if not is_company_incident(incident.incident_id):
         return None
     # 맞춤은 interview 쪽 코드다 — spec 모듈은 interview 를 위에서 불러오지 않는다
     from task_spec.interview.task import reuse_unfit_reason
 
-    manifest = _template_manifest(sub)
-    return reuse_unfit_reason(incident, manifest) if manifest is not None else None
+    return reuse_unfit_reason(incident, _template_manifest(tid))
 
 
-def feature_fit(incident: PublicIncident, sub: str) -> bool:
+def feature_fit(incident: PublicIncident, sub: str, template_id: str | None = None) -> bool:
     """기능형 과제에 쓸 수 있는가 (feature_unfit_reason)."""
-    return feature_unfit_reason(incident, sub) is None
+    return feature_unfit_reason(incident, sub, template_id) is None
 
 
 class CompanyIncident(BaseModel):
@@ -624,6 +626,7 @@ async def pick_company_incident(
     posting_id: str,
     prev: Sequence[str],
     common: CommonTaskRepo,
+    template_id: str | None = None,
 ) -> CompanyPick:
     """공고 하나에 쓸 회사 사례 고르기.
 
@@ -633,13 +636,16 @@ async def pick_company_incident(
     - 공개 사례·사례 없음 → 회사 사례로 바꾸지 않는다 (None) — 같은 공고 지원자 비교 가능성 (불변식 3)
     - 더 쓸 수 없는 회사 사례(보관·반려·유형) → 건너뛰고 표시 (`FLAG_COMPANY_SWITCHED`)
     끝까지 정하지 못하면 새로 고른다: 다른 공고가 덜 쓴 사례 먼저 (승인된 공통 과제 기준), 같으면 공고마다 다른 순서.
-    기능형은 직군 템플릿이 시험할 수 있는 기능형 재료가 있는 사례만. 공유 사례가 하나도 없으면 공개 사례 (None).
+    기능형은 공고가 쓰는 템플릿(template_id, 비면 직군 기본 — 스택 #374 D1)이 시험할 수 있는 기능형 재료가 있는 사례만.
+    공유 사례가 하나도 없으면 공개 사례 (None).
     기능형 재료는 있지만 템플릿에 맞출 수 없는 사례는 새로 고를 때 건너뛰고 사유·재료 다시 묻기를 표시한다 (`FLAG_COMPANY_UNFIT` — 예전에는
     표시 없이 빠졌다). 그 공고가 이미 쓰던 사례면 바꾸지 않고 표시만 한다 (`FLAG_COMPANY_KEPT_UNFIT`) — 템플릿 판만 바뀌어도 걸릴 수 있어,
     말없이 바꾸면 같은 공고 지원자가 다른 과제를 받는다 (불변식 3). 바꿀지는 사람이 정한다 (재등록·보관).
     """
     reasons = {
-        c.incident_id: feature_unfit_reason(c.incident, sub) if kind == "feature" else None
+        c.incident_id: feature_unfit_reason(c.incident, sub, template_id)
+        if kind == "feature"
+        else None
         for c in shared
     }
     fit = {c.incident_id: c for c in shared if reasons[c.incident_id] is None}

@@ -227,6 +227,7 @@ curl -s -X POST http://127.0.0.1:8000/runs/<run_id>/approve \
 | `POST` | `/interviews/{id}/messages` (`/stream`) | 대화 1회 진행 (SSE 판 제공) |
 | `POST` | `/interviews/{id}/project` · `/trap` · `/success` · `/revise` | 프로젝트 설명 · 최초 대응과 결과 · 재현·기대 결과(성공 기준) · 이전 단계로 복귀해 수정 요청 |
 | `POST` | `/interviews/{id}/incident/validate` · `/confirm` | 사례·기준 답안 검증 · 확인 |
+| `GET` · `POST` | `/interviews/{id}/stack` | 코딩 스택(템플릿) — 공고 언어 추천·근거, 사례 고르기 전에 선택 |
 | `GET` · `POST` | `/interviews/{id}/incident/sources` · `/incident/source` | 인터뷰 대신 회사·공개 사례에서 선택 |
 | `GET` · `POST` | `/interviews/{id}/competencies` | 측정 역량 2~3개 선택 |
 | `POST` · `GET` | `/interviews/{id}/generate` · `/generation` | 과제 생성 시작(`202`) · 진행 상황. 재개는 `/generation/resume` |
