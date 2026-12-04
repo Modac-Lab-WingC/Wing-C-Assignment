@@ -8,14 +8,18 @@ from .grader_harness import GraderDbHarness
 from .grader_support import GraderHttp
 
 
-def test_커밋_단계에서_롤백된_변경은_SUCCESS_로_남지_않는다(grader: GraderHttp, harness: GraderDbHarness) -> None:
+def test_커밋_단계에서_롤백된_변경은_SUCCESS_로_남지_않는다(
+    grader: GraderHttp, harness: GraderDbHarness
+) -> None:
     with harness.fail_delivery_commit():
         r = grader.patch_status(241, "SHIPPED", "ops-choi")
     assert r.status_code != 200, "주입한 DB 오류로 변경은 실패해야 한다"
 
     audits = grader.await_audits(241, 1)
     assert audits, "롤백된 요청에도 감사 기록이 남아야 한다 (r2)"
-    assert not any(m.get("result") == "SUCCESS" for m in audits), f"롤백된 변경에 SUCCESS 기록이 없어야 한다: {audits}"
+    assert not any(m.get("result") == "SUCCESS" for m in audits), (
+        f"롤백된 변경에 SUCCESS 기록이 없어야 한다: {audits}"
+    )
     assert audits[0].get("result") == "FAILURE", audits
 
     # 하네스 확인: 변경이 정말 롤백됐다면 같은 전이가 지금은 성공한다.

@@ -5,13 +5,12 @@ from __future__ import annotations
 
 import logging
 
-from sqlalchemy.orm import Session
-
 from app import delivery_status_service
 from app.audit import audit_service
 from app.audit.models import AuditResult
 from app.errors import InvalidTransitionError
 from app.models import Delivery, Status
+from sqlalchemy.orm import Session
 
 log = logging.getLogger(__name__)
 

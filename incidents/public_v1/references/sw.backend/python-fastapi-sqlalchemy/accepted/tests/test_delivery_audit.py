@@ -4,7 +4,9 @@ from fastapi.testclient import TestClient
 
 
 def change(client: TestClient, delivery_id: int, status: str):  # noqa: ANN201
-    return client.patch(f"/deliveries/{delivery_id}/status", headers={"X-Actor": "ops-kim"}, json={"status": status})
+    return client.patch(
+        f"/deliveries/{delivery_id}/status", headers={"X-Actor": "ops-kim"}, json={"status": status}
+    )
 
 
 def test_성공한_변경은_감사_기록_1건_SUCCESS(client: TestClient) -> None:

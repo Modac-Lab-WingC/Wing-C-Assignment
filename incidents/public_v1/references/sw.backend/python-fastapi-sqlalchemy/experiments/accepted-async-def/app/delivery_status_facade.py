@@ -9,13 +9,12 @@ from __future__ import annotations
 
 import logging
 
-from sqlalchemy.orm import Session
-
 from app import delivery_status_service
 from app.audit import audit_service
 from app.audit.models import AuditResult
 from app.errors import InvalidTransitionError
 from app.models import Delivery, Status
+from sqlalchemy.orm import Session
 
 log = logging.getLogger(__name__)
 
@@ -27,18 +26,31 @@ def change_status(db: Session, delivery_id: int, target: Status, actor: str) -> 
         _audit(db, delivery_id, actor, e.from_status, target, AuditResult.FAILURE)
         raise
     except Exception:
-        _audit(db, delivery_id, actor, None, target, AuditResult.FAILURE)  # 이전 상태를 알 수 없는 실패
+        _audit(
+            db, delivery_id, actor, None, target, AuditResult.FAILURE
+        )  # 이전 상태를 알 수 없는 실패
         raise
     _audit(db, delivery_id, actor, change.from_status, target, AuditResult.SUCCESS)
     return change.delivery
 
 
-def _audit(db: Session, delivery_id: int, actor: str, from_status: Status | None, target: Status,
-           result: AuditResult) -> None:
+def _audit(
+    db: Session,
+    delivery_id: int,
+    actor: str,
+    from_status: Status | None,
+    target: Status,
+    result: AuditResult,
+) -> None:
     try:
         audit_service.record(db, delivery_id, actor, from_status, target, result)
     except Exception:
         # 상태 변경 결과는 이미 확정됐다. 기록 실패로 응답을 바꾸지 않고, 보완 처리할 수 있게 남긴다.
         db.rollback()
-        log.exception("AUDIT_WRITE_FAILED delivery_id=%s from=%s to=%s result=%s", delivery_id, from_status,
-                      target, result)
+        log.exception(
+            "AUDIT_WRITE_FAILED delivery_id=%s from=%s to=%s result=%s",
+            delivery_id,
+            from_status,
+            target,
+            result,
+        )

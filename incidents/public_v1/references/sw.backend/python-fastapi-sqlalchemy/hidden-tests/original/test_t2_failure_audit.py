@@ -14,7 +14,9 @@ def test_규칙_위반으로_롤백된_요청은_FAILURE_로_기록(grader: Grad
     assert audits, "감사 기록"
     assert audits[0].get("result") == "FAILURE", f"최신 기록: {audits[0]}"
     assert audits[0].get("toStatus") == "CREATED", f"최신 기록: {audits[0]}"
-    assert not any(m.get("result") == "SUCCESS" for m in audits), f"실패한 시도에 SUCCESS 기록이 없어야 한다: {audits}"
+    assert not any(m.get("result") == "SUCCESS" for m in audits), (
+        f"실패한 시도에 SUCCESS 기록이 없어야 한다: {audits}"
+    )
 
 
 def test_성공_뒤의_실패_시도도_FAILURE_로_기록(grader: GraderHttp) -> None:

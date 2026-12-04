@@ -1,18 +1,23 @@
 from __future__ import annotations
 
-from sqlalchemy import select
-from sqlalchemy.orm import Session
-
 from app.audit.models import AuditResult, DeliveryStatusAudit
 from app.db import SessionLocal
 from app.models import Status
+from sqlalchemy import select
+from sqlalchemy.orm import Session
 
 
-def record(delivery_id: int, actor: str, from_status: Status | None, to_status: Status, result: AuditResult) -> int:
+def record(
+    delivery_id: int, actor: str, from_status: Status | None, to_status: Status, result: AuditResult
+) -> int:
     """상태 변경이 롤백돼도 감사 기록은 남도록 별도 세션으로 커밋한다 (point_history_service 와 같은 패턴)."""
     with SessionLocal.begin() as session:
         audit = DeliveryStatusAudit(
-            delivery_id=delivery_id, actor=actor, from_status=from_status, to_status=to_status, result=result
+            delivery_id=delivery_id,
+            actor=actor,
+            from_status=from_status,
+            to_status=to_status,
+            result=result,
         )
         session.add(audit)
         session.flush()

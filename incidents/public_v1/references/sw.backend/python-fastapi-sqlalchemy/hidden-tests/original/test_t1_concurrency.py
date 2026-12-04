@@ -62,7 +62,14 @@ def test_동시_요청_32건에서도_커넥션_획득_시간초과_없이_처�
             harness.reset_stats()
             outcomes = _fire_burst(grader, FIRST_ID + b * CONCURRENCY)
             harness.wait_idle()
-            bursts.append((outcomes, harness.max_conn_per_request, dict(harness.server_errors), harness.in_flight))
+            bursts.append(
+                (
+                    outcomes,
+                    harness.max_conn_per_request,
+                    dict(harness.server_errors),
+                    harness.in_flight,
+                )
+            )
             for k, v in harness.server_error_samples.items():
                 samples.setdefault(k, v)
     finally:

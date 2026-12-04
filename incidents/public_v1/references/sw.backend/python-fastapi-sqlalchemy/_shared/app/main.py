@@ -28,9 +28,15 @@ app.include_router(delivery_status_router)
 
 @app.exception_handler(InvalidTransitionError)
 async def invalid_transition(_: Request, e: InvalidTransitionError) -> JSONResponse:
-    return JSONResponse(status_code=409, content=ErrorResponse(code="INVALID_TRANSITION", message=str(e)).model_dump())
+    return JSONResponse(
+        status_code=409,
+        content=ErrorResponse(code="INVALID_TRANSITION", message=str(e)).model_dump(),
+    )
 
 
 @app.exception_handler(DeliveryNotFoundError)
 async def delivery_not_found(_: Request, e: DeliveryNotFoundError) -> JSONResponse:
-    return JSONResponse(status_code=404, content=ErrorResponse(code="DELIVERY_NOT_FOUND", message=str(e)).model_dump())
+    return JSONResponse(
+        status_code=404,
+        content=ErrorResponse(code="DELIVERY_NOT_FOUND", message=str(e)).model_dump(),
+    )

@@ -1,11 +1,10 @@
 from __future__ import annotations
 
-from sqlalchemy import select
-from sqlalchemy.orm import Session
-
 from app import status_policy
 from app.errors import DeliveryNotFoundError
 from app.models import Delivery, Status
+from sqlalchemy import select
+from sqlalchemy.orm import Session
 
 
 def change_status(

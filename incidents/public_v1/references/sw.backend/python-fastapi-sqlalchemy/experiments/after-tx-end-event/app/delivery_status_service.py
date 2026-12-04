@@ -5,18 +5,19 @@ from __future__ import annotations
 
 from typing import Any
 
-from sqlalchemy import event, select
-from sqlalchemy.orm import Session
-
 from app import status_policy
 from app.audit import audit_service, connection_probe
 from app.audit.models import AuditResult
 from app.errors import DeliveryNotFoundError
 from app.models import Delivery, Status
+from sqlalchemy import event, select
+from sqlalchemy.orm import Session
 
 
 def change_status(db: Session, delivery_id: int, target: Status, actor: str) -> Delivery:
-    delivery = db.scalars(select(Delivery).where(Delivery.id == delivery_id).with_for_update()).one_or_none()
+    delivery = db.scalars(
+        select(Delivery).where(Delivery.id == delivery_id).with_for_update()
+    ).one_or_none()
     if delivery is None:
         raise DeliveryNotFoundError(delivery_id)
     from_status = delivery.status
@@ -32,8 +33,9 @@ def change_status(db: Session, delivery_id: int, target: Status, actor: str) -> 
     return delivery
 
 
-def _audit_after_transaction_end(db: Session, delivery_id: int, actor: str, from_status: Status,
-                                 target: Status) -> None:
+def _audit_after_transaction_end(
+    db: Session, delivery_id: int, actor: str, from_status: Status, target: Status
+) -> None:
     state: dict[str, Any] = {"result": None, "done": False}
 
     def on_commit(_s: Session) -> None:
@@ -47,7 +49,9 @@ def _audit_after_transaction_end(db: Session, delivery_id: int, actor: str, from
             return
         state["done"] = True
         connection_probe.observe("after_transaction_end")
-        audit_service.record_in_new_session(delivery_id, actor, from_status, target, state["result"])
+        audit_service.record_in_new_session(
+            delivery_id, actor, from_status, target, state["result"]
+        )
 
     event.listen(db, "after_commit", on_commit)
     event.listen(db, "after_rollback", on_rollback)
