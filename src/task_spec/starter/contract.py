@@ -44,6 +44,7 @@ from task_spec.schemas.incident import FeatureSeed, HarnessRule, MaterialInterfa
 from task_spec.schemas.template import HarnessParam, TemplateManifest
 from task_spec.schemas.trap_frame import ForbiddenStorage
 from task_spec.spec.feature import ORDINAL_FAULT, find_terms
+from task_spec.starter.arithmetic import arithmetic_problems
 from task_spec.starter.auth_rule import auth_flags, auth_problems, unreachable_targets
 from task_spec.starter.feasibility import feasibility_problems
 from task_spec.starter.field_types import non_null
@@ -2742,6 +2743,7 @@ def check_contract(
     flags += interface_flags
     problems += _reasons(plan, manifest, seed)
     problems += _count_target(contract, plan, manifest)
+    problems += arithmetic_problems(contract, plan)  # 문장 속 산식 검산 (#373)
     problems += _faults(contract, plan, spec)
     problems += feasibility_problems(plan, manifest)
     if manifest.seed_rows:
