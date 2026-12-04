@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import AsyncIterator
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
@@ -24,7 +25,7 @@ from task_spec.spec.company_incidents import (
     InMemoryCompanyIncidents,
     content_sha256,
 )
-from task_spec.spec.incidents import load_incidents
+from task_spec.spec.incidents import incident_by_id, load_incidents
 from task_spec.spec.store import CommonKey, InMemoryCommonStore
 from task_spec.starter.store import InMemoryBuildStore
 from tests.api.conftest import make_settings
@@ -317,3 +318,42 @@ async def test_switching_back_to_the_interview_keeps_the_conversation(env) -> No
     assert body["stage"] == "incident_interview" and body["incident_source"] == "known_problem"
     assert body["incident_draft"] is None and body["incident_messages"] == messages
     assert body["spec"] is None and body["competency_ids"] == [] and body["review_note"] is None
+
+
+async def test_each_source_carries_a_preview_of_the_case(env) -> None:
+    """고르기 전에 볼 사례 내용 (Wing PR #46) — 모든 항목에 preview, 고를 수 없는 항목에도. 숨은 요구·정답 조치·기준 답안은 싣지 않는다.
+    회사 사례의 출처 칸은 계약대로 맞춘다: 인터뷰 승인 등록 사례는 org 가 가명 토큰·published 가 빈 값으로 저장돼 그대로면 화면이
+    '출처: [ORG_1]' 을 그린다 — org·url 은 비우고 published 는 등록일."""
+    from datetime import UTC, datetime
+    from zoneinfo import ZoneInfo
+
+    from task_spec.interview.task import PREVIEW_FIELDS
+
+    await company_case(env, "pppp00000001", org="[ORG_1]", published="", url="")
+    await company_case(env, "pppp00000002", feature=False)  # 고를 수 없음 — 미리보기는 있다
+    s = env.session
+    await s.start()
+    body = (await s.client.get(f"/interviews/{s.interview_id}/incident/sources")).json()
+    public = {p["incident_id"]: p for p in body["public"]}
+    item = public[PUBLIC_DEFAULT]
+    assert set(item["preview"]) == PREVIEW_FIELDS
+    source = incident_by_id(env.session.service.public_incidents or {}, PUBLIC_DEFAULT)
+    assert source is not None
+    # 공개 사례는 저장값 그대로
+    assert item["preview"] == source.model_dump(include=set(PREVIEW_FIELDS))
+    company = {c["incident_id"]: c for c in body["company"]}
+    co = company["co:sw.backend:pppp00000001"]["preview"]
+    today = datetime.now(UTC).astimezone(ZoneInfo("Asia/Seoul")).date().isoformat()
+    assert (co["org"], co["url"], co["published"]) == ("", "", today)
+    assert co["symptom"] and co["root_cause"]
+    unusable = company["co:sw.backend:pppp00000002"]
+    assert unusable["usable"] is False and set(unusable["preview"]) == PREVIEW_FIELDS
+    text = json.dumps(body, ensure_ascii=False)
+    for hidden in (
+        "hidden_requirement",
+        "accepted_fixes",
+        "known_incident_cases",
+        "hidden_terms",
+        "accepted_designs",
+    ):
+        assert hidden not in text

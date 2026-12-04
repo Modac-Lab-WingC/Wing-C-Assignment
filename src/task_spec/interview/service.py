@@ -142,6 +142,7 @@ from task_spec.interview.task import (
     seed_example_incidents,
     seed_examples,
     shown_slot_flags,
+    source_preview,
     targeted_draft_texts,
     task_frame,
     task_kind_for,
@@ -2773,7 +2774,8 @@ class InterviewService:
 
     async def incident_options(self, interview_id: str) -> dict[str, Any]:
         """고를 수 있는 사례 — 직군의 공개 사례와 같은 회사의 공유 승인된 사례. 기능형 재료가 직군 템플릿에 맞아야 쓸 수 있다(usable).
-        회사 사례는 다른 공고가 쓰는 수를 함께 보인다 (두 공고에 모두 지원한 사람은 함정·정답을 안다)."""
+        회사 사례는 다른 공고가 쓰는 수를 함께 보인다 (두 공고에 모두 지원한 사람은 함정·정답을 안다). 항목마다 고르기 전에 볼 내용
+        (preview — source_preview)을 싣는다 — 고르면 모으던 사례 초안이 지워지므로 골라 보며 확인할 수 없다."""
         row = await self._load(interview_id)
         state = row.state
         sub = state.incident_sub
@@ -2803,6 +2805,7 @@ class InterviewService:
                     "title": i.title,
                     "tech": i.tech,
                     **self._usable_view(i, state),
+                    "preview": source_preview(i),
                 }
                 for i in self._public_candidates(sub)
             ],
@@ -2814,6 +2817,7 @@ class InterviewService:
                     **self._usable_view(r.incident, state, r.source.get("kind")),
                     "from_interview": r.source.get("kind") == "interview",
                     "used_by_postings": used.get(r.incident_id, 0),
+                    "preview": source_preview(r.incident, registered=r.created_at),
                 }
                 for r in shared
             ],
