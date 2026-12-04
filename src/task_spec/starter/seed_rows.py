@@ -23,8 +23,10 @@ from task_spec.starter.auth_rule import login_fields, requester_rows
 from task_spec.starter.field_types import enum_values, non_null
 from task_spec.starter.field_types import parse as parse_field
 from task_spec.starter.seed_sql import (
+    NULL_TEXT,
     _insert_fields,
     default_value,
+    null_fields,
     seed_row_values,
     text_default,
     time_kind,
@@ -759,6 +761,12 @@ def matches(values: Mapping[str, SeedScalar], want: Mapping[str, SeedScalar]) ->
 _FORMAT_CLAIM = re.compile(
     r"형식|모양|패턴|양식|[{}~]|부터|까지|'[^']+'|\"[^\"]+\"|(?<![A-Za-z0-9])[A-Za-z]+[-_]?\d+(?![0-9])"
 )
+# 비운 칸을 비었다고 말하는 문장 — 맞는 말이라 둔다
+_SAYS_EMPTY = re.compile(r"NULL|null|비어|비운|빈 값|없음|미배정|미지정|정하지 않")
+
+
+def _names(name: str, rule: str) -> bool:
+    return bool(re.search(rf"(?<![A-Za-z0-9_]){re.escape(name)}(?![A-Za-z0-9_])", rule))
 
 
 def rule_text_mismatches(s: SeedRule, m: Entity) -> list[tuple[str, str, str]]:
@@ -774,13 +782,26 @@ def rule_text_mismatches(s: SeedRule, m: Entity) -> list[tuple[str, str, str]]:
     if s.rows <= 0:
         return []
     fields = {f.name: f for f in m.fields}
-    filled = [n for n in fields if any(n not in g.values for g in s.groups)]
+    # 채우는 칸은 시드 SQL 과 같은 정의로 (seed_sql._insert_fields + id) — 그중 값을 주지 않는 범위가 있는 칸. 넣지 않는 칸(NULL)은 따로:
+    # 그 칸의 형식을 말하는 글은 모두 어긋난다 (#346 — 예전에는 선택 칸도 '<칸>-<id>' 로 채운다고 봐 그 글을 통과시켰다)
+    inserted = {*_ID_FIELDS, *(f.name for f in _insert_fields(m, s))}
+    filled = [
+        n
+        for n in fields
+        if n in inserted and not (s.groups and all(n in g.values for g in s.groups))
+    ]
+    nulls = [f.name for f in null_fields(m, s)]
     out: list[tuple[str, str, str]] = []
     for rule in s.rules:
         if not _FORMAT_CLAIM.search(rule):
             continue
+        empty = next((n for n in nulls if _names(n, rule)), None)
+        if empty is not None:
+            if not _SAYS_EMPTY.search(rule):
+                out.append((rule, empty, NULL_TEXT))
+            continue
         for name in filled:
-            if not re.search(rf"(?<![A-Za-z0-9_]){re.escape(name)}(?![A-Za-z0-9_])", rule):
+            if not _names(name, rule):
                 continue
             f = fields[name]
             v = default_value(f, 1)
@@ -823,9 +844,14 @@ def _fit_rule_text(
         gone = {rule for rule, _, _ in bad}
         seeds.append(s.model_copy(update={"rules": [r for r in s.rules if r not in gone]}))
         for rule, field_name, actual in bad:
+            fact = (
+                f"{field_name} 는 시드가 넣지 않아 비어 있다(NULL)"
+                if actual == NULL_TEXT
+                else f"{field_name} 는 코드가 {actual} 로 채운다"
+            )
             notes.append(
-                f"{names.get(s.entity_id, s.entity_id)} 시드 규칙 글을 뺌: '{rule}' — {field_name} 는 코드가 {actual} 로 "
-                "채운다 (README·생성기 입력의 시드 줄이 실제 값과 엇갈리지 않게)"
+                f"{names.get(s.entity_id, s.entity_id)} 시드 규칙 글을 뺌: '{rule}' — {fact} "
+                "(README·생성기 입력의 시드 줄이 실제 값과 엇갈리지 않게)"
             )
     return contract.model_copy(update={"seed": seeds}) if changed else contract
 
@@ -1116,6 +1142,11 @@ def _default_note(s: SeedRule, entity: Entity | None) -> str:
     out = " — 그 밖의 필드는 행마다: " + ", ".join(never) if never else ""
     if partly:
         out += " — 위 범위에 적지 않은 행은: " + ", ".join(partly)
+    # 넣지 않는 칸도 적는다 (#346) — 'name='name-<id>'' 만 보이면 다른 칸도 같은 꼴로 읽혀, 비운 location 을 'location-1' 로 단언했다
+    if nulls := null_fields(entity, s):
+        out += " — 비어 있는 필드(NULL, 시드가 넣지 않음): " + ", ".join(
+            f"`{f.name}`" for f in nulls
+        )
     return out
 
 

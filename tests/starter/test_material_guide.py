@@ -108,7 +108,8 @@ def test_public_side_guide_text_never_names_the_hidden_requirement() -> None:
 
 
 def test_moving_the_guide_lost_nothing_for_batch_rerun() -> None:
-    """옮기기 전(데이터 템플릿 v3)의 사유 정의·허용 구현 조건을 이 재료는 그대로 받는다 — 템플릿 v4 + 재료 안내 = v3."""
+    """옮기기 전(데이터 템플릿 v3)의 사유 정의·허용 구현 조건을 이 재료는 그대로 받는다 — 템플릿 v4 + 재료 안내 = v3.
+    예외 하나: duplicate_counted 의 일으키는 법은 12-04 에 같은 재료의 숨은 규칙(사본은 실행 날짜 폴더 안에 두 벌)에 맞췄다 (#256)."""
     v3 = load_template("data/python-duckdb", 3).manifest
     merged = with_guide(load_template("data/python-duckdb", 4), _guide()).manifest
     seed = _seed()
@@ -116,7 +117,15 @@ def test_moving_the_guide_lost_nothing_for_batch_rerun() -> None:
     after = restrict_reasons(
         with_guide(load_template("data/python-duckdb", 4), _guide()), seed.reasons
     ).manifest.failure_reasons
-    assert after == before  # 순서·설명·일으키는 법·표기까지
+
+    def same(rs: list[Any]) -> list[Any]:
+        return [
+            r.model_copy(update={"how": None}) if r.code == "duplicate_counted" else r for r in rs
+        ]
+
+    assert same(after) == same(before)  # 순서·설명·일으키는 법·표기까지 (사본 일으키는 법만 빼고)
+    dup = [r.how for r in (*before, *after) if r.code == "duplicate_counted"]
+    assert len(dup) == 2 and dup[0] != dup[1]  # 바꾼 것은 그 한 칸
     assert merged.stack_conditions == v3.stack_conditions
 
 
@@ -232,7 +241,20 @@ def test_hidden_input_gets_the_guide_after_the_harness_doc() -> None:
         next(r.how for r in guide.failure_reasons if r.code == "late_data_missed")
         in inp.hidden_plan
     )
-    assert "같은 폴더·다음 날짜 폴더" in inp.failure_reasons
+    assert (
+        next(r.how for r in guide.failure_reasons if r.code == "duplicate_counted")
+        in inp.failure_reasons
+    )
+
+
+def test_batch_rerun_copy_case_how_matches_its_hidden_rule() -> None:
+    """#256 (11-24 댓글): 재료의 duplicate_counted 일으키는 법이 템플릿 v3 문구('같은 폴더·다음 날짜 폴더에')로 남아, 같은 재료의 숨은
+    규칙('사본은 실행하는 날짜 폴더 안에 두 벌 — 다른 날짜 폴더에만 두면 늦은 데이터가 섞인다')과 어긋났다. 11-23 kb002 r1 에서 사본
+    케이스가 흔한 구현을 가르지 못해 채점에서 빠졌다. 일으키는 법이 숨은 규칙과 같은 장면을 말해야 한다."""
+    guide = _guide()
+    how = next(r.how for r in guide.failure_reasons if r.code == "duplicate_counted") or ""
+    assert "실행하는 날짜의 입력 폴더 안에 두 벌" in how and "다음 날짜 폴더에 다시" not in how
+    assert any("실행하는 날짜의 폴더 안에 같은 레코드를 두 벌" in r for r in guide.hidden_rules)
 
 
 def test_public_input_gets_the_public_rules_and_nothing_hidden() -> None:

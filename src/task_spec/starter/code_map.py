@@ -74,10 +74,51 @@ def ts_routes(app: str) -> list[tuple[str, str]]:
 _JAVA_CLASS = re.compile(
     r"public\s+(?:final\s+|abstract\s+)*(?:class|interface|record|enum)\s+(?P<name>\w+)"
 )
+# 메서드 머리(이름 뒤 여는 괄호까지)만 정규식으로 — 매개변수 끝은 괄호 짝으로 찾는다 (_close). 예전 `[^)]*` 는 애너테이션 인자 안의
+# 첫 `)` 에서 끊겨 README 에 `getApiOrders((name = "limit", required = false)` 가 실렸다 (#158)
 _JAVA_METHOD = re.compile(
     r"public\s+(?!class\b|interface\b|record\b|enum\b)(?:static\s+|final\s+|synchronized\s+)*"
-    r"(?P<ret>[\w<>\[\],.? ]+?)\s+(?P<name>\w+)\s*\((?P<params>[^)]*)\)"
+    r"(?P<ret>[\w<>\[\],.? ]+?)\s+(?P<name>\w+)\s*\("
 )
+_ANNOTATION = re.compile(r"@[\w.]+\s*")
+
+
+def _close(text: str, open_at: int) -> int | None:
+    """text[open_at] 의 '(' 와 짝인 ')' 위치 — 문자열·문자 리터럴 안의 괄호는 세지 않는다. 짝이 없으면 None."""
+    depth = 0
+    quote: str | None = None
+    i = open_at
+    while i < len(text):
+        ch = text[i]
+        if quote is not None:
+            if ch == "\\":
+                i += 1
+            elif ch == quote:
+                quote = None
+        elif ch in "\"'":
+            quote = ch
+        elif ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                return i
+        i += 1
+    return None
+
+
+def _without_annotations(params: str) -> str:
+    """매개변수 글에서 애너테이션(`@Name`·`@a.b.Name`)과 그 인자(괄호 짝)를 뺀다."""
+    out: list[str] = []
+    i = 0
+    while (m := _ANNOTATION.search(params, i)) is not None:
+        out.append(params[i : m.start()])
+        i = m.end()
+        if i < len(params) and params[i] == "(":
+            end = _close(params, i)
+            i = len(params) if end is None else end + 1
+    out.append(params[i:])
+    return " ".join("".join(out).split())
 
 
 def _is_accessor(name: str, ret: str, params: str) -> bool:
@@ -99,7 +140,10 @@ def java_items(content: str) -> list[Item]:
     for m in _JAVA_METHOD.finditer(content):
         if m.group("name") == cls.group("name"):  # 생성자
             continue
-        params = " ".join(re.sub(r"@\w+(\([^)]*\))?\s*", "", m.group("params")).split())
+        end = _close(content, m.end() - 1)
+        if end is None:  # 괄호 짝이 없는 글 — 코드가 아니다
+            continue
+        params = _without_annotations(content[m.end() : end])
         if _is_accessor(m.group("name"), m.group("ret"), params):
             accessors += 1
             continue
