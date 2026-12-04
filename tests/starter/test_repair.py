@@ -2100,3 +2100,89 @@ async def test_a_failed_regeneration_keeps_the_previous_version_and_goes_on() ->
     assert (
         backend.calls.count("gen_naive") == 1
     )  # 시작 코드가 그대로라 참조 구현도 다시 만들지 않는다
+
+
+# ── 한 공개 테스트 아래 함수가 여럿 (2026-12-04 rate-gap 알파) ──────────────────────────
+# 공개 pt2 가 파일 둘·함수 셋이었고 먼저 돈 두 함수가 통과했다. 이름마다 첫 결과만 본 배정이 모든 구현의 pt2 실패(계약의 틀린 기대값)를
+# 놓쳐 '통과'로 끝냈다 — 공개 테스트를 모두 통과한 구현이 없어 숨은 관문도 건너뛰어, 흔한 구현이 숨은 케이스를 통과한 빌드가 review 였다.
+WRONG = "AssertionError: Expected revenue_krw=524340, got 524180"
+
+
+def _pt2(result: str = "ASSERT") -> tuple[dict[str, Any], ...]:
+    """먼저 도는 두 함수는 통과, 마지막 함수가 결과 (pytest 는 파일 이름 순)."""
+    msg = WRONG if result != "PASS" else ""
+    return (_t("public", "pt2"), _t("public", "pt2"), _t("public", "pt2", result, None, msg))
+
+
+def test_result_picks_the_worst_of_one_name() -> None:
+    run = _run(
+        "d1",
+        "ref_accepted",
+        *_pt2(),
+        _t("hidden", "hc1"),
+        _t("hidden", "hc1", "HARNESS_ERR", None, "fixture 오류"),
+        _t("hidden", "hc1", "ASSERT", "pool_acquire_timeout", "x"),
+    )
+    pt2 = run.result("public", "pt2")
+    assert pt2 is not None and pt2.result == "ASSERT" and pt2.message == WRONG
+    hc1 = run.case("hc1")  # 채점 오류 > 단언 실패 > 통과
+    assert hc1 is not None and hc1.result == "HARNESS_ERR"
+    assert [(t.name, t.result) for t in run.merged("public")] == [("pt2", "ASSERT")]
+    assert run.result("public", "pt9") is None
+    ok = _run("d1", "ref_accepted", *_pt2("PASS")).result("public", "pt2")
+    assert ok is not None and ok.result == "PASS"
+
+
+def test_every_ref_failing_a_later_function_of_a_public_test_is_not_a_pass() -> None:
+    report = _report(
+        _run("naive-all", "ref_naive", *GOOD_NAIVE, _t("public", "pt1"), *_pt2()),
+        _run("d1", "ref_accepted", *GOOD_ACC, _t("public", "pt1"), *_pt2()),
+        _run("d2", "ref_accepted", *GOOD_ACC, _t("public", "pt1"), *_pt2()),
+    )
+    plan = _assign(report)
+    assert not plan.passed
+    assert [(a.generator, a.blame) for a in plan.actions] == [("gen_public", ("public:pt2",))]
+    assert "모든 구현이 공개 테스트 pt2 에서 실패" in plan.actions[0].reason
+    assert WRONG in plan.actions[0].note
+
+
+def test_one_ref_failing_a_later_function_of_a_public_test_blames_that_ref() -> None:
+    report = _report(
+        _run("naive-all", "ref_naive", *GOOD_NAIVE, *_pt2("PASS")),
+        _run("d1", "ref_accepted", *GOOD_ACC, *_pt2()),
+    )
+    assert _keys(_assign(report)) == ["gen_accepted:d1"]
+
+
+def test_starter_passing_only_some_functions_of_a_new_public_test_is_not_a_pass() -> None:
+    """시작 코드가 새 API 공개 테스트의 함수 일부만 통과 — 그 테스트를 통과한 것이 아니다 (새 기능을 포함했다고 보지 않는다)."""
+    from task_spec.starter.repair import _starter_public
+
+    run = _run("starter", "starter", *_pt2())
+    acts, flags = _starter_public(run, {}, {"pt2"})
+    assert not acts and not flags
+
+
+def test_contract_signal_sees_a_later_failing_function() -> None:
+    """실패 빌드의 계약 탓 신호도 같은 기준 — 먼저 돈 함수가 통과해도 모든 구현이 같은 단언으로 떨어진 테스트를 짚는다."""
+    from task_spec.starter.repair import contract_signals
+
+    report = _report(
+        _run("naive-all", "ref_naive", *GOOD_NAIVE, *_pt2()),
+        _run("d1", "ref_accepted", *GOOD_ACC, *_pt2()),
+        _run("d2", "ref_accepted", *GOOD_ACC, *_pt2()),
+    )
+    sig = contract_signals(report, PLAN2)
+    assert [(s.kind, s.group, s.name) for s in sig] == [("all_same", "public", "pt2")]
+
+
+def test_gate3_sees_an_intended_failure_after_a_passing_function() -> None:
+    """숨은 케이스도 같은 기준 — 먼저 돈 함수가 통과해도 뒤 함수가 의도한 사유로 떨어지면 흔한 구현을 잡은 것이다."""
+    naive = _run(
+        "naive-all",
+        "ref_naive",
+        _t("hidden", "hc1"),
+        *GOOD_NAIVE,
+    )
+    plan = _assign(_report(naive, _run("d1", "ref_accepted", *GOOD_ACC)))
+    assert plan.passed, (plan.actions, plan.unresolved)
