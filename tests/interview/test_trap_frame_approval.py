@@ -22,6 +22,7 @@ from task_spec.graph.interview_approval import interview_approval_graph
 from task_spec.interview.frame_leaks import FLAG_FRAME_LEAK
 from task_spec.llm.backend import Completion
 from task_spec.prompting import PromptRegistry
+from task_spec.schemas import TaskItem
 from task_spec.spec.company_incidents import InMemoryCompanyIncidents
 from task_spec.spec.store import InMemoryCommonStore
 from task_spec.starter.store import InMemoryBuildStore
@@ -182,6 +183,38 @@ async def test_editing_the_hidden_requirement_under_a_frame_leaves_a_flag(
     assert tf.FLAG_FRAME_EDITED in edited["review_flags"]
     again = await _revise_title(session, edited)
     assert tf.FLAG_FRAME_EDITED in again["review_flags"]
+
+
+async def test_the_frame_edited_flag_is_stored_on_the_task_the_build_reads(
+    framed_env: tuple[Session, InMemoryCommonStore],
+) -> None:
+    """#383 C1: 틀 고침 표시가 화면용 spec.review_flags 에만 붙고 저장 과제에는 없었다 — 빌드 승인·평가 키트는 과제 행의 표시만 읽는다
+    (starter/kit.py · builder/runner.py merged_flags). 이제 저장 과제에도 싣고, 다음 고치기(제목만)에도 남는다."""
+    session, common = framed_env
+    spec = await _generate_framed(session, ANALYSIS, Completion(_frame().model_dump_json()))
+
+    def stored_flags(body: dict[str, Any]) -> list[str]:
+        row = next(r for r in common.rows if r["id"] == body["common_task"]["task_id"])
+        return list(TaskItem.model_validate(row["task"]).review_flags)
+
+    assert tf.FLAG_FRAME_EDITED not in stored_flags(spec)
+    traps = [
+        {**t, "description": t["description"] + " 가상 조건 하나 더."}
+        for t in spec["common_task"]["traps"]
+    ]
+    revised = await session.post(
+        "revise",
+        target="common",
+        note="숨은 요구 다듬기",
+        task={**spec["common_task"], "traps": traps},
+    )
+    assert revised.status_code == 200, revised.text
+    edited = revised.json()["spec"]
+    assert tf.FLAG_FRAME_EDITED in stored_flags(edited)
+    assert edited["review_flags"].count(tf.FLAG_FRAME_EDITED) == 1  # 화면용 표시에도 한 번만
+    again = await _revise_title(session, edited)
+    assert tf.FLAG_FRAME_EDITED in stored_flags(again)
+    assert again["review_flags"].count(tf.FLAG_FRAME_EDITED) == 1
 
 
 async def test_a_forbidden_storage_written_into_the_scenario_is_flagged_after_an_edit(

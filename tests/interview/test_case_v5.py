@@ -812,3 +812,135 @@ async def test_cleanup_accepts_an_answer_that_only_rewrites_the_fixes(v5: Sessio
         assert draft[key] == before[key]
     assert draft["naive_fix"] and draft["why_naive_fails"]
     assert state["answer_validation"]["incident_sha256"] == digest(draft)
+
+
+# ── #383 인터뷰 흐름 점검 — 다시 내기·되돌리기 ─────────────────────────────
+
+NEW_ALT = "요청마다 고유 키를 확인해서 다시 처리하지 않는 처리"
+NEW_ALT_QUOTE = "요청마다 고유 키를 확인해서"
+
+
+def recleaned_output() -> IncidentInterviewOutputV5:
+    """다시 낸 ⑤ 의 새 대안을 정답 조치로 쓴 정리 턴 응답 — 다른 칸은 일부러 바꿔 둔다 (정답 조치만 쓰여야 한다)."""
+    output = cleaned_output(naive_fix="정리 턴이 지어낸 흔한 처방", title="정리 턴이 바꾼 제목")
+    return output.model_copy(
+        update={
+            "incident": output.incident.model_copy(  # type: ignore[union-attr]
+                update={
+                    "accepted_fixes": [
+                        FIX.model_copy(update={"condition": SUCCESS["invariants"]}),
+                        FixDraft(tag="재발 방지", action=NEW_ALT, trap="재시도를 막기만 함"),
+                    ]
+                }
+            ),
+            "evidence": output.evidence
+            | {"accepted_fixes": [FACTS["accepted_fixes"], NEW_ALT_QUOTE]},
+        }
+    )
+
+
+async def _reviewed_with_edit(s: Session, **edit: Any) -> dict[str, Any]:
+    """⑤ 첫 제출(정리 턴) → ⑥ 에서 담당자가 사례를 고쳐 검증."""
+    await to_success(s)
+    reviewed = await succeed(s, cleaned_output())
+    assert reviewed["incident_evidence"]["accepted_fixes"] == [FACTS["accepted_fixes"], ALT_QUOTE]
+    s.push(check_output())
+    edited = await s.post("incident/validate", incident=reviewed["incident_draft"] | edit)
+    assert edited.status_code == 200, edited.text
+    return dict(edited.json())
+
+
+@pytest.mark.parametrize("via_revise", [True, False])
+async def test_resubmitting_success_with_the_quoted_alternative_changed_redoes_only_the_fixes(
+    v5: Session, via_revise: bool
+) -> None:
+    """#383 A1: 정리 턴은 ⑤ 첫 제출에만 돌고 ⑤ 대안을 인용해 정답 조치 근거로 남긴다. ⑥ 에서(바로, 또는 revise success 로 돌아가)
+    그 대안을 고쳐 다시 내면 기준 답안 검증이 옛 인용을 찾지 못해 매번 503 이었다. 이제 근거가 사라진 그때만 정답 조치 칸만 다시
+    정리한다 — ⑥ 에서 고친 다른 칸(흔한 처방)과 제목은 그대로."""
+    edited = await _reviewed_with_edit(v5, naive_fix="담당자가 손본 흔한 처방")
+    if via_revise:
+        back = await v5.post("revise", target="success", note="대안을 바꿈")
+        assert back.status_code == 200 and back.json()["stage"] == "success_interview"
+    v5.push(recleaned_output(), answer_output(), check_output())
+    calls = len(v5.backend.calls)
+    response = await v5.post("success", **(SUCCESS | {"alternatives": NEW_ALT}))
+    assert response.status_code == 200, response.text
+    state = response.json()
+    assert len(v5.backend.calls) - calls == 3  # 정답 조치만 다시 정리 · 기준 답안 · 검증
+    draft = state["incident_draft"]
+    assert draft["accepted_fixes"][-1] == f"[재발 방지] {NEW_ALT} — 함정: 재시도를 막기만 함"
+    assert (
+        draft["naive_fix"] == "담당자가 손본 흔한 처방"
+    )  # ⑥ 수정 그대로 (정리 턴이 쓴 글로 덮지 않음)
+    assert draft["title"] == edited["incident_draft"]["title"]
+    assert state["incident_evidence"]["accepted_fixes"] == [FACTS["accepted_fixes"], NEW_ALT_QUOTE]
+    assert state["answer_validation"]["passed"] is True
+
+
+async def test_a_failed_redo_drops_only_the_quotes_the_new_answer_no_longer_says(
+    v5: Session,
+) -> None:
+    """#383 A1: 다시 정리하지 못하면(공급자 오류) 지금 글에 없는 인용만 빼고 기준 답안으로 간다 — 예전처럼 막히지 않는다."""
+    await _reviewed_with_edit(v5, title="응답 유실 뒤 재시도로 생긴 중복 저장")
+    v5.backend.push(RuntimeError("공급자 오류"))
+    v5.push(answer_output(), check_output())
+    response = await v5.post("success", **(SUCCESS | {"alternatives": NEW_ALT}))
+    assert response.status_code == 200, response.text
+    assert response.json()["incident_evidence"]["accepted_fixes"] == [FACTS["accepted_fixes"]]
+
+
+async def test_resubmitting_success_without_touching_the_quoted_text_runs_no_cleanup(
+    v5: Session,
+) -> None:
+    """정답 조치 근거가 지금 글에 그대로 있으면 다시 내는 ⑤ 는 예전처럼 정리 턴 없이 (기준 답안 · 검증 두 번)."""
+    await _reviewed_with_edit(v5, title="응답 유실 뒤 재시도로 생긴 중복 저장")
+    calls = len(v5.backend.calls)
+    await succeed(v5)
+    assert len(v5.backend.calls) - calls == 2
+
+
+async def test_the_same_trap_answers_again_keep_success_and_the_reviewed_fixes(v5: Session) -> None:
+    """#383 A3: 같은 ④ 를 다시 내도 예전에는 ⑤ 답을 지워, 다음 ⑤ 가 첫 제출이 되어 정리 턴이 ⑥ 에서 고친 정답 조치를 덮었다. 이제 같은
+    ④ 면 ⑤ 답을 두고 확인만 푼다 — 다음 ⑤ 는 정리 턴 없이, 고친 정답 조치 그대로. (④ 가 바뀌면 지금처럼 지운다 — 위 테스트)"""
+    reviewed = await _reviewed_with_edit(v5)
+    fixes = reviewed["incident_draft"]["accepted_fixes"][:1]
+    v5.push(check_output())
+    narrowed = await v5.post(
+        "incident/validate", incident=reviewed["incident_draft"] | {"accepted_fixes": fixes}
+    )
+    assert narrowed.status_code == 200, narrowed.text
+    assert (await v5.post("revise", target="trap", note="④ 다시 확인")).status_code == 200
+    same = await v5.post("trap", **REAL_TRAP)
+    assert same.status_code == 200, same.text
+    assert same.json()["stage"] == "success_interview"
+    assert same.json()["success_answers"] is not None
+    calls = len(v5.backend.calls)
+    again = await succeed(v5)
+    assert len(v5.backend.calls) - calls == 2  # 정리 턴 없음
+    assert again["incident_draft"]["accepted_fixes"] == fixes
+
+
+async def test_revise_goes_back_only_to_steps_already_passed(v5: Session) -> None:
+    """#383 A2: revise 가 앞 단계로도 건너뛰었다 — ④ 전에 ⑤(④ 답 없음), ④ 직후 ⑥(⑤ 답 없어 확인할 수 없음). 이제 지나온 단계로만:
+    ⑤ 는 사례 초안과 ④ 답이 있어야, ⑥ 은 ⑤ 를 낸 뒤에만 — 아니면 ③ 대화로(답할 질문과 함께)."""
+    await v5.start()
+    v5.push(v5_output())
+    made = await v5.post("project", text=PROJECT)
+    assert made.json()["stage"] == "trap_interview"  # 초안은 있고 ④ 전
+    early = await v5.post("revise", target="success", note="성공 기준부터")
+    assert early.status_code == 422 and service_module.REVISE_NOT_YET in early.text
+    assert (await v5.post("trap", **REAL_TRAP)).json()["stage"] == "success_interview"
+    back = await v5.post("revise", target="incident", note="사례 보완")  # ⑤ 를 내기 전
+    assert back.status_code == 200, back.text
+    state = back.json()
+    assert state["stage"] == "incident_interview"
+    assert state["incident_messages"][-1]["role"] == "assistant"  # 답할 질문
+
+
+async def test_revise_still_returns_to_review_after_success_was_answered(v5: Session) -> None:
+    """⑥ → ⑤ 로 돌아간 뒤 ⑤ 를 고치지 않고 사례 확인(⑥)으로 다시 가는 길은 그대로 — ⑤ 답이 있으면 ⑥."""
+    await to_success(v5)
+    await succeed(v5, cleaned_output())
+    assert (await v5.post("revise", target="success", note="성공 기준 보기")).status_code == 200
+    review = await v5.post("revise", target="incident", note="사례 확인")
+    assert review.status_code == 200 and review.json()["stage"] == "incident_review"

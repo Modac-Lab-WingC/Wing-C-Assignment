@@ -269,6 +269,7 @@ INCIDENT_PROMPT = "interview_incident_extended"
 D1_PROMPTS = (INCIDENT_PROMPT, ANSWER_PROMPT, CHECK_PROMPT)
 # ⑤ 정리 턴이 바꾸는 사례 칸 (#351 순서 3 H2 — ④·⑤ 답에서 나오는 칸만, _cleanup_incident)
 _CLEANUP_FIELDS: tuple[IncidentFact, ...] = ("accepted_fixes", "naive_fix", "why_naive_fails")
+REVISE_NOT_YET = "아직 지나지 않은 단계로는 돌아갈 수 없습니다 — 지금 단계에서 이어 가 주세요"
 _LLM_ERRORS = (SchemaViolation, EmptyResponse, TransientLLMError, ValueError)
 # 화면의 9단계 번호 (포크 DESIGN.md) — 그 단계를 제출하면 그 단계의 원문 임시 저장을 지운다
 STEP_CHAT, STEP_TRAP, STEP_SUCCESS, STEP_REVIEW = "3", "4", "5", "6"
@@ -1114,7 +1115,12 @@ class InterviewService:
             # 답이 바뀌었으면 모델은 새 답을 보지 못했다 — 새 답 그대로
             unchanged = state.trap_answers == trap
             state.trap_answers = trap
-            state.reset_answers()
+            if unchanged:
+                # 같은 ④ — ⑤ 답·보충 문답은 두고 확인만 푼다 (#383 A3: 예전에는 늘 지워, 다음 ⑤ 가 첫 제출이 되어 정리 턴이 ⑥ 에서
+                # 고친 정답 조치를 덮었다). 다음 ⑤ 는 다시 내는 ⑤ 라 정리 턴이 돌지 않는다
+                state.unconfirm()
+            else:
+                state.reset_answers()
             if state.incident_draft is not None:
                 incident = _with_trap(state.incident_draft, trap, written_from_trap=unchanged)
                 state.incident_draft = attach_interview_cases(incident, state)
@@ -1125,7 +1131,21 @@ class InterviewService:
             return await self._save(row, revision, state, mapping, steps=(STEP_TRAP,))
 
     # ================================================================ ⑤ 성공 기준 → 기준 답안 → 검증
-    async def _cleanup_incident(self, state: InterviewState, mapping: RunMapping) -> bool:
+    @staticmethod
+    def _stale_fix_quotes(state: InterviewState) -> list[str]:
+        """정답 조치 근거 인용 중 지금 원문(answer_sources — 고친 ⑤ 답 포함)에 없는 것 — check_answer 의 앞 검사와 같은 대조."""
+        source = "\n".join(s["text"] for s in answer_sources(state))
+        return [
+            q for q in state.incident_evidence.get("accepted_fixes", []) if not quote_in(q, source)
+        ]
+
+    async def _cleanup_incident(
+        self,
+        state: InterviewState,
+        mapping: RunMapping,
+        *,
+        fields: tuple[IncidentFact, ...] = _CLEANUP_FIELDS,
+    ) -> bool:
         """⑤ 정리 턴 (#351 순서 3 H2) — success 가 성공 기준을 저장한 뒤 기준 답안 전에 부른다 (사례 프롬프트 v5 이상만,
         _incident_cleanup_on). 평가(eval/interview)가 이 메서드를 감싸 결과를 센다 — 이름·반환을 바꾸지 않는다.
 
@@ -1135,7 +1155,8 @@ class InterviewService:
         완성 초안이면 초안·근거(incident_evidence)를 바꾸고 ④ 답을 다시 적용해(④ 답을 인용해 두 칸을 썼으면 모델 글 — #352 M3 남은 길) True.
         미완성·형식 오류·LLM 오류면 이전 초안을 그대로 두고 로그만 남겨 False — ⑤ 를 막지 않는다. ③ 턴과 달리 ⑤ 답·보충 답을 지우지
         않는다 (reset_answers 없음). 검증 지문은 이 초안으로 맞는다 — success 가 바뀐 초안으로 기준 답안·검증(check_answer 의
-        incident_sha256)을 만들고 ⑥ 이 같은 초안으로 대조한다."""
+        incident_sha256)을 만들고 ⑥ 이 같은 초안으로 대조한다.
+        fields: 바꿀 칸 — 첫 제출은 셋 모두(_CLEANUP_FIELDS), 다시 내는 ⑤ 에서 정답 조치 근거가 사라졌을 때는 정답 조치만 (#383 A1)."""
         before, trap, success = state.incident_draft, state.trap_answers, state.success_answers
         if before is None or trap is None or success is None:
             return False
@@ -1176,8 +1197,14 @@ class InterviewService:
             # ④·⑤ 에서 나오는 칸만 바꾼다 — 정답 조치(⑤ 대안·불변 조건)·흔한 처방·실패 이유(④ 답). 그 밖의 칸은 지금 초안 그대로: ⑥ 에서
             # 담당자가 고친 뒤 ④ 로 돌아와 ⑤ 를 다시 내도 그 수정이 덮이지 않는다 (반박 검토 2차 1 — 상태에 '고쳤음' 칸을 둘 수 없다,
             # 되돌리기 안전). v4 도 ④ 로 돌아오면 흔한 처방·실패 이유를 새 ④ 답으로 덮는다
-            merged = before.model_copy(update={k: getattr(turn.draft, k) for k in _CLEANUP_FIELDS})
-            draft = _with_trap(merged, trap, written_from_trap=_quotes_trap(turn.evidence, trap))
+            merged = before.model_copy(update={k: getattr(turn.draft, k) for k in fields})
+            # ④ 칸을 다시 쓸 때만 ④ 답을 다시 적용한다 — 다시 내는 ⑤ 는 정답 조치만 (fields, #383 A1): ⑥ 에서 고친 흔한 처방·실패
+            # 이유를 ④ 원문으로 되돌리지 않게
+            draft = (
+                _with_trap(merged, trap, written_from_trap=_quotes_trap(turn.evidence, trap))
+                if set(fields) & {"naive_fix", "why_naive_fails"}
+                else merged
+            )
             cleaned = attach_interview_cases(draft, state)
         except (*_LLM_ERRORS, InterviewError) as exc:
             logger.warning("interview_incident_cleanup_failed type=%s", type(exc).__name__)
@@ -1188,7 +1215,7 @@ class InterviewService:
             return False
         state.incident_draft = cleaned
         state.incident_evidence = state.incident_evidence | {
-            k: v for k, v in turn.evidence.items() if k in _CLEANUP_FIELDS
+            k: v for k, v in turn.evidence.items() if k in fields
         }
         state.incident_provenance = [*state.incident_provenance, turn.provenance]
         logger.info(
@@ -1255,8 +1282,20 @@ class InterviewService:
             state.success_answers = SuccessAnswers(**success)
             # ⑤ 정리 턴 (#351 순서 3 H2) — 대안·불변 조건을 사례의 정답 조치로. 실패하면 이전 초안으로 그대로 이어 간다.
             # 첫 제출에서만 — 다시 내는 ⑤ 에서 돌리면 ⑥ 에서 담당자가 고친 초안을 대화에서 다시 쓴 사례로 덮는다 (반박 검토 High)
-            if first_submission and self._incident_cleanup_on(prompts):
-                await self._cleanup_incident(state, mapping)
+            if self._incident_cleanup_on(prompts):
+                # 다시 내는 ⑤ — 정리 턴이 ⑤ 답에서 인용한 정답 조치 근거가 고친 글에 없으면(#383 A1) 기준 답안 검증(check_answer)이 그
+                # 인용을 찾지 못해 매번 막혔다. 그때만 정답 조치 칸만 다시 정리하고(⑥ 에서 고친 다른 칸은 그대로), 정리하지 못하면
+                # 지금 글에 없는 인용만 뺀다 — 담당자가 더는 말하지 않는 근거다
+                stale = [] if first_submission else self._stale_fix_quotes(state)
+                if first_submission:
+                    await self._cleanup_incident(state, mapping)
+                elif stale and not await self._cleanup_incident(
+                    state, mapping, fields=("accepted_fixes",)
+                ):
+                    evidence = state.incident_evidence.get("accepted_fixes", [])
+                    state.incident_evidence = state.incident_evidence | {
+                        "accepted_fixes": [q for q in evidence if q not in stale]
+                    }
             check = self._check(mapping)
             stored_json = self._stored_json(mapping)
             incident = state.incident_draft
@@ -2643,6 +2682,16 @@ class InterviewService:
             # 명세 ↔ 인터페이스 표시(없는 형식·칸 이름)를 다시 계산한다
             interface = await common_store.interface(old.task_id)
             edited = refresh_spec_flags(edited, interface)
+            # 함정 틀 고침 표시는 저장하는 과제에도 (#383 C1) — 빌드 승인·평가 키트는 과제 행의 표시만 읽는다 (starter/kit.py ·
+            # builder/runner.py merged_flags). 예전에는 화면용 spec.review_flags 에만 붙어 빌드 검토자가 계약(틀 적용 재료)과 숨은
+            # 테스트(고친 글)가 갈린 것을 몰랐다. 한 번 붙으면 다음 고치기에도 남는다
+            frame_edited = spec.trap_frame is not None and (
+                FLAG_FRAME_EDITED in spec.review_flags or _hidden_edited(old, edited)
+            )
+            if frame_edited and FLAG_FRAME_EDITED not in edited.review_flags:
+                edited = edited.model_copy(
+                    update={"review_flags": [*edited.review_flags, FLAG_FRAME_EDITED]}
+                )
             saved = await common_store.save_draft(
                 CommonKey(spec.posting_id, spec.ontology_version, f"interview:{interview_id}"),
                 edited,
@@ -2682,11 +2731,7 @@ class InterviewService:
                         [
                             *kept,
                             *new_flags,
-                            *(
-                                [FLAG_FRAME_EDITED]
-                                if spec.trap_frame is not None and _hidden_edited(old, new_task)
-                                else []
-                            ),
+                            *([FLAG_FRAME_EDITED] if frame_edited else []),
                         ],
                         new_task,
                         spec.coding_incident,
@@ -3234,6 +3279,16 @@ class InterviewService:
                 raise InterviewInvalid(
                     "공개·회사 사례에는 처음 대응·성공 기준 단계가 없습니다. 인터뷰 사례로 바꾸려면 사례 출처를 고르세요"
                 )
+            # 지나온 단계로만 돌아간다 (#383 A2) — 예전에는 ④ 전에 ⑤ 로, ④ 직후 ⑥ 으로 건너뛰어 빈 화면에서 막혔다(⑤ 답 없는 ⑥ 은
+            # 확인할 수 없고, 그 상태에서 낸 ⑤ 는 정리 턴도 건너뛰었다)
+            if target == "success" and (state.incident_draft is None or state.trap_answers is None):
+                raise InterviewInvalid(REVISE_NOT_YET)
+            if (
+                target == "trap"
+                and state.stage == "incident_interview"
+                and state.trap_answers is None
+            ):
+                raise InterviewInvalid(REVISE_NOT_YET)
             state.unconfirm()
             if target == "success":
                 state.answer_validation = None
@@ -3242,10 +3297,12 @@ class InterviewService:
                 state.answer_validation = None
                 state.stage = "trap_interview"
             else:
-                state.stage = "incident_review" if state.incident_draft else "incident_interview"
-                # 초안 전(④ 에서 돌아옴)에는 ③ 의 마지막 글이 담당자 답이거나 ④ 안내라 답할 질문이 없다
+                # ⑥ 은 ⑤ 를 낸 뒤에만 — 아니면 ③ 대화로 (초안이 있어도)
+                reviewed = state.incident_draft is not None and state.success_answers is not None
+                state.stage = "incident_review" if reviewed else "incident_interview"
+                # ③ 으로 돌아오면 ③ 의 마지막 글이 담당자 답이거나 ④ 안내라 답할 질문이 없다
                 last = state.incident_messages[-1] if state.incident_messages else None
-                if state.incident_draft is None and (
+                if not reviewed and (
                     last is None or last.role != "assistant" or last.text == TRAP_RETRY_NOTICE
                 ):
                     state.incident_messages = [
