@@ -4,10 +4,15 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from task_spec.ontology.queries import posting_profile
+from task_spec.ontology.queries import posting_lines, posting_profile
 from task_spec.ontology.repository import OntologyRepository
 from task_spec.postings.company import posting_companies
-from task_spec.postings.store import PostingStore, is_provisional, provisional_profile
+from task_spec.postings.store import (
+    PostingStore,
+    is_provisional,
+    provisional_lines,
+    provisional_profile,
+)
 from task_spec.postings.suggest import OntologyLists
 from task_spec.schemas import PostingProfile
 
@@ -29,19 +34,17 @@ class PostingSource:
         return await posting_profile(self.ontology, posting_id)
 
     async def lines(self, posting_id: str) -> list[tuple[str, str]]:
-        """(절, 줄) — 인터뷰 맥락에 넣기 전에 가명화한다."""
+        """(절, 줄) — 인터뷰 맥락에 넣기 전에 가명화한다. 순서는 공고 상세(GET /postings/{id} lines)와 같다:
+        담당업무·자격요건·우대, 절 안은 원문 순서. `ORDER BY id` 는 안 된다 — 글자 순이라 우대가 자격요건 앞에,
+        10번째 줄이 2번째 줄 앞에 온다 (#388)."""
         if is_provisional(posting_id):
             row = await self.store.get_provisional(posting_id) if self.store else None
-            return [
-                (str(x.get("section", "")), str(x["text"])) for x in (row or {}).get("lines", [])
-            ]
-        if self.ontology is None:
-            return []
-        rows = await self.ontology.fetch(
-            "SELECT section, text FROM posting_line WHERE position_id = %s ORDER BY id",
-            (posting_id,),
-        )
-        return [(str(r["section"] or ""), str(r["text"])) for r in rows]
+            found = provisional_lines(row) if row else []
+        elif self.ontology is not None:
+            found = await posting_lines(self.ontology, posting_id)
+        else:
+            found = []
+        return [(x.section, x.text) for x in found]
 
     async def company(self, posting_id: str) -> str | None:
         found = await posting_companies([posting_id], ontology=self.ontology, store=self.store)
