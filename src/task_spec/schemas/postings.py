@@ -22,6 +22,18 @@ class PostingLineIn(Schema):
     section: LineSection
 
 
+class PostingLine(Schema):
+    """공고 문장 1줄 — 공고 상세 표시용 (GET /postings/{id} 의 lines). 표시만 하고 과제 생성에는 쓰지 않는다.
+
+    line_id 는 공고 역량 `line_ids` 가 가리키는 값과 같다 (온톨로지 posting_line.id · 임시 공고 AnalyzedLine.line_id).
+    기타(other) 절은 임시 공고 확인 때 빠지므로 세 절만.
+    """
+
+    line_id: str = Field(min_length=1)
+    section: Literal["duties", "required", "preferred"]
+    text: str
+
+
 class SegmentPostingInput(Schema):
     """프롬프트 segment_posting 변수: {{text}}"""
 

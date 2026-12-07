@@ -207,6 +207,14 @@ async def test_api_flow_suggest_confirm_run(ctx, tmp_path: Path) -> None:  # typ
                     and prof["ontology_version"] == VERSION
                 )
                 assert (prof["career_level"], prof["career_level_source"]) == ("신입", "confirmed")
+                # 공고 문장 — 역량 line_ids 가 가리키는 문장이 모두 있다
+                assert prof["lines"] and {x["section"] for x in prof["lines"]} <= {
+                    "duties",
+                    "required",
+                    "preferred",
+                }
+                line_ids = {x["line_id"] for x in prof["lines"]}
+                assert all(set(c["line_ids"]) <= line_ids for c in prof["competencies"])
 
                 # 공고 찾기: 임시 공고는 회사·직무명으로, 온톨로지 공고는 시범만 기본 [제안: 2026-11-04]
                 hits = (await client.get("/postings", params={"q": "가상테크 데이터"})).json()
@@ -231,6 +239,7 @@ async def test_api_flow_suggest_confirm_run(ctx, tmp_path: Path) -> None:  # typ
                     await client.get(f"/postings/{quote(first['posting_id'], safe='')}")
                 ).json()
                 assert prof_o["source"] == "ontology" and prof_o["company"] == first["company"]
+                assert prof_o["lines"] and all(x["text"] for x in prof_o["lines"])
                 assert {"career_level", "career_level_source"} <= prof_o.keys()
                 # 온톨로지 공고도 정할 수 있다 (task_db posting_meta) — 지우면 공고 문구 추정으로 돌아간다
                 level_url = f"/postings/{quote(first['posting_id'], safe='')}/career-level"
