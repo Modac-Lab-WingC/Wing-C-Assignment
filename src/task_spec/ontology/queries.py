@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import sys
 from collections import defaultdict
 
 from task_spec.ontology.repository import OntologyRepository
@@ -22,6 +23,7 @@ from task_spec.schemas import (
     NcsKsa,
     NcsUnitRef,
     PostingCompetency,
+    PostingLine,
     PostingProfile,
     PostingTool,
 )
@@ -171,6 +173,24 @@ async def posting_profile(repo: OntologyRepository, posting_id: str) -> PostingP
             for r in tools
         ],
     )
+
+
+def _line_order(line_id: str) -> tuple[int, str]:
+    """posting_line.id = '공고id|절|번호' (절마다 0부터). 번호에 0 을 채우지 않으므로 글자가 아니라 숫자로 정렬한다
+    (글자 순이면 10 이 2 앞). 꼴이 다르면 그 절 맨 뒤에 id 순으로."""
+    tail = line_id.rsplit("|", 1)[-1]
+    return (int(tail), "") if tail.isdigit() else (sys.maxsize, line_id)
+
+
+async def posting_lines(repo: OntologyRepository, posting_id: str) -> list[PostingLine]:
+    """공고 문장 — 담당업무·자격요건·우대 순, 절 안에서는 원문 순서 (공고 상세 표시용, 과제 생성에는 안 씀).
+    없는 공고·문장이 없는 공고는 빈 목록."""
+    rows = await repo.fetch(
+        "SELECT id, section, text FROM posting_line WHERE position_id = %s", (posting_id,)
+    )
+    rows = [r for r in rows if r["section"] in _SECTION_ORDER]
+    rows.sort(key=lambda r: (_SECTION_ORDER[r["section"]], *_line_order(str(r["id"]))))
+    return [PostingLine(line_id=r["id"], section=r["section"], text=r["text"]) for r in rows]
 
 
 async def evidence(

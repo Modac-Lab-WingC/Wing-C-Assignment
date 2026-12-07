@@ -18,6 +18,7 @@ from task_spec.ontology.queries import (
     evidence,
     position_career_texts,
     posting_exists,
+    posting_lines,
     posting_profile,
     search_positions,
 )
@@ -76,6 +77,28 @@ async def test_preferred_only_is_supporting(repo: OntologyRepository) -> None:
 async def test_unknown_posting(repo: OntologyRepository) -> None:
     assert await posting_profile(repo, "없는-공고") is None
     assert not await posting_exists(repo, "없는-공고")
+    assert await posting_lines(repo, "없는-공고") == []
+
+
+async def test_posting_lines_order_and_links(repo: OntologyRepository) -> None:
+    """공고 문장: 절 순서(담당업무·자격요건·우대), 절 안은 id 번호 순. 역량 line_ids 는 모두 문장 안에 있다."""
+    lines = await posting_lines(repo, POSTING)
+    n = await repo.fetch(
+        "SELECT count(*) AS n FROM posting_line WHERE position_id = %s", (POSTING,)
+    )
+    assert lines and len(lines) == n[0]["n"]
+    order = {"duties": 0, "required": 1, "preferred": 2}
+    keys = [(order[x.section], int(x.line_id.rsplit("|", 1)[1])) for x in lines]
+    assert keys == sorted(keys)
+    p = await posting_profile(repo, POSTING)
+    assert p is not None
+    ids = {x.line_id for x in lines}
+    assert all(set(c.line_ids) <= ids for c in p.competencies)
+    # 번호가 10 이상인 절이 있는 공고 — 글자 순 정렬이면 깨진다
+    rows = await repo.fetch("SELECT position_id FROM posting_line WHERE id LIKE '%%|10' LIMIT 1")
+    many = await posting_lines(repo, rows[0]["position_id"])
+    idx = [int(x.line_id.rsplit("|", 1)[1]) for x in many if x.section == many[0].section]
+    assert idx == list(range(len(idx))) and len(idx) > 10
 
 
 async def test_evidence_matches_ontology_view(repo: OntologyRepository) -> None:

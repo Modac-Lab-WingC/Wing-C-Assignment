@@ -25,6 +25,7 @@ from task_spec.schemas import (
     Candidate,
     CareerLevel,
     PostingCompetency,
+    PostingLine,
     PostingLineIn,
     PostingProfile,
     PostingTool,
@@ -470,3 +471,14 @@ def provisional_profile(row: dict[str, Any], lists: OntologyLists) -> PostingPro
             for t, secs in sorted(tool_sec.items())
         ],
     )
+
+
+def provisional_lines(row: dict[str, Any]) -> list[PostingLine]:
+    """저장된 임시 공고 → 공고 문장 (온톨로지 공고의 queries.posting_lines 와 같은 모양·순서).
+    담당업무·자격요건·우대 순, 절 안에서는 원문 순서 (저장 순서 = 원문 순서, 정렬은 안정 정렬)."""
+    order = {"duties": 0, "required": 1, "preferred": 2}
+    lines = [AnalyzedLine.model_validate(x) for x in row["lines"]]
+    return [
+        PostingLine(line_id=x.line_id, section=x.section, text=x.text)  # type: ignore[arg-type]
+        for x in sorted((x for x in lines if x.section in order), key=lambda x: order[x.section])
+    ]

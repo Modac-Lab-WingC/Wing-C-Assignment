@@ -39,7 +39,12 @@ from task_spec.api.errors import (
 )
 from task_spec.api.uploads import ALLOWED_EXTENSIONS, _read_limited
 from task_spec.nodes.ingest.extractors import OcrError, UnsupportedFormat, extract_raw
-from task_spec.ontology.queries import posting_exists, posting_profile, search_positions
+from task_spec.ontology.queries import (
+    posting_exists,
+    posting_lines,
+    posting_profile,
+    search_positions,
+)
 from task_spec.ontology.repository import OntologyRepository
 from task_spec.postings.career import PostingCareer, estimate_career, posting_careers
 from task_spec.postings.company import CompanySource, company_id, posting_companies
@@ -49,6 +54,7 @@ from task_spec.postings.store import (
     LinkRefused,
     SamePostingExists,
     is_provisional,
+    provisional_lines,
     provisional_profile,
     rules_fingerprint,
     text_sha256,
@@ -58,6 +64,7 @@ from task_spec.schemas import (
     Candidate,
     CareerLevel,
     CareerSource,
+    PostingLine,
     PostingLineIn,
     PostingProfile,
     TaskKind,
@@ -103,10 +110,12 @@ class ConfirmResponse(BaseModel):
 
 
 class PostingProfileView(PostingProfile):
-    """공고 프로필 + 신입·경력 — API 응답에만. 그래프 State 의 PostingProfile 에는 넣지 않는다 (체크포인트 모델)."""
+    """공고 프로필 + 신입·경력 + 공고 문장 — API 응답에만. 그래프 State 의 PostingProfile 에는 넣지 않는다 (체크포인트 모델)."""
 
     career_level: CareerLevel | None = None
     career_level_source: CareerSource | None = None
+    # 담당업무·자격요건·우대 문장 (공고 상세 표시)
+    lines: list[PostingLine] = Field(default_factory=list)
 
 
 class CareerLevelIn(BaseModel):
@@ -377,22 +386,29 @@ async def list_subs(postings: PostingsDep) -> list[SubItem]:
 async def get_posting(
     posting_id: str, request: Request, ontology: OntologyDep
 ) -> PostingProfileView:
-    """임시 공고(prov-…)는 저장소에서, 그 밖에는 온톨로지 공고 프로필 (① posting_profile 과 같은 질의)."""
+    """임시 공고(prov-…)는 저장소에서, 그 밖에는 온톨로지 공고 프로필 (① posting_profile 과 같은 질의).
+    lines 는 공고 문장 (담당업무·자격요건·우대 순, 절 안 원문 순서) — 역량 line_ids 가 이 line_id 를 가리킨다."""
     prof: PostingProfile | None = None
+    lines: list[PostingLine] = []
     if is_provisional(posting_id):
         postings = get_postings(request)
         row = await postings.store.get_provisional(posting_id)
         if row is not None:
             prof = provisional_profile(row, postings.lists)
+            lines = provisional_lines(row)
     elif ontology is not None:
         prof = await posting_profile(ontology, posting_id)
+        if prof is not None:
+            lines = await posting_lines(ontology, posting_id)
     if prof is None:
         raise PostingNotFound(posting_id)
     ctx = getattr(request.app.state, "postings", None)
     careers = await posting_careers(
         [posting_id], ontology=ontology, store=ctx.store if ctx else None
     )
-    return PostingProfileView(**prof.model_dump(), **_career_fields(careers.get(posting_id)))
+    return PostingProfileView(
+        **prof.model_dump(), **_career_fields(careers.get(posting_id)), lines=lines
+    )
 
 
 @router.put("/{posting_id}/career-level")

@@ -186,7 +186,7 @@ uv run python -m task_spec.builder --once    # 작업 하나만 처리하고 끝
 | `POST` | `/postings/suggest` | 새 공고 원문(`text` 또는 `file`) → 절 분리 + 직군·업종 후보 |
 | `POST` | `/postings` | 확인한 직군·업종으로 임시 공고 생성 (`posting_id = prov-…`) |
 | `GET` | `/postings` | 공고 검색 (`q`, `pilot_only`, `limit`) |
-| `GET` | `/postings/{posting_id}` | 임시 공고 프로필 |
+| `GET` | `/postings/{posting_id}` | 공고 프로필 (임시·온톨로지 공고) + 공고 문장 `lines` (담당업무·자격요건·우대) |
 | `PUT` · `DELETE` | `/postings/{posting_id}/link` | 같은 공고로 연결·해제 (과제는 이동하지 않고, 실행 시 선택할 수 있는 문제 범위만 확장) |
 | `GET` | `/postings/{posting_id}/tasks` | 실행 시 선택할 수 있는 승인한 문제 (묶음 포함) |
 | `PUT` | `/postings/{posting_id}/company` · `/career-level` | 공고의 회사 · 신입/경력 지정 |
