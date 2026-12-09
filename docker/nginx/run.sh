@@ -16,6 +16,8 @@
 #   TASK_NGINX_PUBLIC_IP  서버 공인 IPv4 — tls 모드 필수. 레포에 두지 않고 docker/nginx/.env(gitignore, TASK_NGINX_ENV 로 경로 변경)에
 #                       'TASK_NGINX_PUBLIC_IP=203.0.113.5' 로 둔다. Wing 미리보기 server_name(p200NN.<IP 대시>.sslip.io) 조각을 만든다
 #   TASK_NGINX_STATE    (선택) run.sh 가 만드는 설정 조각 위치 (기본 /etc/task-spec/nginx) — 재부팅 후 재시작에도 남아야 해서 /tmp 금지
+#   TASK_NGINX_EXTRA    (선택) 이 서비스와 무관한 다른 앱의 nginx 설정 폴더 (기본 $TASK_NGINX_STATE/extra, 레포 밖).
+#                       nginx.conf 가 http 블록에서 *.conf 를 읽는다. 비어 있어도 된다
 #   TASK_NGINX_HTTPS / TASK_NGINX_HTTP  공개 포트 (기본 443 / 80) — bridge 만. host 는 설정 파일의 80·443
 # rootless podman 으로 띄운다. 80·443 은 net.ipv4.ip_unprivileged_port_start=80 필요.
 set -euo pipefail
@@ -36,6 +38,7 @@ ACME="${TASK_NGINX_ACME:-/etc/task-spec/acme}"
 ALLOW="${TASK_NGINX_ALLOW:-}"
 CORS="${TASK_NGINX_CORS:-$PWD/.allow_list}"
 STATE="${TASK_NGINX_STATE:-/etc/task-spec/nginx}"
+EXTRA="${TASK_NGINX_EXTRA:-$STATE/extra}"
 HTTPS="${TASK_NGINX_HTTPS:-443}"
 HTTP="${TASK_NGINX_HTTP:-80}"
 
@@ -44,6 +47,7 @@ HTTP="${TASK_NGINX_HTTP:-80}"
 podman unshare chgrp 101 "$AUTH" && chmod 640 "$AUTH"
 [[ -d "$ACME" ]] || { echo "ACME webroot 디렉토리가 없습니다: $ACME (install -d -m 755)" >&2; exit 1; }
 install -d -m 755 "$STATE"
+install -d -m 755 "$EXTRA"
 
 case "$MODE" in
   tls)
@@ -126,6 +130,7 @@ podman run -d --name "$NAME" \
   -v "$allow_src:/etc/nginx/conf.d/allow.conf:ro,Z" \
   -v "$AUTH:/etc/nginx/auth/htpasswd:ro,Z" \
   -v "$ACME:/var/www/acme:ro" \
+  -v "$EXTRA:/etc/nginx/conf.d/extra:ro,Z" \
   "${mode_args[@]}" \
   --restart unless-stopped \
   --health-cmd "$health" --health-interval 30s \
